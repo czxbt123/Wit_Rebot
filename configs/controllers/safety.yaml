@@ -1,0 +1,15 @@
+schema_version: 1
+profile: WIT_REBOT_V1
+# 驱动器MOS温度硬保护阈值，单位°C。
+driver_temperature_limit_c: 70.0
+# 电机绕组温度硬保护阈值，单位°C。
+motor_temperature_limit_c: 60.0
+# 所有关节默认硬速度保护，单位rad/s。
+hard_speed_limit_rad_s: 3.0
+# 接近URDF位置边界时允许的数值余量，单位rad。
+position_limit_tolerance_rad: 0.02
+# 仅在确有机械差异时覆盖默认安全余量。
+joint_overrides:
+  gripper:
+    # 夹爪传动与旋转关节不同，使用更大的边界余量。
+    position_limit_tolerance_rad: 0.05

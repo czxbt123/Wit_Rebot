@@ -1,0 +1,29 @@
+schema_version: 1
+default_writable_policy: disabled_only
+
+# Generic parameter editors must never write control-loop outputs.
+runtime_owned:
+  - "6040:*"
+  - "6060:*"
+  - "6071:*"
+  - "6072:*"
+  - "607A:*"
+  - "6081:*"
+  - "6083:*"
+  - "6084:*"
+  - "6085:*"
+  - "60FF:*"
+  - "2003:*"
+  - "2004:*"
+  - "2020:*"
+
+# Identity/timing changes require an exclusive disabled maintenance session.
+communication_disabled:
+  - "2001:*"
+  - "1017:*"
+
+# Dedicated commands provide stronger confirmation and sequencing.
+destructive:
+  - "1010:*"
+  - "1011:*"
+  - "3001:*"

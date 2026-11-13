@@ -1,0 +1,19 @@
+schema_version: 1
+package: WIT_core
+# 包能力与依赖声明，不是现场调参入口。
+implementation:
+  production: cpp
+  reference: python
+robot_profile: ../../configs/robots/wit_rebot_v1.yaml
+protocol:
+  suite: WIT_compatible
+  motion_profile: compact_motion_classic_can
+  object_access_profile: private_can_object_access
+transport:
+  name: WIT_USB2CAN
+  classic_can: true
+  maximum_payload: 8
+  arbitration_id_bits: 11
+features:
+  object_write_default_deny: true
+  compatibility_aliases: true

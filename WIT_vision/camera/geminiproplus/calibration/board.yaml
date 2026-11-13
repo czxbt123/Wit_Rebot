@@ -1,0 +1,20 @@
+schema_version: 1
+calibration_type: charuco_board
+
+# Candidate values read from the CC200-15-11.25 product images. Change
+# confirmed to true only after the vendor or a high-resolution detection test
+# confirms the OpenCV dictionary and standard sequential marker layout.
+board:
+  confirmed: false
+  dictionary: DICT_5X5_1000
+  squares_x: 12
+  squares_y: 9
+  square_length_m: 0.015
+  marker_length_m: 0.01125
+  minimum_corners: 16
+
+handling:
+  mounting: rigid_and_stationary
+  surface: matte
+  verify_square_with_caliper: true
+  recommended_camera_distance_m: [0.30, 0.60]

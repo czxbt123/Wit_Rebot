@@ -1,0 +1,32 @@
+schema_version: 1
+backend: geminiproplus
+
+device:
+  vendor_id: 0x2bc5
+  depth_product_id: 0x0614
+  color_product_id: 0x0511
+  require_usb_speed_mbps: 5000
+
+streams:
+  color:
+    enabled: true
+    width: 1280
+    height: 720
+    fps: 30
+    format: MJPG
+  depth:
+    enabled: true
+    width: 640
+    height: 400
+    fps: 30
+    format: Y11
+
+alignment:
+  mode: disable
+  frame_sync: false
+
+capture:
+  timeout_ms: 1000
+  min_depth_mm: 100
+  max_depth_mm: 5000
+

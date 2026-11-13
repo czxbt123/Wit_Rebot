@@ -1,0 +1,155 @@
+#pragma once
+
+#include "wit/core/motor_backend.hpp"
+#include "wit/core/private_can.hpp"
+#include "wit/control/gravity/gravity_closed_loop.hpp"
+#include "wit/runtime/periodic_loop.hpp"
+
+#include <chrono>
+#include <array>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace wit::runtime {
+
+enum class RuntimeState { stopped, ready, active, transitioning, fault };
+
+struct RuntimeConfig {
+  bool hardware_enabled{false};
+  std::chrono::milliseconds watchdog_timeout{150};
+  double control_rate_hz{200.0};
+  std::chrono::milliseconds feedback_timeout{50};
+  std::chrono::milliseconds feedback_startup_grace{100};
+  std::size_t max_receive_frames_per_cycle{64};
+};
+
+struct JointSafetyLimit {
+  double position_min{};
+  double position_max{};
+  double hard_speed_rad_s{3.0};
+  double driver_temperature_limit_c{70.0};
+  double motor_temperature_limit_c{60.0};
+  double position_tolerance_rad{0.02};
+};
+
+struct RuntimeFeedback {
+  wit::core::MotionFeedback motion;
+  double derived_velocity_rad_s{};
+  double safety_speed_rad_s{};
+  std::chrono::steady_clock::time_point received_at;
+};
+
+class RuntimeCore final {
+ public:
+  using Clock = std::chrono::steady_clock;
+
+  explicit RuntimeCore(
+      RuntimeConfig config,
+      std::unique_ptr<wit::core::IMotorBackend> hardware = nullptr);
+  ~RuntimeCore();
+
+  RuntimeCore(const RuntimeCore&) = delete;
+  RuntimeCore& operator=(const RuntimeCore&) = delete;
+
+  void start();
+  void configureJoint(
+      std::uint8_t motor_id,
+      const wit::core::MotionLimits& motion_limits,
+      const JointSafetyLimit& safety_limits);
+  void attachGravityController(
+      std::unique_ptr<wit::control::GravityClosedLoopController> controller,
+      const std::vector<std::uint8_t>& motor_ids);
+  std::map<std::uint8_t, RuntimeFeedback> probeDisabledFeedback(
+      const std::vector<std::uint8_t>& motor_ids,
+      std::chrono::milliseconds timeout = std::chrono::milliseconds(250));
+  std::map<std::uint8_t, RuntimeFeedback> prepareGravityControl(
+      std::chrono::milliseconds timeout = std::chrono::milliseconds(250));
+  void activate(const std::vector<std::uint8_t>& motor_ids);
+  void beginControlledTransition();
+  void completeControlledTransition();
+  void deactivate(const std::vector<std::uint8_t>& motor_ids);
+  void deactivateAll();
+  void heartbeat(Clock::time_point now = Clock::now());
+  void sendMit(std::uint8_t motor_id,
+               const wit::core::JointCommand& command,
+               const wit::core::MotionLimits& limits);
+  void sendPositionVelocity(std::uint8_t motor_id,
+                            double position,
+                            double velocity_limit);
+  void sendVelocity(std::uint8_t motor_id, double velocity);
+  void clearMotorError(std::uint8_t motor_id);
+  void setMotorZero(std::uint8_t motor_id);
+  void storeMotorParameters(std::uint8_t motor_id);
+  std::vector<std::uint8_t> readObject(
+      std::uint8_t motor_id, std::uint16_t index, std::uint8_t subindex,
+      std::chrono::milliseconds timeout = std::chrono::milliseconds(250));
+  void writeObject(
+      std::uint8_t motor_id, std::uint16_t index, std::uint8_t subindex,
+      std::uint8_t command, const std::array<std::uint8_t, 4>& raw_value,
+      std::chrono::milliseconds timeout = std::chrono::milliseconds(250));
+  void recoverFromFault();
+  void tick(Clock::time_point now = Clock::now());
+  void shutdown() noexcept;
+
+  RuntimeState state() const noexcept;
+  std::string fault() const;
+  bool hardwareEnabled() const noexcept;
+  wit::core::MotorBackendCapabilities backendCapabilities() const;
+  PeriodicLoopMetrics loopMetrics() const;
+  bool loopRunning() const noexcept;
+  std::vector<std::uint8_t> activeMotorIds() const;
+  std::map<std::uint8_t, RuntimeFeedback> feedbackSnapshot() const;
+
+ private:
+  struct LatchedCommand {
+    wit::core::JointCommand command;
+    wit::core::MotionLimits limits;
+  };
+
+  void runControlCycle(Clock::time_point now) noexcept;
+  void drainFeedbackLocked(Clock::time_point now);
+  void consumeFeedbackFrameLocked(
+      const wit::core::CanFrame& frame, Clock::time_point now);
+  void validateFeedbackLocked(Clock::time_point now);
+  void updateGravityControlLocked(Clock::time_point now);
+  void validateCommandLocked(
+      const wit::core::JointCommand& command,
+      const wit::core::MotionLimits& limits) const;
+  void dispatchLatchedLocked(std::uint8_t motor_id);
+  std::map<std::uint8_t, RuntimeFeedback> probeDisabledFeedbackLocked(
+      const std::vector<std::uint8_t>& motor_ids,
+      std::chrono::milliseconds timeout);
+  double unwrapPositionLocked(std::uint8_t motor_id, double raw_position) const;
+  void tickLocked(Clock::time_point now) noexcept;
+  void disableActiveLocked() noexcept;
+  void enterFaultLocked(const std::string& message) noexcept;
+
+  RuntimeConfig config_;
+  std::unique_ptr<wit::core::IMotorBackend> hardware_;
+  PeriodicLoop control_loop_;
+  mutable std::mutex mutex_;
+  RuntimeState state_{RuntimeState::stopped};
+  std::vector<std::uint8_t> active_motors_;
+  std::map<std::uint8_t, LatchedCommand> latched_commands_;
+  std::map<std::uint8_t, wit::core::MotionLimits> motion_limits_;
+  std::map<std::uint8_t, JointSafetyLimit> safety_limits_;
+  std::map<std::uint8_t, RuntimeFeedback> feedback_;
+  std::unique_ptr<wit::control::GravityClosedLoopController>
+      gravity_controller_;
+  std::vector<std::uint8_t> gravity_motor_ids_;
+  bool gravity_control_enabled_{true};
+  Clock::time_point last_heartbeat_{};
+  Clock::time_point active_since_{};
+  Clock::time_point gravity_started_{};
+  Clock::time_point last_gravity_update_{};
+  std::string fault_;
+};
+
+const char* toString(RuntimeState state) noexcept;
+
+}  // namespace wit::runtime

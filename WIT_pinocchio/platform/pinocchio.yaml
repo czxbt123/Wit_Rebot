@@ -1,0 +1,12 @@
+schema_version: 1
+package: WIT_pinocchio
+# 算法后端与模型约定声明，不是控制增益调参入口。
+implementations: [python, cpp]
+urdf: ../../WIT_description/urdf/ReBot_Arm_WIT.urdf
+robot_profile: ../../configs/robots/wit_rebot_v1.yaml
+gravity_m_s2: [0.0, 0.0, -9.81]
+model_joint_count: 6
+actuator_count: 7
+hardware_access: false
+visualization_dependency: none
+production_role: model_algorithms_only

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wit-pinocchio"
+version = "0.1.0"
+description = "WIT reBot Pinocchio kinematics and dynamics reference tools"
+readme = "README.md"
+requires-python = ">=3.10,<3.12"
+dependencies = [
+    "pin>=3.9.0",
+    "numpy>=1.23.4",
+    "pyyaml>=6.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["wit_pinocchio*"]
+exclude = ["config*", "example*", "tests*", "tools*", "urdf*"]
+namespaces = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]

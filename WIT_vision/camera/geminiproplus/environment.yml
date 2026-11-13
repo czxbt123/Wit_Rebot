@@ -1,0 +1,18 @@
+name: geminiproplus-local
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - cmake
+  - ninja
+  - pybind11=2.11
+  - numpy=1.26
+  - pinocchio=3.9
+  - pip:
+      # OpenCV 5.0's conda Python build used here omitted calibrateHandEye.
+      # Keep the contrib wheel pinned because ChArUco and hand-eye need it.
+      - opencv-contrib-python==4.10.0.84
+      - PyYAML==6.0.3
+      - plyfile==1.1.3
+

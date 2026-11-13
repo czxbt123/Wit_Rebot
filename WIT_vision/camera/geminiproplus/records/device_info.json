@@ -1,0 +1,428 @@
+{
+  "sdk_version": "1.10.16",
+  "name": "SV1301S_U3",
+  "vid": "0x2bc5",
+  "pid": "0x0614",
+  "uid": "2-2.2-3",
+  "serial_number": "AY0PC011713",
+  "firmware_version": "RD3018",
+  "hardware_version": "",
+  "connection_type": "USB3.0",
+  "minimum_sdk_version": "",
+  "sensors": [
+    {
+      "type": "OBSensorType.IR_SENSOR",
+      "profiles": [
+        {
+          "type": "OBStreamType.IR_STREAM",
+          "format": "OBFormat.Y10",
+          "width": 640,
+          "height": 400,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.IR_STREAM",
+          "format": "OBFormat.Y10",
+          "width": 320,
+          "height": 200,
+          "fps": 5
+        },
+        {
+          "type": "OBStreamType.IR_STREAM",
+          "format": "OBFormat.Y10",
+          "width": 320,
+          "height": 200,
+          "fps": 10
+        },
+        {
+          "type": "OBStreamType.IR_STREAM",
+          "format": "OBFormat.Y10",
+          "width": 320,
+          "height": 200,
+          "fps": 15
+        },
+        {
+          "type": "OBStreamType.IR_STREAM",
+          "format": "OBFormat.Y10",
+          "width": 320,
+          "height": 200,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.IR_STREAM",
+          "format": "OBFormat.Y10",
+          "width": 320,
+          "height": 200,
+          "fps": 60
+        },
+        {
+          "type": "OBStreamType.IR_STREAM",
+          "format": "OBFormat.Y10",
+          "width": 640,
+          "height": 400,
+          "fps": 5
+        },
+        {
+          "type": "OBStreamType.IR_STREAM",
+          "format": "OBFormat.Y10",
+          "width": 640,
+          "height": 400,
+          "fps": 10
+        },
+        {
+          "type": "OBStreamType.IR_STREAM",
+          "format": "OBFormat.Y10",
+          "width": 640,
+          "height": 400,
+          "fps": 15
+        },
+        {
+          "type": "OBStreamType.IR_STREAM",
+          "format": "OBFormat.Y10",
+          "width": 640,
+          "height": 400,
+          "fps": 60
+        },
+        {
+          "type": "OBStreamType.IR_STREAM",
+          "format": "OBFormat.Y10",
+          "width": 1280,
+          "height": 800,
+          "fps": 15
+        },
+        {
+          "type": "OBStreamType.IR_STREAM",
+          "format": "OBFormat.Y10",
+          "width": 1280,
+          "height": 800,
+          "fps": 30
+        }
+      ]
+    },
+    {
+      "type": "OBSensorType.COLOR_SENSOR",
+      "profiles": [
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.MJPG",
+          "width": 640,
+          "height": 480,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.MJPG",
+          "width": 1920,
+          "height": 1080,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.MJPG",
+          "width": 1280,
+          "height": 720,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.MJPG",
+          "width": 640,
+          "height": 480,
+          "fps": 60
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.MJPG",
+          "width": 640,
+          "height": 480,
+          "fps": 15
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.MJPG",
+          "width": 640,
+          "height": 480,
+          "fps": 10
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.MJPG",
+          "width": 640,
+          "height": 480,
+          "fps": 5
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.RGB",
+          "width": 1920,
+          "height": 1080,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.RGB",
+          "width": 1280,
+          "height": 720,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.RGB",
+          "width": 640,
+          "height": 480,
+          "fps": 60
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.RGB",
+          "width": 640,
+          "height": 480,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.RGB",
+          "width": 640,
+          "height": 480,
+          "fps": 15
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.RGB",
+          "width": 640,
+          "height": 480,
+          "fps": 10
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.RGB",
+          "width": 640,
+          "height": 480,
+          "fps": 5
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.BGRA",
+          "width": 1920,
+          "height": 1080,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.BGRA",
+          "width": 1280,
+          "height": 720,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.BGRA",
+          "width": 640,
+          "height": 480,
+          "fps": 60
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.BGRA",
+          "width": 640,
+          "height": 480,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.BGRA",
+          "width": 640,
+          "height": 480,
+          "fps": 15
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.BGRA",
+          "width": 640,
+          "height": 480,
+          "fps": 10
+        },
+        {
+          "type": "OBStreamType.COLOR_STREAM",
+          "format": "OBFormat.BGRA",
+          "width": 640,
+          "height": 480,
+          "fps": 5
+        }
+      ]
+    },
+    {
+      "type": "OBSensorType.DEPTH_SENSOR",
+      "profiles": [
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y11",
+          "width": 640,
+          "height": 400,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y11",
+          "width": 320,
+          "height": 200,
+          "fps": 5
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y12",
+          "width": 320,
+          "height": 200,
+          "fps": 5
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y11",
+          "width": 320,
+          "height": 200,
+          "fps": 10
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y12",
+          "width": 320,
+          "height": 200,
+          "fps": 10
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y11",
+          "width": 320,
+          "height": 200,
+          "fps": 15
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y12",
+          "width": 320,
+          "height": 200,
+          "fps": 15
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y11",
+          "width": 320,
+          "height": 200,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y12",
+          "width": 320,
+          "height": 200,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y11",
+          "width": 320,
+          "height": 200,
+          "fps": 60
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y12",
+          "width": 320,
+          "height": 200,
+          "fps": 60
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y11",
+          "width": 640,
+          "height": 400,
+          "fps": 5
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y12",
+          "width": 640,
+          "height": 400,
+          "fps": 5
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y11",
+          "width": 640,
+          "height": 400,
+          "fps": 10
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y12",
+          "width": 640,
+          "height": 400,
+          "fps": 10
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y11",
+          "width": 640,
+          "height": 400,
+          "fps": 15
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y12",
+          "width": 640,
+          "height": 400,
+          "fps": 15
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y12",
+          "width": 640,
+          "height": 400,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y11",
+          "width": 640,
+          "height": 400,
+          "fps": 60
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y12",
+          "width": 640,
+          "height": 400,
+          "fps": 60
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y11",
+          "width": 1280,
+          "height": 800,
+          "fps": 15
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y12",
+          "width": 1280,
+          "height": 800,
+          "fps": 15
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y11",
+          "width": 1280,
+          "height": 800,
+          "fps": 30
+        },
+        {
+          "type": "OBStreamType.DEPTH_STREAM",
+          "format": "OBFormat.Y12",
+          "width": 1280,
+          "height": 800,
+          "fps": 30
+        }
+      ]
+    }
+  ]
+}

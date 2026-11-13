@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wit-core"
+version = "0.1.0"
+description = "Cross-platform WIT robot protocol, transport, configuration and interfaces"
+requires-python = ">=3.10"
+dependencies = [
+    "pyserial>=3.5,<4",
+    "PyYAML>=6,<7",
+]
+
+[project.optional-dependencies]
+can = ["python-can>=4.5,<5"]
+test = ["pytest>=8,<10"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["wit_core*"]
+
+[tool.setuptools.package-data]
+"wit_core.resources" = ["*.json", "*.yaml"]

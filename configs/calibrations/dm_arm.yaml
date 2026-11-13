@@ -1,0 +1,14 @@
+schema_version: 1
+profile: DM_REBOT_V1
+calibration: dm_arm
+
+# 占位标定不能直接用于实机；逐轴验证方向和零位后再改validated。
+validated: false
+joints:
+  joint1: {direction: 1, zero_offset_rad: 0.0}
+  joint2: {direction: 1, zero_offset_rad: 0.0}
+  joint3: {direction: 1, zero_offset_rad: 0.0}
+  joint4: {direction: 1, zero_offset_rad: 0.0}
+  joint5: {direction: 1, zero_offset_rad: 0.0}
+  joint6: {direction: 1, zero_offset_rad: 0.0}
+  gripper: {direction: 1, zero_offset_rad: 0.0}

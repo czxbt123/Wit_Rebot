@@ -1,0 +1,29 @@
+schema_version: 1
+robot_model: DM_REBOT_V1
+protocol: DM_native
+
+# Seeed reBot Arm B601-DM：六轴机械臂加J7夹爪。
+# 本配置不继承WIT私有对象字典能力；DM控制协议由独立backend负责，
+# USB/CAN transport由configs/deployments选择。
+description:
+  urdf: WIT_description/urdf/ReBot_Arm_DM.urdf
+  end_effector_frame: end_link
+  arm_joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
+  gripper_joint_names: [finger_left, finger_right]
+
+vendor_extension: damiao_registers
+motion_protocol: dm_compatible
+arm_enable_order: [3, 4, 5, 6, 2, 1]
+
+# 型号与CAN/Master ID来自Seeed B601-DM官方资料及本地官方SDK配置。
+# validated=false表示WIT runtime尚未完成该实机链路的闭环验证，禁止自动使能；
+# 它不表示URDF、电机型号或ID仍未知。
+hardware_profile:
+  validated: false
+  source: seeed_rebotarm_control_py_6415d43130d1e143c70dc106096a857ac5556f81
+  joint_count: 7
+  motor_ids: [1, 2, 3, 4, 5, 6, 7]
+  feedback_ids: [17, 18, 19, 20, 21, 22, 23]
+  motor_models: [J4340P, J4340P, J4340P, J4310, J4310, J4310, J4310]
+  # 兼容profile描述DM紧凑运动帧的量程编码，不替代上面的实际型号。
+  compatibility_profiles: [4340P, 4340P, 4340P, 4310, 4310, 4310, 4310]

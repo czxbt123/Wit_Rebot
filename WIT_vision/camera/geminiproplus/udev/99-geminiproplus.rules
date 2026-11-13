@@ -1,0 +1,6 @@
+# Orbbec Gemini Pro Plus / Gemini OEM depth and UVC color interfaces.
+# Orbbec's SDK v1 rules use 0666 because libusb access can happen outside a
+# logind desktop seat. Keep this rule limited to the camera's exact two PIDs.
+SUBSYSTEM=="usb", ATTR{idVendor}=="2bc5", ATTR{idProduct}=="0614", MODE:="0666", OWNER:="root", GROUP:="video", SYMLINK+="geminiproplus_depth"
+SUBSYSTEM=="usb", ATTR{idVendor}=="2bc5", ATTR{idProduct}=="0511", MODE:="0666", OWNER:="root", GROUP:="video", SYMLINK+="geminiproplus_rgb"
+

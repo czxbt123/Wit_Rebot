@@ -1,0 +1,100 @@
+import json
+import socketserver
+import threading
+
+from backend.witd_client import WitdClientController
+
+
+def _motor(motor_id=4, *, enabled=False, mode="", position=0.1):
+    return {
+        "motor_id": motor_id,
+        "feedback_id": 16 + motor_id,
+        "online": True,
+        "enabled_hint": enabled,
+        "control_mode": mode,
+        "target_position": position,
+        "position": position,
+        "velocity": 0.0,
+        "torque": 0.0,
+        "status_code": 1 if enabled else 0,
+        "position_min": -1.571,
+        "position_max": 1.571,
+    }
+
+
+class _RpcHandler(socketserver.StreamRequestHandler):
+    def handle(self):
+        while line := self.rfile.readline():
+            command = line.decode().strip()
+            self.server.commands.append(command)
+            if command == "HELLO":
+                response = {"ok": True, "service": "witd", "protocol": "WIT_RPC/1"}
+            elif command.startswith("PREPARE"):
+                response = {"ok": True, "motor": _motor(mode="pos_vel")}
+            elif command.startswith("MOVE"):
+                response = {"ok": True, "motor": _motor(enabled=True, mode="pos_vel", position=0.2)}
+            elif command.startswith("LIMIT") or command.startswith("COMMAND"):
+                response = {"ok": True, "motor": _motor()}
+            else:
+                response = {"ok": True, "state": "ready", "fault": "", "motors": [_motor()]}
+            self.wfile.write((json.dumps(response) + "\n").encode())
+
+
+def _server():
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _RpcHandler)
+    server.commands = []
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def test_web_controller_is_a_local_witd_client_only():
+    controller = WitdClientController()
+    adapters = controller.adapters()
+    assert adapters == [{
+        "interface": "witd",
+        "channel": "127.0.0.1:8765",
+        "description": "本机 C++ witd（唯一硬件所有者）",
+        "recommended": True,
+    }]
+
+
+def test_client_preserves_web_controller_surface_over_rpc():
+    server, thread = _server()
+    controller = WitdClientController()
+    try:
+        controller.connect("witd", f"127.0.0.1:{server.server_address[1]}")
+        assert controller.connected
+        assert controller.motors()[0]["joint"]["joint_name"] == "joint4"
+        controller.prepare_mode(4, "pos_vel")
+        result = controller.move(4, "pos_vel", {"position": 0.2, "velocity_limit": 0.1})
+        assert result["motor"]["position"] == 0.2
+        assert any(command.startswith("MOVE 4 pos_vel") for command in server.commands)
+        response = controller.safe_exit("home", 0.15)
+        assert response["ok"]
+        assert "EXIT home 0.15" in server.commands
+    finally:
+        controller.disconnect()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=1)
+
+
+def test_client_refuses_remote_runtime_endpoint():
+    controller = WitdClientController()
+    try:
+        controller.connect("witd", "192.168.1.10:8765")
+    except ValueError as exc:
+        assert "本机" in str(exc)
+    else:
+        raise AssertionError("remote hardware-owner endpoint must be rejected")
+
+
+def test_client_validates_exit_policy_before_rpc():
+    controller = WitdClientController()
+    try:
+        controller.safe_exit("unknown")
+    except ValueError as exc:
+        assert "home" in str(exc)
+    else:
+        raise AssertionError("unknown exit policy must be rejected")

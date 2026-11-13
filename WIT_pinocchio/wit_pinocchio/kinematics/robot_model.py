@@ -1,0 +1,130 @@
+"""WIT Pinocchio 机器人模型加载模块。
+
+机器人事实只从根目录 ``configs/robots/wit_rebot_v1.yaml`` 读取。这个模块
+不读取控制器参数、部署串口或任何硬件状态。
+"""
+
+from copy import deepcopy
+import os
+from pathlib import Path
+from typing import List, Tuple
+
+import numpy as np
+import pinocchio as pin
+import yaml
+
+_monorepo_root = Path(__file__).resolve().parents[3]
+_default_profile = _monorepo_root / "configs/robots/wit_rebot_v1.yaml"
+
+_robot_profile_cache: dict | None = None
+
+
+def _robot_profile() -> dict:
+    """Load the canonical robot profile shared by every package."""
+    global _robot_profile_cache
+    if _robot_profile_cache is not None:
+        return _robot_profile_cache
+
+    path = Path(os.environ.get("WIT_ROBOT_PROFILE", _default_profile)).expanduser()
+    if not path.is_absolute():
+        path = _monorepo_root / path
+    if not path.is_file():
+        raise FileNotFoundError(f"WIT robot profile not found: {path}")
+    profile = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(profile, dict):
+        raise ValueError("WIT robot profile must be a YAML mapping")
+    description = profile.get("description")
+    if not isinstance(description, dict):
+        raise ValueError("WIT robot profile has no description mapping")
+    _robot_profile_cache = profile
+    return profile
+
+
+def get_robot_profile() -> dict:
+    """Return an independent copy of the canonical robot profile."""
+    return deepcopy(_robot_profile())
+
+
+def _resolve_urdf(urdf_path: str | None = None) -> Tuple[str, List[str]]:
+    if urdf_path is None:
+        urdf_path = _robot_profile().get("description", {}).get("urdf", "")
+
+    if not urdf_path:
+        raise ValueError("urdf_path is empty. Set it in the hardware config file.")
+
+    if not Path(urdf_path).is_absolute():
+        urdf_path = str(_monorepo_root / urdf_path)
+
+    # URDFs in this repo use two mesh-path conventions:
+    #   "../meshes/..." resolved from the URDF's own directory, and
+    #   "meshes/..."    resolved from the package root (the URDF dir's parent).
+    # Hand Pinocchio both so either convention resolves without per-URDF tweaks.
+    urdf_dir = Path(urdf_path).resolve().parent
+    package_dirs = [str(urdf_dir), str(urdf_dir.parent)]
+    return urdf_path, package_dirs
+
+
+def load_robot_model(urdf_path: str | None = None) -> pin.Model:
+    path, _ = _resolve_urdf(urdf_path)
+    return pin.buildModelFromUrdf(path)
+
+
+def get_end_effector_frame() -> str:
+    return _robot_profile().get("description", {}).get(
+        "end_effector_frame", "end_link"
+    )
+
+
+def get_joint_count() -> int:
+    model = load_robot_model()
+    return model.nq
+
+
+def get_joint_names(model: pin.Model) -> List[str]:
+    return [n for n, j in zip(model.names[1:], model.joints[1:]) if j.idx_q >= 0]
+
+
+def get_joint_limits(model: pin.Model) -> List[Tuple[float, float]]:
+    limits = []
+    for name in get_joint_names(model):
+        jid = model.getJointId(name)
+        lo, hi = float(model.lowerPositionLimit[jid]), float(model.upperPositionLimit[jid])
+        limits.append((-np.inf, np.inf) if np.isinf(lo) and np.isinf(hi) else (lo, hi))
+    return limits
+
+
+def get_end_effector_frame_id(model: pin.Model) -> int:
+    return model.getFrameId(get_end_effector_frame())
+
+
+def get_arm_joint_count(model: pin.Model, end_frame_id: int | None = None) -> int:
+    """Count scalar arm joints on the end frame's ancestor chain.
+
+    Finger joints downstream of the end frame are excluded. The examples and
+    solvers use a leading configuration slice, so reject models whose arm
+    chain is not a contiguous scalar prefix rather than selecting other joints.
+    """
+    frame_id = get_end_effector_frame_id(model) if end_frame_id is None else end_frame_id
+    if not isinstance(frame_id, (int, np.integer)) or not 0 <= frame_id < model.nframes:
+        raise ValueError("Invalid end-effector frame index")
+    chain = []
+    joint_id = model.frames[frame_id].parentJoint
+    while joint_id:
+        chain.append(model.joints[joint_id])
+        joint_id = model.parents[joint_id]
+    chain.reverse()
+    if not chain or any(j.nq != 1 or j.nv != 1 or j.idx_q != i or j.idx_v != i
+                        for i, j in enumerate(chain)):
+        raise ValueError("Arm chain must be a contiguous prefix of scalar joints")
+    return len(chain)
+
+def get_all_frame_names(model: pin.Model) -> List[str]:
+    return [f.name for f in model.frames]
+
+
+def pad_q_for_model(model: pin.Model, q: np.ndarray, controlled_joints: int | None = None) -> np.ndarray:
+    nq = model.nq
+    n_ctrl = controlled_joints if controlled_joints is not None else nq
+    padded = np.zeros(nq)
+    padded[:min(q.shape[0], n_ctrl)] = q[:min(q.shape[0], n_ctrl)]
+    return padded

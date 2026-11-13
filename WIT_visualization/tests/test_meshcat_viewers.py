@@ -1,0 +1,90 @@
+"""Regression tests owned by the optional visualization package."""
+
+import contextlib
+import io
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+import pinocchio as pin
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT / "WIT_pinocchio"))
+sys.path.insert(0, str(PROJECT_ROOT / "WIT_visualization"))
+
+from wit_pinocchio.kinematics import (  # noqa: E402
+    compute_fk,
+    load_robot_model,
+)
+from wit_visualization.meshcat import fk_viewer, ik_viewer, trajectory_viewer  # noqa: E402
+
+
+URDF = PROJECT_ROOT / "WIT_description/urdf/ReBot_Arm_WIT.urdf"
+
+
+@unittest.skipIf("test double" in pin.__version__, "Requires native Pinocchio")
+class MeshcatViewerMappingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.model = load_robot_model(str(URDF))
+        cls.frame_id = cls.model.getFrameId("end_link")
+
+    def test_ik_viewer_pads_only_arm_angles_for_display(self):
+        seed = pin.neutral(self.model)
+        seed[6:] = [.01, -.01]
+        pos, rot, _ = compute_fk(self.model, seed, frame_name="end_link")
+        result = ik_viewer.solve_arm_ik(
+            self.model, self.frame_id, seed, pos, rot,
+        )
+        self.assertTrue(result.success)
+        self.assertEqual(result.q.shape, (8,))
+        np.testing.assert_array_equal(result.q[6:], [0, 0])
+
+    def test_fk_viewer_maps_gripper_motor_to_both_fingers(self):
+        viz = Mock(model=self.model)
+
+        def fk(model, q):
+            return compute_fk(model, q, frame_name="end_link")
+
+        with patch.object(fk_viewer, "Visualizer", return_value=viz), \
+                patch.object(fk_viewer, "get_arm_joint_count", return_value=6), \
+                patch.object(fk_viewer, "compute_fk", side_effect=fk), \
+                patch.object(fk_viewer.signal, "signal"), \
+                patch.object(fk_viewer.time, "sleep"), \
+                patch("builtins.input", side_effect=[
+                    "30 0 0 0 0 0",
+                    "30 0 0 0 0 0 -180",
+                    "q",
+                ]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            fk_viewer.main()
+        six = viz.update.call_args_list[1].args[0]
+        seven = viz.update.call_args_list[2].args[0]
+        np.testing.assert_allclose(six[:6], seven[:6])
+        opening = np.pi / 5.7 * .05
+        np.testing.assert_allclose(seven[6:], [opening, -opening])
+
+    def test_trajectory_viewer_keeps_fingers_out_of_null_space(self):
+        q_start = pin.neutral(self.model)
+        q_start[1:3] = [-.7, -1.1]
+        q_end = q_start.copy()
+        q_end[0] = .02
+        target = pin.SE3(compute_fk(
+            self.model, q_end, frame_name="end_link",
+        )[2])
+        solved, success = trajectory_viewer._solve_ik(
+            self.model,
+            self.frame_id,
+            target,
+            q_start,
+            trajectory_viewer.IKParams(),
+        )
+        self.assertTrue(success)
+        np.testing.assert_array_equal(solved[6:], [0, 0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,6 @@
+[submodule "WIT_vision/camera/geminiproplus/vendor/OrbbecSDK"]
+	path = WIT_vision/camera/geminiproplus/vendor/OrbbecSDK
+	url = https://github.com/orbbec/OrbbecSDK.git
+[submodule "WIT_vision/camera/geminiproplus/vendor/pyorbbecsdk"]
+	path = WIT_vision/camera/geminiproplus/vendor/pyorbbecsdk
+	url = https://github.com/orbbec/pyorbbecsdk.git

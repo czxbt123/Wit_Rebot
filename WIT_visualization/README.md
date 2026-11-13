@@ -1,0 +1,35 @@
+# WIT Visualization
+
+WIT 的可选可视化工具层。目前提供 Python MeshCat 查看器，用于显示 URDF、
+FK/IK 结果和离线轨迹。它不拥有串口/CAN，也不进入 200 Hz 实机控制循环。
+`wit_visualization.reference_trajectory` 保存仅供显示与算法对照的 Python
+测地线/CLIK 实现；生产轨迹插值继续由 `WIT_control` C++ 提供。
+
+依赖方向：
+
+```text
+WIT_visualization
+        -> WIT_pinocchio Python reference API
+        -> WIT_description / configs robot facts
+```
+
+`WIT_core`、`WIT_control`、`WIT_runtime` 和 `WIT_pinocchio` C++ 生产链路均不得
+反向依赖本包。
+
+开发环境安装：
+
+```bash
+pip install -e WIT_pinocchio
+pip install -e WIT_visualization
+```
+
+直接从仓库运行：
+
+```bash
+python WIT_visualization/wit_visualization/meshcat/fk_viewer.py
+python WIT_visualization/wit_visualization/meshcat/ik_viewer.py
+python WIT_visualization/wit_visualization/meshcat/trajectory_viewer.py
+```
+
+物理仿真不属于本包：接触、摩擦和控制器闭环响应分别由 `WIT_mujoco` 或
+`WIT_isaac_sim` 承担。

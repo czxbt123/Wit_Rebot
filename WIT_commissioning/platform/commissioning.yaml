@@ -1,0 +1,50 @@
+schema_version: 1
+package: WIT_commissioning
+implementation: python
+runtime_url: http://127.0.0.1:8765
+allow_direct_hardware: false
+witd: build/cpp-pinocchio-fresh/WIT_runtime/witd
+data_root: ../../logs
+calibration_root: ../../configs/calibrations
+tools:
+  kinematics_console:
+    entrypoint: tools/kinematics_console.py
+    hardware_access: via_witd_only
+    real_arm_defaults:
+      # 实机命令循环频率，单位Hz；当前与deployment统一为200Hz稳定配置。
+      rate_hz: 500
+      # 五次轨迹最短运动时间，实际时间会按逐轴限速自动延长。
+      move_duration_s: 4
+      # 轨迹结束后的最短保持时间，单位s。
+      settle_s: 1
+      # 到位验收最长等待时间，单位s；达标会提前结束。
+      settle_timeout_s: 3
+      # 正常q/z退出时先回零；false表示正常退出也直接失能。
+      safe_home_on_exit: true
+      # 最小jerk回零速度上限；C++允许范围0.05～1.0 rad/s。
+      safe_home_velocity_limit_rad_s: 0.2
+      # 正常轨迹逐轴限速，顺序J1～J6，单位rad/s。
+      joint_velocity_limits_rad_s: [0.5, 0.5, 0.5, 1.0, 1.0, 1.0]
+      # MIT轨迹主机侧刚度与阻尼；与电机内部位置环参数不同。
+      mit_kp: 18.0
+      mit_kd: 2.0
+  gravity_console:
+    entrypoint: tools/gravity_console.py
+    hardware_access: via_witd_only
+    # 默认参与重力补偿的关节编号。
+    default_motors: [1, 2, 3, 4, 5, 6]
+    # 0表示无限时长，直到用户请求退出。
+    duration_s: 0
+    # 当前200Hz复测默认记录CSV；采集完成后可改回false减少磁盘开销。
+    csv_default: true
+    # home：正常退出先回零；disable：正常退出直接失能。
+    exit_policy: home
+    # 重力补偿正常退出时的回零速度；第二次Ctrl+C仍会立即失能。
+    safe_home_velocity_limit_rad_s: 0.2
+  posvel_kinematics_check:
+    entrypoint: checks/posvel_kinematics_check.py
+    hardware_access: false
+    # 无硬件验收默认采样频率，单位Hz。
+    default_rate_hz: 200
+    simulation: kinematic_velocity_limited
+    canonical_urdf: ../../WIT_description/urdf/ReBot_Arm_WIT.urdf
