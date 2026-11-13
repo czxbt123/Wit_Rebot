@@ -58,4 +58,5 @@ J4-J7:
 ~~~
 
 完整依赖规则见 `docs/ARCHITECTURE_ZH.md`，C++ 构建与测试命令见
-`docs/BUILD_CPP_ZH.md`。
+`docs/BUILD_CPP_ZH.md`。新协作者请先阅读
+`docs/COLLABORATION_GUIDE_ZH.md`。
