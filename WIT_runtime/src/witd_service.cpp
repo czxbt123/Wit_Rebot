@@ -3,11 +3,9 @@
 #include "wit/runtime/controlled_exit.hpp"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
-#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -49,25 +47,6 @@ double number(const std::string& text) {
   const auto value = std::stod(text);
   if (!std::isfinite(value)) throw std::invalid_argument("number must be finite");
   return value;
-}
-
-std::array<std::uint8_t, 4> rawBytes(const std::string& text) {
-  if (text.size() != 8) throw std::invalid_argument("raw object value must be 8 hex digits");
-  std::array<std::uint8_t, 4> result{};
-  for (std::size_t i = 0; i < result.size(); ++i) {
-    result[i] = static_cast<std::uint8_t>(std::stoul(text.substr(i * 2, 2), nullptr, 16));
-  }
-  return result;
-}
-
-bool genericWriteAllowed(std::uint16_t index) {
-  // Motion, communication, persistence and firmware objects are owned by
-  // RuntimeCore or an explicit maintenance workflow, never a generic UI form.
-  static const std::set<std::uint16_t> denied{
-      0x1010, 0x1011, 0x1017, 0x2001, 0x2003, 0x2004, 0x2020,
-      0x3001, 0x6040, 0x6060, 0x6071, 0x6072, 0x607A, 0x6081,
-      0x6083, 0x6084, 0x6085, 0x60FF};
-  return denied.find(index) == denied.end();
 }
 
 }  // namespace
@@ -162,9 +141,7 @@ std::string WitdService::snapshotJson(bool send_heartbeat) {
       << escapeJson(capabilities.motion_protocol)
       << "\",\"vendor_extension\":\""
       << escapeJson(capabilities.vendor_extension)
-      << "\",\"private_object_access\":"
-      << (capabilities.private_object_access ? "true" : "false")
-      << ",\"vendor_parameter_access\":"
+      << "\",\"vendor_parameter_access\":"
       << (capabilities.vendor_parameter_access ? "true" : "false")
       << ",\"state\":\"" << toString(runtime_.state())
       << "\",\"fault\":\"" << escapeJson(runtime_.fault()) << "\",\"motors\":[";
@@ -396,25 +373,6 @@ std::string WitdService::dispatch(
       throw std::invalid_argument("software limits must stay inside the robot profile");
     session.software_min = minimum; session.software_max = maximum;
     return "{\"ok\":true,\"motor\":" + motorJson(id) + "}";
-  }
-  if (method == "PARAM_READ") {
-    if (args.size() != 4) throw std::invalid_argument("PARAM_READ id index subindex");
-    const auto index = static_cast<std::uint16_t>(std::stoul(args[2], nullptr, 0));
-    const auto subindex = static_cast<std::uint8_t>(std::stoul(args[3], nullptr, 0));
-    const auto value = runtime_.readObject(id, index, subindex);
-    std::ostringstream hex;
-    for (const auto byte : value) hex << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(byte);
-    return "{\"ok\":true,\"raw\":\"" + hex.str() + "\"}";
-  }
-  if (method == "PARAM_WRITE") {
-    claimControl(client_id);
-    if (args.size() != 6) throw std::invalid_argument("PARAM_WRITE id index subindex command rawhex");
-    const auto index = static_cast<std::uint16_t>(std::stoul(args[2], nullptr, 0));
-    if (!genericWriteAllowed(index)) throw std::logic_error("object is runtime-owned or requires a maintenance workflow");
-    runtime_.writeObject(id, index,
-        static_cast<std::uint8_t>(std::stoul(args[3], nullptr, 0)),
-        static_cast<std::uint8_t>(std::stoul(args[4], nullptr, 0)), rawBytes(args[5]));
-    return "{\"ok\":true}";
   }
   throw std::invalid_argument("unknown witd RPC method");
 }

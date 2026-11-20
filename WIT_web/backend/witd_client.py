@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import socket
-import struct
 import threading
 import time
 from typing import Callable
@@ -15,19 +14,10 @@ from _monorepo import add_shared_packages
 add_shared_packages()
 
 from wit_core.config.robot import joint_config
-from backend.parameter_catalog import WIT_PARAMETERS
 
 
 PROTOCOL_NAME = "WIT_RPC/1"
 TRANSPORT_NAME = "witd"
-
-_FORMATS = {
-    "u8": ("<B", 0x2F), "i8": ("<b", 0x2F),
-    "u16": ("<H", 0x2B), "i16": ("<h", 0x2B),
-    "u32": ("<I", 0x23), "i32": ("<i", 0x23),
-    "f32": ("<f", 0x23),
-}
-
 
 class WitdClientController:
     """Expose the legacy Web controller surface without CAN ownership."""
@@ -43,7 +33,6 @@ class WitdClientController:
         self.backend = ""
         self.motion_protocol = ""
         self.vendor_extension = ""
-        self.private_object_access = False
         self.vendor_parameter_access = False
         self._socket: socket.socket | None = None
         self._reader = None
@@ -170,9 +159,6 @@ class WitdClientController:
         self.vendor_extension = str(
             response.get("vendor_extension", self.vendor_extension)
         )
-        self.private_object_access = bool(
-            response.get("private_object_access", self.private_object_access)
-        )
         self.vendor_parameter_access = bool(
             response.get("vendor_parameter_access", self.vendor_parameter_access)
         )
@@ -278,51 +264,3 @@ class WitdClientController:
         if not motor:
             raise ValueError("尚未扫描到该电机")
         return {"motor": motor, "diagnostics": {}, "source": "witd"}
-
-    @staticmethod
-    def _parameter(key: str) -> dict:
-        try:
-            return next(item for item in WIT_PARAMETERS if item["key"] == key)
-        except StopIteration as exc:
-            raise ValueError(f"未知对象字典项: {key}") from exc
-
-    def read_parameters(self, motor_id: int, timeout_ms: int = 500,
-                        keys: list[str] | None = None) -> dict:
-        if not self.private_object_access:
-            raise RuntimeError(
-                f"{self.backend or '当前'} backend 不支持 WIT 私有对象字典"
-            )
-        del timeout_ms
-        selected = WIT_PARAMETERS if keys is None else [self._parameter(key) for key in keys]
-        values = []
-        for item in selected:
-            entry = dict(item)
-            try:
-                response = self._rpc(
-                    f"PARAM_READ {int(motor_id)} {int(item['index'])} {int(item['subindex'])}"
-                )
-                raw = bytes.fromhex(response["raw"])
-                fmt = _FORMATS[item["type"]][0]
-                entry["value"] = struct.unpack(fmt, raw[:struct.calcsize(fmt)])[0]
-            except Exception as exc:
-                entry["value"] = None
-                entry["read_error"] = str(exc)
-            values.append(entry)
-        return {"values": values, "source": "witd-private-sdo", "interface": "witd"}
-
-    def write_parameter(self, motor_id: int, key: str, value: float) -> dict:
-        if not self.private_object_access:
-            raise RuntimeError(
-                f"{self.backend or '当前'} backend 不支持 WIT 私有对象字典"
-            )
-        item = self._parameter(key)
-        if not item.get("generic_write_allowed"):
-            raise ValueError(f"{key} 写入策略为 {item.get('write_policy')}，不能从通用参数页写入")
-        fmt, command = _FORMATS[item["type"]]
-        converted = float(value) if item["type"] == "f32" else int(value)
-        payload = struct.pack(fmt, converted).ljust(4, b"\0").hex()
-        self._rpc(
-            f"PARAM_WRITE {int(motor_id)} {int(item['index'])} {int(item['subindex'])} {command} {payload}"
-        )
-        readback = self.read_parameters(motor_id, keys=[key])["values"][0]
-        return {"key": key, "value": readback.get("value"), "parameter": readback}

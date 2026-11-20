@@ -1,5 +1,5 @@
 schema_version: 1
-profile: WIT_REBOT_V1
+profile: DM_REBOT_V1
 # 驱动器MOS温度硬保护阈值，单位°C。
 driver_temperature_limit_c: 70.0
 # 电机绕组温度硬保护阈值，单位°C。

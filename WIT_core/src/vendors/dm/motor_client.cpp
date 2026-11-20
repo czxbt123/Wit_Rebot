@@ -24,7 +24,6 @@ MotorBackendCapabilities DmMotorClient::capabilities() const
       true,
       true,
       true,
-      false,
       false};
 }
 

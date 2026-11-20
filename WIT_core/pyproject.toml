@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "wit-core"
 version = "0.1.0"
-description = "WIT robot configuration, object dictionary and Web safety metadata"
+description = "Shared robot profile loader for WIT runtime and Web clients"
 requires-python = ">=3.10"
 dependencies = [
     "PyYAML>=6,<7",
@@ -17,6 +17,3 @@ test = ["pytest>=8,<10"]
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["wit_core*"]
-
-[tool.setuptools.package-data]
-"wit_core.resources" = ["*.json", "*.yaml"]

@@ -1,6 +1,6 @@
 """WIT Pinocchio 机器人模型加载模块。
 
-机器人事实只从根目录 ``configs/robots/wit_rebot_v1.yaml`` 读取。这个模块
+机器人事实只从根目录 ``configs/robots/dm_rebot_v1.yaml`` 读取。这个模块
 不读取控制器参数、部署串口或任何硬件状态。
 """
 
@@ -14,7 +14,7 @@ import pinocchio as pin
 import yaml
 
 _monorepo_root = Path(__file__).resolve().parents[3]
-_default_profile = _monorepo_root / "configs/robots/wit_rebot_v1.yaml"
+_default_profile = _monorepo_root / "configs/robots/dm_rebot_v1.yaml"
 
 _robot_profile_cache: dict | None = None
 

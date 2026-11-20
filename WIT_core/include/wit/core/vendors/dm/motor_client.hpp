@@ -9,7 +9,7 @@ namespace wit::core {
 
 // Damiao backend for the shared compact MIT/POS_VEL/velocity wire protocol.
 // Damiao register access remains a separate vendor extension and is not
-// exposed through WIT private-object methods.
+// exposed through the generic motion backend.
 class DmMotorClient final : public IMotorBackend
 {
  public:

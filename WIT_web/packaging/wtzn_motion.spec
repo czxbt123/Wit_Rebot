@@ -4,9 +4,8 @@ from PyInstaller.utils.hooks import collect_all
 project_root = Path.cwd()
 monorepo_root = project_root.parent
 wit_core_root = monorepo_root / "WIT_core"
-robot_profile = monorepo_root / "configs" / "robots" / "wit_rebot_v1.yaml"
-motor_defaults = monorepo_root / "configs" / "controllers" / "motor_defaults.yaml"
-calibration = monorepo_root / "configs" / "calibrations" / "development_arm.yaml"
+robot_profile = monorepo_root / "configs" / "robots" / "dm_rebot_v1.yaml"
+calibration = monorepo_root / "configs" / "calibrations" / "dm_arm.yaml"
 robot_description = monorepo_root / "WIT_description"
 webview_datas, webview_binaries, webview_hiddenimports = collect_all("webview")
 
@@ -18,10 +17,7 @@ a = Analysis(
         (str(project_root / "static"), "static"),
         (str(robot_description), "WIT_description"),
         (str(robot_profile), "wit_core/config"),
-        (str(motor_defaults), "wit_core/config"),
         (str(calibration), "wit_core/config"),
-        (str(wit_core_root / "wit_core" / "resources" / "wit_object_dictionary.json"), "wit_core/resources"),
-        (str(wit_core_root / "wit_core" / "resources" / "wit_object_safety.yaml"), "wit_core/resources"),
         *webview_datas,
     ],
     hiddenimports=["uvicorn.logging", "uvicorn.loops.auto", "uvicorn.protocols.http.auto", "uvicorn.protocols.websockets.auto", "uvicorn.lifespan.on", *webview_hiddenimports],

@@ -1,7 +1,6 @@
 #include "wit/runtime/runtime.hpp"
 
 #include "wit/core/protocol/compact_motion.hpp"
-#include "wit/core/vendors/wit/private_protocol.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -445,103 +444,6 @@ void RuntimeCore::storeMotorParameters(std::uint8_t motor_id) {
     throw std::logic_error("all motors must be disabled before storing parameters");
   }
   hardware_->storeParameters(motor_id);
-}
-
-std::vector<std::uint8_t> RuntimeCore::readObject(
-    std::uint8_t motor_id, std::uint16_t index, std::uint8_t subindex,
-    std::chrono::milliseconds timeout) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (state_ != RuntimeState::ready || !active_motors_.empty()) {
-    throw std::logic_error("object access requires a disabled, ready runtime");
-  }
-  if (!hardware_ || !hardware_->isOpen() || timeout.count() <= 0) {
-    throw std::logic_error("object access hardware or timeout is invalid");
-  }
-  if (!hardware_->capabilities().private_object_access)
-  {
-    throw std::logic_error(
-        "selected motor backend does not support WIT private object access");
-  }
-  hardware_->sendPrivate(
-      motor_id, wit::core::privateSdoUploadRequest(motor_id, index, subindex));
-  wit::core::PrivatePacketStream stream;
-  const auto deadline = Clock::now() + timeout;
-  while (Clock::now() < deadline) {
-    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-        deadline - Clock::now());
-    const auto frame = hardware_->receiveFrame(
-        std::max(std::chrono::milliseconds(1), remaining));
-    if (!frame.has_value() || frame->arbitration_id != 0x680U + motor_id) {
-      continue;
-    }
-    for (const auto& packet : stream.feed(frame->data)) {
-      if (packet.message_id != wit::core::kPrivateSdoUploadAckBase + motor_id) {
-        continue;
-      }
-      const auto ack = wit::core::decodePrivateSdoAck(packet);
-      if (ack.index != index || ack.subindex != subindex) {
-        continue;
-      }
-      if (ack.abort_code.has_value()) {
-        std::ostringstream message;
-        message << "SDO upload aborted with code 0x" << std::hex
-                << *ack.abort_code;
-        throw std::runtime_error(message.str());
-      }
-      return ack.value;
-    }
-  }
-  throw std::runtime_error("private SDO upload timed out");
-}
-
-void RuntimeCore::writeObject(
-    std::uint8_t motor_id, std::uint16_t index, std::uint8_t subindex,
-    std::uint8_t command, const std::array<std::uint8_t, 4>& raw_value,
-    std::chrono::milliseconds timeout) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (state_ != RuntimeState::ready || !active_motors_.empty()) {
-    throw std::logic_error("object access requires a disabled, ready runtime");
-  }
-  if (!hardware_ || !hardware_->isOpen() || timeout.count() <= 0) {
-    throw std::logic_error("object access hardware or timeout is invalid");
-  }
-  if (!hardware_->capabilities().private_object_access)
-  {
-    throw std::logic_error(
-        "selected motor backend does not support WIT private object access");
-  }
-  hardware_->sendPrivate(
-      motor_id, wit::core::privateSdoDownloadRequest(
-                    motor_id, index, subindex, command, raw_value));
-  wit::core::PrivatePacketStream stream;
-  const auto deadline = Clock::now() + timeout;
-  while (Clock::now() < deadline) {
-    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-        deadline - Clock::now());
-    const auto frame = hardware_->receiveFrame(
-        std::max(std::chrono::milliseconds(1), remaining));
-    if (!frame.has_value() || frame->arbitration_id != 0x680U + motor_id) {
-      continue;
-    }
-    for (const auto& packet : stream.feed(frame->data)) {
-      if (packet.message_id !=
-          wit::core::kPrivateSdoDownloadAckBase + motor_id) {
-        continue;
-      }
-      const auto ack = wit::core::decodePrivateSdoAck(packet);
-      if (ack.index != index || ack.subindex != subindex) {
-        continue;
-      }
-      if (ack.abort_code.has_value()) {
-        std::ostringstream message;
-        message << "SDO download aborted with code 0x" << std::hex
-                << *ack.abort_code;
-        throw std::runtime_error(message.str());
-      }
-      return;
-    }
-  }
-  throw std::runtime_error("private SDO download timed out");
 }
 
 void RuntimeCore::recoverFromFault() {

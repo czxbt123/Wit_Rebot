@@ -1,7 +1,6 @@
 #pragma once
 
 #include "wit/core/backend/motor_backend.hpp"
-#include "wit/core/vendors/wit/private_protocol.hpp"
 #include "wit/control/gravity/gravity_closed_loop.hpp"
 #include "wit/runtime/periodic_loop.hpp"
 
@@ -105,13 +104,6 @@ class RuntimeCore final {
   void clearMotorError(std::uint8_t motor_id);
   void setMotorZero(std::uint8_t motor_id);
   void storeMotorParameters(std::uint8_t motor_id);
-  std::vector<std::uint8_t> readObject(
-      std::uint8_t motor_id, std::uint16_t index, std::uint8_t subindex,
-      std::chrono::milliseconds timeout = std::chrono::milliseconds(250));
-  void writeObject(
-      std::uint8_t motor_id, std::uint16_t index, std::uint8_t subindex,
-      std::uint8_t command, const std::array<std::uint8_t, 4>& raw_value,
-      std::chrono::milliseconds timeout = std::chrono::milliseconds(250));
   void recoverFromFault();
   void tick(Clock::time_point now = Clock::now());
   void shutdown() noexcept;

@@ -1,4 +1,4 @@
-"""WIT seven-motor to eight-coordinate URDF mapping regressions."""
+"""DM seven-motor to eight-coordinate URDF mapping regressions."""
 
 from pathlib import Path
 import unittest
@@ -14,11 +14,11 @@ from wit_pinocchio.mapping import (
 
 
 ROOT = Path(__file__).resolve().parents[2]
-URDF = ROOT.parent / "WIT_description/urdf/ReBot_Arm_WIT.urdf"
+URDF = ROOT.parent / "WIT_description/urdf/ReBot_Arm_DM.urdf"
 DEPLOYMENT = ROOT.parent / "configs/deployments/development_linux.yaml"
 
 
-class WitJointMappingTests(unittest.TestCase):
+class DmJointMappingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.model = load_robot_model(
@@ -31,12 +31,12 @@ class WitJointMappingTests(unittest.TestCase):
         np.testing.assert_allclose(q[:6], values)
         np.testing.assert_array_equal(q[6:], [0., 0.])
 
-    def test_canonical_robot_profile_has_wit_product_identity(self):
+    def test_canonical_robot_profile_has_dm_product_identity(self):
         profile = get_robot_profile()
         joints = profile["joints"]
         self.assertEqual([joint["motor_model"] for joint in joints],
-                         ["BT0511"] * 3 + ["BT0405"] * 4)
-        self.assertEqual(profile["protocol"], "WIT_compatible")
+                         ["J4340P"] * 3 + ["J4310"] * 4)
+        self.assertEqual(profile["protocol"], "DM_native")
         self.assertNotIn("transport", profile)
         with DEPLOYMENT.open(encoding="utf-8") as stream:
             deployment = yaml.safe_load(stream)
@@ -48,8 +48,8 @@ class WitJointMappingTests(unittest.TestCase):
     def test_closed_open_and_half_open_gripper(self):
         expected = (
             (0.0, 0.0),
-            (-2.85, 0.025),
-            (-5.7, 0.05),
+            (2.5, 0.01425),
+            (5.0, 0.0285),
         )
         for motor_angle, left in expected:
             with self.subTest(motor_angle=motor_angle):
@@ -63,10 +63,10 @@ class WitJointMappingTests(unittest.TestCase):
                 )
 
     def test_named_gripper_mapping_matches_q_order(self):
-        positions = gripper_motor_to_model_positions(-2.85)
+        positions = gripper_motor_to_model_positions(2.5)
         self.assertEqual(set(positions), {"finger_left", "finger_right"})
-        self.assertAlmostEqual(positions["finger_left"], .025)
-        self.assertAlmostEqual(positions["finger_right"], -.025)
+        self.assertAlmostEqual(positions["finger_left"], .01425)
+        self.assertAlmostEqual(positions["finger_right"], -.01425)
 
     def test_rejects_invalid_shapes_and_nonfinite_values(self):
         invalid = (
@@ -80,17 +80,17 @@ class WitJointMappingTests(unittest.TestCase):
 
     def test_rejects_arm_and_gripper_limit_violations(self):
         invalid = (
-            [2.7, 0., 0., 0., 0., 0.],
+            [2.9, 0., 0., 0., 0., 0.],
             [0., .01, 0., 0., 0., 0.],
-            [0., 0., 0., 0., 0., 0., .01],
-            [0., 0., 0., 0., 0., 0., -5.71],
+            [0., 0., 0., 0., 0., 0., -.01],
+            [0., 0., 0., 0., 0., 0., 5.01],
         )
         for values in invalid:
             with self.subTest(values=values), self.assertRaises(ValueError):
                 motor_positions_to_model_q(values, model=self.model)
 
     def test_rejects_left_finger_limit_violations(self):
-        for position in (-.001, .051, np.nan):
+        for position in (-.001, .029, np.nan):
             with self.subTest(position=position), self.assertRaises(ValueError):
                 model_gripper_to_motor_angle(position)
 

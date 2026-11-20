@@ -1,4 +1,4 @@
-"""Convert WIT seven-motor angles to the eight-coordinate URDF model.
+"""Convert seven motor angles to the eight-coordinate URDF model.
 
 J1--J6 map one-to-one to the six arm joints.  The physical J7 gripper motor
 drives both prismatic fingers, so it must never be treated as model q[6].
@@ -48,7 +48,7 @@ def gripper_motor_to_model_positions(
     motor_angle: float,
     config: Mapping | None = None,
 ) -> dict[str, float]:
-    """Map WIT J7 radians to the two URDF finger positions in metres."""
+    """Map J7 radians to the two URDF finger positions in metres."""
     _, gripper = _mapping(config)
     angle = _finite_scalar(motor_angle, "gripper motor angle")
     motor_closed = _finite_scalar(gripper["motor_closed"], "motor_closed")
@@ -74,7 +74,7 @@ def model_gripper_to_motor_angle(
     finger_position: float,
     config: Mapping | None = None,
 ) -> float:
-    """Map the URDF left-finger position in metres back to WIT J7 radians."""
+    """Map the URDF left-finger position in metres back to J7 radians."""
     _, gripper = _mapping(config)
     left = gripper.get("left")
     if not isinstance(left, Mapping):
@@ -114,7 +114,7 @@ def motor_positions_to_model_q(
     model: pin.Model | None = None,
     config: Mapping | None = None,
 ) -> np.ndarray:
-    """Convert WIT J1--J6 or J1--J7 radians into a Pinocchio q vector.
+    """Convert J1--J6 or J1--J7 radians into a Pinocchio q vector.
 
     Six values leave the gripper at its URDF neutral (closed) position.  A
     seventh value is converted to the two finger translations.

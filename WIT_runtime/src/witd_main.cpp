@@ -82,8 +82,8 @@ enum class KinematicsTargetKind {
 
 struct Options {
   Mode mode{Mode::status};
-  std::string instance_id{"wit_arm"};
-  std::string backend{"wit"};
+  std::string instance_id{"dm_arm"};
+  std::string backend{"dm"};
   std::string transport_type{"dm_usb2can_serial"};
   std::string device{"/dev/ttyACM0"};
   int baud{921600};
@@ -205,7 +205,7 @@ void usage(std::ostream& output) {
       << "usage:\n"
       << "  witd --status|--version\n"
       << "  witd --self-test [--rate-hz 500]\n"
-      << "  witd --serve [--instance-id wit_arm] [--backend wit|dm]\n"
+      << "  witd --serve [--instance-id dm_arm] [--backend dm]\n"
       << "       [--transport dm_usb2can_serial]\n"
       << "       [--device /dev/ttyACM0] "
          "[--rpc-port 8765]\n"
@@ -608,9 +608,9 @@ Options parseOptions(int argc, char** argv) {
   {
     throw std::invalid_argument("instance-id must not be empty");
   }
-  if (options.backend != "wit" && options.backend != "dm")
+  if (options.backend != "dm")
   {
-    throw std::invalid_argument("backend must be 'wit' or 'dm'");
+    throw std::invalid_argument("backend must be 'dm'");
   }
   if (options.transport_type != "dm_usb2can_serial")
   {

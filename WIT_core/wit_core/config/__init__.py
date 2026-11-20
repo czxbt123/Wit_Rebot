@@ -5,7 +5,6 @@ from .robot import (
     TRANSPORT_NAME,
     joint_config,
     load_calibration_profile,
-    load_motor_defaults,
     load_robot_profile,
 )
 
@@ -14,6 +13,5 @@ __all__ = [
     "TRANSPORT_NAME",
     "joint_config",
     "load_calibration_profile",
-    "load_motor_defaults",
     "load_robot_profile",
 ]

@@ -1,5 +1,5 @@
 schema_version: 1
-profile: WIT_REBOT_V1
+profile: DM_REBOT_V1
 controller: smooth_friction_feedforward
 
 # 参数尚未完成六轴辨识，因此默认全部关闭。数组顺序固定为J1～J6。

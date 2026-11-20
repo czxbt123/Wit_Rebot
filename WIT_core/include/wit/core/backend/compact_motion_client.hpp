@@ -10,8 +10,8 @@
 
 namespace wit::core {
 
-// Shared DM-compatible motion channel. It contains no vendor object dictionary
-// or register semantics, so WIT and DM backends can reuse it independently.
+// Shared DM-compatible motion channel. It contains no vendor maintenance
+// protocol or register semantics, so future backends can reuse it independently.
 class CompactMotionClient final
 {
  public:

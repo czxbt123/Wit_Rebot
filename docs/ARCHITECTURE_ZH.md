@@ -34,7 +34,7 @@ Commissioning 和 Web 读取根 YAML；C++ runtime 由
 
 ## 模块职责
 
-1. `WIT_core`：协议编解码、对象字典、安全写策略、USB2CAN/串口适配和公共类型。
+1. `WIT_core`：DM运动协议编解码、USB2CAN/串口适配、后端工厂和公共类型。
 2. `WIT_description`：唯一 URDF、Mesh、惯性数据、许可证和模型来源。
 3. `WIT_pinocchio`：Python/C++ FK、IK、Jacobian、动力学和重力模型；实现
    `WIT_control` 的模型接口，不访问硬件，也不依赖 MeshCat。
@@ -55,10 +55,8 @@ Commissioning 和 Web 读取根 YAML；C++ runtime 由
 3. `WIT_control` 不导入串口、HTTP、ROS2 或 UI。
 4. `WIT_core` 不反向依赖 Web、ROS2、Pinocchio 或仿真。
 5. 同一时刻只能有一个进程拥有 COM/tty/CAN。
-6. 电机参数写入默认要求失能；运行时对象禁止写入。
-7. `WIT_compatible`、`4340P`、`4310` 是当前真实固件使用的线协议兼容标识，
-   不代表项目仍包含竞品控制实现。
-8. `WIT_core`、`WIT_control`、`WIT_runtime` 以及 `WIT_pinocchio` 的安装包和
+6. 厂商寄存器访问必须由对应 backend 的专用维护接口实现，不能塞入通用运动接口。
+7. `WIT_core`、`WIT_control`、`WIT_runtime` 以及 `WIT_pinocchio` 的安装包和
    C++ 库禁止反向依赖 `WIT_visualization`；MeshCat 只能是上层可选消费者。
 
 ## 控制与模型的内部边界
@@ -97,8 +95,6 @@ ROS2 只做消息适配和 runtime 客户端：规划侧若要直接计算 FK/IK
   安全失能、Pinocchio 重力计算和 FK/IK 调试入口。
 - Python Pinocchio 已缩减为纯算法包；旧的DM直连实验驱动已删除，DM现通过
   `IMotorBackend` 与WIT共用运动层、独立厂商扩展重新接入。
-- Python 全臂重力补偿的代表性历史记录保存在
-  `WIT_commissioning/records/gravity/`，仅作为迁移过程记录，不进入当前运行链路。
 - `witd --serve` 已提供仅绑定 `127.0.0.1` 的本地 RPC 服务；客户端断开会
   统一失能活动关节。
 - RPC 支持多个本机观察客户端，但运动写入使用单一控制租约；Web 与 ROS2
@@ -107,5 +103,4 @@ ROS2 只做消息适配和 runtime 客户端：规划侧若要直接计算 FK/IK
   `python-can`、`pyserial` 或 `motorbridge`。
 - 双臂部署采用“一条总线一个witd”：Web可以同时保持多个RPC连接，但不会让
   两个runtime共享适配器，也不会把两条机械臂相同的J1～J7 ID混在一个状态表中。
-- 对象字典上传/下载由 `witd` 串行执行并强制全失能；运行时、通信、固件及
-  保存/恢复对象不能从通用参数页写入。
+- 厂商寄存器维护功能必须放在对应 vendor backend 中，并与通用运动 RPC 隔离。

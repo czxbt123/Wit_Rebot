@@ -2,16 +2,16 @@
 #include "wit/core/protocol/compact_motion.hpp"
 #include "wit/core/transport/dm_usb2can_serial.hpp"
 #include "wit/core/vendors/dm/motor_client.hpp"
-#include "wit/core/vendors/wit/motor_client.hpp"
-#include "wit/core/vendors/wit/private_protocol.hpp"
 
 #include <cassert>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -42,45 +42,6 @@ class FakeTransport final : public wit::core::ICanTransport {
 
 int main() {
   using namespace wit::core;
-
-  const std::vector<std::uint8_t> feedback_golden{
-      0x03, 0x01, 0x20, 0x01, 0x03, 0x72, 0xF0, 0x00};
-  assert(privateFeedbackRequest(1) == feedback_golden);
-  const auto decoded = decodePrivatePacket(feedback_golden);
-  assert(decoded.message_id == 0x2001);
-  assert(decoded.payload.empty());
-
-  const std::vector<std::uint8_t> nmt_golden{
-      0x04, 0x01, 0x40, 0x01, 0x04, 0x01, 0xDC, 0xE3, 0x00};
-  assert(privateNmtRequest(1, 1) == nmt_golden);
-
-  const std::vector<std::uint8_t> sdo_golden{
-      0x04, 0x01, 0x42, 0x08, 0x03, 0x41, 0x60, 0x02,
-      0x40, 0x01, 0x01, 0x01, 0x03, 0x29, 0xBE, 0x00};
-  assert(privateSdoUploadRequest(1, 0x6041, 0) == sdo_golden);
-
-  const std::array<std::uint8_t, 4> object_value{0x34, 0x12, 0x00, 0x00};
-  const auto download = privateSdoDownloadRequest(
-      1, 0x2002, 2, 0x2B, object_value);
-  const auto decoded_download = decodePrivatePacket(download);
-  assert(decoded_download.message_id == 0x4101);
-  assert(decoded_download.payload == std::vector<std::uint8_t>(
-      {0x02, 0x20, 0x02, 0x2B, 0x34, 0x12, 0x00, 0x00}));
-
-  const PrivatePacket upload_ack{
-      0x5201, {0x02, 0x20, 0x02, 0x4B, 0x34, 0x12, 0x00, 0x00}};
-  const auto ack = decodePrivateSdoAck(upload_ack);
-  assert(ack.node_id == 1 && ack.index == 0x2002 && ack.subindex == 2);
-  assert(ack.value == std::vector<std::uint8_t>({0x34, 0x12}));
-  PrivatePacketStream packet_stream;
-  const auto encoded_ack = encodePrivatePacket(upload_ack.message_id,
-                                                upload_ack.payload);
-  const auto split = encoded_ack.size() / 2;
-  assert(packet_stream.feed(std::vector<std::uint8_t>(
-      encoded_ack.begin(), encoded_ack.begin() + split)).empty());
-  const auto streamed = packet_stream.feed(std::vector<std::uint8_t>(
-      encoded_ack.begin() + split, encoded_ack.end()));
-  assert(streamed.size() == 1 && streamed.front().message_id == 0x5201);
 
   const auto mit = encodeMit(0, 0, 0, 0, 0, MotionLimits{});
   const std::array<std::uint8_t, 8> mit_golden{
@@ -123,11 +84,7 @@ int main() {
 
   auto fake = std::make_unique<FakeTransport>();
   auto* fake_view = fake.get();
-  WitMotorClient client(std::move(fake));
-  client.requestPrivateFeedback(1);
-  assert(fake_view->frames.size() == 1);
-  assert(fake_view->frames.front().arbitration_id == 0x781);
-  assert(fake_view->frames.front().data == feedback_golden);
+  DmMotorClient client(std::move(fake));
 
   JointCommand command;
   command.motor_id = 4;
@@ -161,29 +118,19 @@ int main() {
   client.close();
   assert(!fake_view->open);
 
-  // DM and WIT share the compact motion protocol, but vendor extensions stay
-  // isolated behind backend capabilities.
+  // The factory exposes only the retained DM backend.
   auto dm_transport = std::make_unique<FakeTransport>();
   auto* dm_transport_view = dm_transport.get();
   auto dm = makeMotorBackend("dm", std::move(dm_transport));
   const auto dm_capabilities = dm->capabilities();
   assert(dm_capabilities.backend_name == "dm");
   assert(dm_capabilities.motion_protocol == "dm_compatible");
-  assert(!dm_capabilities.private_object_access);
   assert(!dm_capabilities.vendor_parameter_access);
   command.mode = ControlMode::position_velocity;
   command.position = -0.2;
   command.velocity = 0.5;
   dm->sendPositionVelocity(4, command);
   assert(dm_transport_view->frames.back().arbitration_id == 0x104);
-
-  bool private_access_rejected = false;
-  try {
-    dm->requestPrivateFeedback(1);
-  } catch (const std::logic_error&) {
-    private_access_rejected = true;
-  }
-  assert(private_access_rejected);
 
   bool unknown_backend_rejected = false;
   try {

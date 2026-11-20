@@ -1,4 +1,4 @@
-"""Regression tests for the WIT Pinocchio model layout."""
+"""Regression tests for the active DM Pinocchio model layout."""
 
 from pathlib import Path
 import tomllib
@@ -10,11 +10,11 @@ from wit_pinocchio.kinematics import get_arm_joint_count, load_robot_model
 
 
 ROOT = Path(__file__).resolve().parents[2]
-URDF = ROOT.parent / "WIT_description/urdf/ReBot_Arm_WIT.urdf"
+URDF = ROOT.parent / "WIT_description/urdf/ReBot_Arm_DM.urdf"
 
 
 @unittest.skipIf("test double" in pin.__version__, "Requires native Pinocchio")
-class WitModelLayoutTests(unittest.TestCase):
+class DmModelLayoutTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.model = load_robot_model(str(URDF))

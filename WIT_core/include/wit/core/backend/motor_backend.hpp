@@ -6,9 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
-#include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace wit::core {
 
@@ -22,12 +20,12 @@ struct MotorBackendCapabilities
   bool mit{false};
   bool position_velocity{false};
   bool velocity{false};
-  bool private_object_access{false};
   bool vendor_parameter_access{false};
 };
 
 // Common motor-bus boundary. One backend owns exactly one physical adapter.
-// Vendor-specific parameter methods are optional and fail closed by default.
+// Vendor-specific parameter access is intentionally kept outside this generic
+// motion boundary.
 class IMotorBackend
 {
  public:
@@ -55,18 +53,6 @@ class IMotorBackend
 
   virtual std::optional<CanFrame> receiveFrame(
       std::chrono::milliseconds timeout = std::chrono::milliseconds(0)) = 0;
-
-  virtual void sendPrivate(
-      std::uint8_t,
-      const std::vector<std::uint8_t>&)
-  {
-    throw std::logic_error("backend does not support private object access");
-  }
-
-  virtual void requestPrivateFeedback(std::uint8_t)
-  {
-    throw std::logic_error("backend does not support private feedback");
-  }
 
   virtual void close() noexcept = 0;
 };

@@ -30,7 +30,7 @@ import pinocchio as pin
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PINOCCHIO_ROOT = PROJECT_ROOT / "WIT_pinocchio"
 VISUALIZATION_ROOT = PROJECT_ROOT / "WIT_visualization"
-URDF_PATH = PROJECT_ROOT / "WIT_description/urdf/ReBot_Arm_WIT.urdf"
+URDF_PATH = PROJECT_ROOT / "WIT_description/urdf/ReBot_Arm_DM.urdf"
 if str(PINOCCHIO_ROOT) not in sys.path:
     sys.path.insert(0, str(PINOCCHIO_ROOT))
 if str(VISUALIZATION_ROOT) not in sys.path:

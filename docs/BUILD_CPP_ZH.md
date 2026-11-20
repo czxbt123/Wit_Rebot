@@ -38,7 +38,7 @@ cmake --build build/cpp-pinocchio --parallel 2
 ctest --test-dir build/cpp-pinocchio --output-on-failure
 ```
 
-该测试会真实加载 `WIT_description/urdf/ReBot_Arm_WIT.urdf` 并计算一次有限的
+该测试会真实加载 `WIT_description/urdf/ReBot_Arm_DM.urdf` 并计算一次有限的
 重力向量，但不会创建任何 CAN/串口连接。
 
 ## 检查 200 Hz runtime 调度
@@ -62,8 +62,8 @@ POS_VEL、速度模式和私有对象访问均已接入。
 
 ```bash
 ./build/cpp-pinocchio/WIT_runtime/witd \
-  --serve --instance-id wit_arm --backend wit \
-  --device /dev/wit_arm_can --rpc-host 127.0.0.1 --rpc-port 8765
+  --serve --instance-id dm_arm --backend dm \
+  --device /dev/ttyACM0 --rpc-host 127.0.0.1 --rpc-port 8765
 ```
 
 服务启动只进入 `ready`，不会自动使能。之后 Web/ROS2/Python 工具只能通过

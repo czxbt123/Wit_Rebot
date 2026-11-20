@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-from importlib.resources import files
-import json
 from pathlib import Path
 import sys
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -33,13 +31,6 @@ controller = RuntimeRegistry()
 batch_service = BatchControlService(controller)
 event_loop: asyncio.AbstractEventLoop | None = None
 clients: set[WebSocket] = set()
-OBJECT_DICTIONARY = json.loads(
-    files("wit_core.resources")
-    .joinpath("wit_object_dictionary.json")
-    .read_text(encoding="utf-8")
-)
-
-
 class ConnectBody(BaseModel):
     interface: str = "witd"
     channel: str = "127.0.0.1:8765"
@@ -102,19 +93,9 @@ class BatchCommandBody(BaseModel):
     safety_confirmed: bool = False
 
 
-class ParameterWriteBody(BaseModel):
-    key: str
-    value: float
-    confirmed: bool = False
-
-
 class TelemetryFocusBody(BaseModel):
     scope: str = "joint"
     motor_id: int | None = Field(None, ge=1, le=127)
-
-
-class ParameterReadBody(BaseModel):
-    keys: list[str] = Field(min_length=1, max_length=50)
 
 
 async def broadcast(message: dict[str, Any]) -> None:
@@ -170,14 +151,6 @@ async def index() -> FileResponse:
     return FileResponse(STATIC / "index.html")
 
 
-@app.get("/api/object-dictionary")
-async def object_dictionary() -> JSONResponse:
-    return JSONResponse(
-        content=OBJECT_DICTIONARY,
-        headers={"Cache-Control": "no-store"},
-    )
-
-
 @app.get("/api/status")
 async def status() -> dict:
     return {
@@ -193,7 +166,6 @@ async def status() -> dict:
         "backend": controller.backend,
         "motion_protocol": controller.motion_protocol,
         "vendor_extension": controller.vendor_extension,
-        "private_object_access": controller.private_object_access,
         "vendor_parameter_access": controller.vendor_parameter_access,
         "runtimes": controller.runtimes(),
         "arm_mode": controller.arm_mode,
@@ -249,7 +221,6 @@ async def connect(body: ConnectBody) -> dict:
             "backend": controller.backend,
             "motion_protocol": controller.motion_protocol,
             "vendor_extension": controller.vendor_extension,
-            "private_object_access": controller.private_object_access,
             "vendor_parameter_access": controller.vendor_parameter_access,
         }
     except Exception as exc:
@@ -304,39 +275,6 @@ async def command(motor_id: int, body: CommandBody) -> dict:
 async def dm_diagnostics(motor_id: int) -> dict:
     try:
         result = await asyncio.to_thread(controller.read_dm_diagnostics, motor_id)
-        return {"ok": True, **result}
-    except Exception as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
-@app.get("/api/motors/{motor_id}/parameters")
-async def read_parameters(motor_id: int) -> dict:
-    try:
-        result = await asyncio.to_thread(controller.read_parameters, motor_id)
-        return {"ok": True, **result}
-    except Exception as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
-@app.post("/api/motors/{motor_id}/parameters/read")
-async def read_parameter_subset(motor_id: int, body: ParameterReadBody) -> dict:
-    try:
-        result = await asyncio.to_thread(
-            controller.read_parameters, motor_id, 300, body.keys
-        )
-        return {"ok": True, **result}
-    except Exception as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
-@app.post("/api/motors/{motor_id}/parameters")
-async def write_parameter(motor_id: int, body: ParameterWriteBody) -> dict:
-    if not body.confirmed:
-        raise HTTPException(400, "写入控制参数需要明确确认")
-    try:
-        result = await asyncio.to_thread(
-            controller.write_parameter, motor_id, body.key, body.value
-        )
         return {"ok": True, **result}
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc

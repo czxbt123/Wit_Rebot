@@ -1,4 +1,4 @@
-#include "wit/core/vendors/wit/motor_client.hpp"
+#include "wit/core/vendors/dm/motor_client.hpp"
 #include "wit/runtime/runtime.hpp"
 #include "wit/runtime/controlled_exit.hpp"
 #include "wit/runtime/wit_profile.hpp"
@@ -157,15 +157,15 @@ int main() {
 
   const auto profiles = runtime::witAllJointProfiles();
   assert(profiles.size() == 7);
-  assert(profiles[0].motor_model == "BT0511");
-  assert(profiles[2].motor_model == "BT0511");
-  assert(profiles[3].motor_model == "BT0405");
-  assert(profiles[6].motor_model == "BT0405");
+  assert(profiles[0].motor_model == "J4340P");
+  assert(profiles[2].motor_model == "J4340P");
+  assert(profiles[3].motor_model == "J4310");
+  assert(profiles[6].motor_model == "J4310");
   assert(profiles[3].direction == 1);
-  assert(std::abs(profiles[0].zero_offset_rad - 0.0059) < 1e-12);
-  assert(std::abs(profiles[3].zero_offset_rad + 0.0628) < 1e-12);
-  assert(std::abs(profiles[4].zero_offset_rad - 0.0385) < 1e-12);
-  assert(std::abs(profiles[5].zero_offset_rad + 0.0384) < 1e-12);
+  assert(std::abs(profiles[0].zero_offset_rad) < 1e-12);
+  assert(std::abs(profiles[3].zero_offset_rad) < 1e-12);
+  assert(std::abs(profiles[4].zero_offset_rad) < 1e-12);
+  assert(std::abs(profiles[5].zero_offset_rad) < 1e-12);
   const auto deployment = runtime::witDeploymentProfile();
   assert(deployment.transport_type == "dm_usb2can_serial");
   assert(deployment.device == "/dev/ttyACM0");
@@ -177,26 +177,26 @@ int main() {
   assert(std::abs(profiles[3].wire_limits.torque_max - 10.0) < 1e-12);
   const auto production_gravity = runtime::witGravityControllerConfig();
   assert(production_gravity.target_scales ==
-         std::vector<double>({0.90, 0.90, 0.90, 0.80, 0.50, 0.80}));
+         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_gravity.torque_limits ==
-         std::vector<double>({9.0, 9.0, 9.0, 3.0, 3.0, 3.0}));
+         std::vector<double>({27.0, 27.0, 27.0, 7.0, 7.0, 7.0}));
   const auto& production_mit = runtime::witMitTrajectoryProfile();
   assert(production_mit.kp ==
-         std::vector<double>({40.0, 60.0, 100.0, 18.0, 15.0, 15.0}));
+         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_mit.kd ==
-         std::vector<double>({3.0, 4.0, 5.0, 2.0, 0.2, 0.2}));
+         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_mit.tau_scale ==
-         std::vector<double>({0.0, 1.083, 1.027, 0.80, 0.0, 0.0}));
-  assert(std::abs(production_mit.negative_direction_bias_nm[3] +
-                  0.070029) < 1e-12);
-  assert(std::abs(production_mit.positive_direction_bias_nm[3] -
-                  0.05) < 1e-12);
+         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
+  assert(production_mit.negative_direction_bias_nm ==
+         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
+  assert(production_mit.positive_direction_bias_nm ==
+         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_mit.hold_integral_ki_nm_per_rad_s ==
-         std::vector<double>({40.0, 120.0, 200.0, 36.0, 30.0, 30.0}));
+         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_mit.hold_integral_limit_nm ==
-         std::vector<double>({0.50, 3.00, 10.50, 2.00, 0.60, 0.30}));
+         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_mit.positive_breakaway_peak_nm ==
-         std::vector<double>({0.0, 13.0, 0.0, 0.0, 0.0, 0.0}));
+         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_mit.positive_breakaway_error_threshold_rad == 0.005);
   assert(production_mit.positive_breakaway_velocity_threshold_rad_s ==
          0.002);
@@ -204,12 +204,11 @@ int main() {
   assert(production_mit.positive_breakaway_max_duration_s == 60.0);
   const auto& production_posvel = runtime::witPosVelCompensationProfile();
   assert(production_posvel.position_bias_rad ==
-         std::vector<double>({0.0, 0.0, -0.0059552, -0.0118539,
-                              0.0, 0.0}));
+         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_posvel.fade_start_abs_position_rad ==
-         std::vector<double>({0.0, 0.0, 0.02, 0.02, 0.0, 0.0}));
+         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_posvel.fade_full_abs_position_rad ==
-         std::vector<double>({0.0, 0.0, 0.15, 0.15, 0.0, 0.0}));
+         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
 
   runtime::RuntimeCore gated({false, std::chrono::milliseconds(150), 200.0});
   gated.start();
@@ -225,7 +224,7 @@ int main() {
 
   auto fake = std::make_unique<FakeTransport>();
   auto* fake_view = fake.get();
-  auto client = std::make_unique<core::WitMotorClient>(std::move(fake));
+  auto client = std::make_unique<core::DmMotorClient>(std::move(fake));
   runtime::RuntimeCore active(
       {true, std::chrono::milliseconds(200), 200.0}, std::move(client));
   active.start();
@@ -265,7 +264,7 @@ int main() {
   pos_vel_view->motion_limits[4] = limits;
   pos_vel_view->positions[4] = 0.1;
   auto pos_vel_client =
-      std::make_unique<core::WitMotorClient>(std::move(pos_vel_fake));
+      std::make_unique<core::DmMotorClient>(std::move(pos_vel_fake));
   runtime::RuntimeCore pos_vel_runtime(
       {true, std::chrono::milliseconds(100), 200.0,
        std::chrono::milliseconds(30), std::chrono::milliseconds(30), 64},
@@ -321,7 +320,7 @@ int main() {
   calibrated_view->motion_limits[4] = limits;
   calibrated_view->positions[4] = 0.25;  // raw motor radians
   auto calibrated_client =
-      std::make_unique<core::WitMotorClient>(std::move(calibrated_fake));
+      std::make_unique<core::DmMotorClient>(std::move(calibrated_fake));
   runtime::RuntimeCore calibrated_runtime(
       {true, std::chrono::milliseconds(100), 200.0,
        std::chrono::milliseconds(30), std::chrono::milliseconds(30), 64},
@@ -359,7 +358,7 @@ int main() {
   service_view->motion_limits[4] = limits;
   service_view->positions[4] = 0.15;
   auto service_client =
-      std::make_unique<core::WitMotorClient>(std::move(service_fake));
+      std::make_unique<core::DmMotorClient>(std::move(service_fake));
   runtime::RuntimeCore service_runtime(
       {true, std::chrono::milliseconds(100), 200.0,
        std::chrono::milliseconds(30), std::chrono::milliseconds(30), 64},
@@ -388,7 +387,7 @@ int main() {
   auto watchdog_fake = std::make_unique<FakeTransport>();
   auto* watchdog_view = watchdog_fake.get();
   auto watchdog_client =
-      std::make_unique<core::WitMotorClient>(std::move(watchdog_fake));
+      std::make_unique<core::DmMotorClient>(std::move(watchdog_fake));
   runtime::RuntimeCore watched(
       {true, std::chrono::milliseconds(20), 200.0},
       std::move(watchdog_client));
@@ -429,7 +428,7 @@ int main() {
         motor_id == 2 || motor_id == 3 ? -0.5 : 0.0;
   }
   auto closed_client =
-      std::make_unique<core::WitMotorClient>(std::move(closed_fake));
+      std::make_unique<core::DmMotorClient>(std::move(closed_fake));
   runtime::RuntimeCore closed_runtime(
       {true, std::chrono::milliseconds(100), 200.0,
        std::chrono::milliseconds(30), std::chrono::milliseconds(30), 64},
@@ -491,7 +490,7 @@ int main() {
   stale_view->motion_limits[4] = wire_limits[3];
   stale_view->positions[4] = 0.0;
   auto stale_client =
-      std::make_unique<core::WitMotorClient>(std::move(stale_fake));
+      std::make_unique<core::DmMotorClient>(std::move(stale_fake));
   runtime::RuntimeCore stale_runtime(
       {true, std::chrono::milliseconds(100), 200.0,
        std::chrono::milliseconds(20), std::chrono::milliseconds(20), 64},
@@ -531,7 +530,7 @@ int main() {
   hot_view->motion_limits[4] = wire_limits[3];
   hot_view->positions[4] = 0.0;
   auto hot_client =
-      std::make_unique<core::WitMotorClient>(std::move(hot_fake));
+      std::make_unique<core::DmMotorClient>(std::move(hot_fake));
   runtime::RuntimeCore hot_runtime(
       {true, std::chrono::milliseconds(100), 200.0,
        std::chrono::milliseconds(30), std::chrono::milliseconds(30), 64},

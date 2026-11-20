@@ -1,4 +1,4 @@
-"""Python configuration and safety metadata consumed by the Web frontend."""
+"""Shared robot configuration consumed by runtime tools and Web clients."""
 
 from .config.robot import (
     PROTOCOL_NAME,

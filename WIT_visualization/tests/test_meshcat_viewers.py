@@ -27,7 +27,7 @@ from wit_visualization.meshcat import (  # noqa: E402
 )
 
 
-URDF = PROJECT_ROOT / "WIT_description/urdf/ReBot_Arm_WIT.urdf"
+URDF = PROJECT_ROOT / "WIT_description/urdf/ReBot_Arm_DM.urdf"
 
 
 @unittest.skipIf("test double" in pin.__version__, "Requires native Pinocchio")
@@ -61,7 +61,7 @@ class MeshcatViewerMappingTests(unittest.TestCase):
                 patch.object(fk_viewer.time, "sleep"), \
                 patch("builtins.input", side_effect=[
                     "30 0 0 0 0 0",
-                    "30 0 0 0 0 0 -180",
+                    "30 0 0 0 0 0 180",
                     "q",
                 ]), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -69,7 +69,7 @@ class MeshcatViewerMappingTests(unittest.TestCase):
         six = viz.update.call_args_list[1].args[0]
         seven = viz.update.call_args_list[2].args[0]
         np.testing.assert_allclose(six[:6], seven[:6])
-        opening = np.pi / 5.7 * .05
+        opening = np.pi / 5.0 * .0285
         np.testing.assert_allclose(seven[6:], [opening, -opening])
 
     def test_frame_viewer_reports_expected_end_link_offset(self):

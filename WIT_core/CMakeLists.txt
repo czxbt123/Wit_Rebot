@@ -4,8 +4,6 @@ add_library(wit_core
   src/protocol/compact_motion.cpp
   src/transport/dm_usb2can_serial.cpp
   src/vendors/dm/motor_client.cpp
-  src/vendors/wit/motor_client.cpp
-  src/vendors/wit/private_protocol.cpp
 )
 add_library(WIT::core ALIAS wit_core)
 

@@ -22,7 +22,7 @@ import pinocchio as pin
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-URDF = PROJECT_ROOT / "WIT_description/urdf/ReBot_Arm_WIT.urdf"
+URDF = PROJECT_ROOT / "WIT_description/urdf/ReBot_Arm_DM.urdf"
 CONSOLE = PROJECT_ROOT / "WIT_commissioning/console/kinematics_console.py"
 PYTHON = PROJECT_ROOT / "miniforge3/envs/wit-pinocchio/bin/python"
 

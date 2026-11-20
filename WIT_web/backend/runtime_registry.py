@@ -10,7 +10,7 @@ from backend.witd_client import WitdClientController
 
 
 DEFAULT_ENDPOINTS = (
-    ("wit_arm", "127.0.0.1:8765"),
+    ("dm_arm", "127.0.0.1:8765"),
 )
 
 
@@ -176,7 +176,6 @@ class RuntimeRegistry:
                 "backend": client.backend,
                 "motion_protocol": client.motion_protocol,
                 "vendor_extension": client.vendor_extension,
-                "private_object_access": client.private_object_access,
                 "vendor_parameter_access": client.vendor_parameter_access,
             }
             for channel, client in items

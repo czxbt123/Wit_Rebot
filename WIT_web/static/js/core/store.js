@@ -13,7 +13,6 @@ export const state = {
   backend: null,
   motionProtocol: null,
   vendorExtension: null,
-  privateObjectAccess: false,
   vendorParameterAccess: false,
   bitrate: null,
   armMode: false,
@@ -102,7 +101,6 @@ export function setConnection(data) {
   state.backend = data.backend || null;
   state.motionProtocol = data.motion_protocol || null;
   state.vendorExtension = data.vendor_extension || null;
-  state.privateObjectAccess = Boolean(data.private_object_access);
   state.vendorParameterAccess = Boolean(data.vendor_parameter_access);
   if(data.bitrate!=null)state.bitrate=Number(data.bitrate);
   if (!state.connected) state.controlUnlocked = false;

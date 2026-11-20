@@ -2,7 +2,7 @@ find_package(Threads REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 set(WIT_ROBOT_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/robots/wit_rebot_v1.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/robots/dm_rebot_v1.yaml"
 )
 set(WIT_GRAVITY_PROFILE
   "${CMAKE_SOURCE_DIR}/configs/controllers/gravity.yaml"
@@ -14,7 +14,7 @@ set(WIT_POSVEL_PROFILE
   "${CMAKE_SOURCE_DIR}/configs/controllers/posvel.yaml"
 )
 set(WIT_CALIBRATION_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/calibrations/development_arm.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/calibrations/dm_arm.yaml"
 )
 set(WIT_SAFETY_PROFILE
   "${CMAKE_SOURCE_DIR}/configs/controllers/safety.yaml"
@@ -78,7 +78,7 @@ if(WIT_WITH_PINOCCHIO)
 endif()
 
 target_compile_definitions(witd PRIVATE
-  WIT_DEFAULT_URDF_PATH="${CMAKE_SOURCE_DIR}/WIT_description/urdf/ReBot_Arm_WIT.urdf"
+  WIT_DEFAULT_URDF_PATH="${CMAKE_SOURCE_DIR}/WIT_description/urdf/ReBot_Arm_DM.urdf"
 )
 
 if(WIT_BUILD_TESTS)

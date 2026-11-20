@@ -3,7 +3,6 @@ import { $, log, showAction } from './core/ui.js';
 import { mergeMotor, on, replaceMotors, selectMotor, setConnection, state } from './core/store.js';
 import { createCharts, initGeneral } from './pages/general.js?v=20261105-6';
 import { initRobot } from './pages/robot.js?v=20261105-5';
-import { initParameters } from './pages/parameters.js?v=20261110-1';
 import { initDiagnostics, renderConnection } from './pages/diagnostics.js?v=20261105-2';
 
 const FAULT_STATES = new Set(['FAULT', 'FAULT_REACTION_ACTIVE']);
@@ -75,5 +74,5 @@ function initInterfaceZoom(){
   },{passive:false,capture:true});
 }
 
-(async()=>{initNavigation();initDeviceRail();initInterfaceZoom();initShared();const charts=createCharts();initGeneral({charts,renderBatchResults});initRobot({renderBatchResults});initParameters();initDiagnostics();await syncStatus();connectWebSocket();setInterval(syncStatus,1500);renderMotorList();})();
+(async()=>{initNavigation();initDeviceRail();initInterfaceZoom();initShared();const charts=createCharts();initGeneral({charts,renderBatchResults});initRobot({renderBatchResults});initDiagnostics();await syncStatus();connectWebSocket();setInterval(syncStatus,1500);renderMotorList();})();
 
