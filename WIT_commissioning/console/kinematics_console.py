@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Interactive WIT FK/IK simulation and real-arm control launcher.
+
+Run this file without entering joint or Cartesian targets on the command line.
+The selected child program stays interactive and receives targets from stdin.
+"""
+
+from __future__ import annotations
+
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPOSITORY_ROOT))
+
+from WIT_commissioning.common.witd_launcher import (
+    PROJECT_ROOT,
+    active_controller,
+    active_file,
+    commissioning_profile,
+    find_witd,
+)
+
+
+def load_console_config() -> dict:
+    data = commissioning_profile()
+    config = data.get("console", {}).get("kinematics_console", {})
+    if not isinstance(config, dict):
+        raise RuntimeError("commissioning.yaml 中 kinematics_console 必须是映射")
+    _, deployment = active_file("deployment")
+    config = dict(config)
+    config["deployment"] = deployment
+    _, mit = active_controller("mit")
+    config["mit"] = mit
+    config["witd"] = data.get("witd")
+    config["runtime_url"] = data.get("runtime_url", "http://127.0.0.1:8765")
+    return config
+
+
+def run_python(relative_path: str) -> int:
+    path = PROJECT_ROOT / relative_path
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    return subprocess.run(
+        [sys.executable, str(path)],
+        cwd=PROJECT_ROOT,
+        check=False,
+    ).returncode
+
+
+def run_real(mode: str, config: dict) -> int:
+    witd = find_witd(config.get("witd"))
+    defaults = config.get("real_arm_defaults", {})
+    runtime = config.get("deployment", {}).get("runtime", {})
+    device = str(runtime.get("device", "/dev/ttyACM0"))
+    default_rate_hz = float(
+        defaults.get("rate_hz", runtime.get("control_rate_hz", 200.0))
+    )
+    # MIT使用单独的已验证频率，不跟随POS_VEL的通用频率。
+    rate_hz = (
+        float(defaults.get("mit_rate_hz", default_rate_hz))
+        if mode == "mit"
+        else default_rate_hz
+    )
+    move_duration_s = float(defaults.get("move_duration_s", 4.0))
+    settle_s = float(defaults.get("settle_s", 1.0))
+    settle_timeout_s = float(defaults.get("settle_timeout_s", 8.0))
+    safe_home_on_exit = bool(defaults.get("safe_home_on_exit", True))
+    safe_home_velocity_limit = float(
+        defaults.get("safe_home_velocity_limit_rad_s", 0.5)
+    )
+    joint_velocity_limits = defaults.get(
+        "joint_velocity_limits_rad_s",
+        [0.5, 0.5, 0.5, 1.0, 1.0, 1.0],
+    )
+    if not isinstance(joint_velocity_limits, list) or len(joint_velocity_limits) != 6:
+        raise ValueError("joint_velocity_limits_rad_s 必须包含六个数")
+    joint_velocity_limits = [float(value) for value in joint_velocity_limits]
+    posvel_trajectory = defaults.get("posvel_trajectory", {})
+    if not isinstance(posvel_trajectory, dict):
+        raise ValueError("posvel_trajectory 必须是映射")
+    posvel_trajectory_type = str(
+        posvel_trajectory.get("type", "minimum_jerk")
+    ).strip().lower()
+    if posvel_trajectory_type not in {"minimum_jerk", "ruckig"}:
+        raise ValueError("posvel_trajectory.type 必须是 minimum_jerk 或 ruckig")
+    posvel_minimum_duration = float(
+        posvel_trajectory.get("minimum_duration_s", 0.5)
+    )
+
+    def trajectory_six_axis(key: str, fallback: list[float]) -> list[float]:
+        values = posvel_trajectory.get(key, fallback)
+        if not isinstance(values, list) or len(values) != 6:
+            raise ValueError(f"posvel_trajectory.{key} 必须包含六个数")
+        result = [float(value) for value in values]
+        if any(value <= 0.0 for value in result):
+            raise ValueError(f"posvel_trajectory.{key} 必须全部大于零")
+        return result
+
+    posvel_max_acceleration = trajectory_six_axis(
+        "max_acceleration_rad_s2", [0.5, 0.5, 0.5, 1.0, 1.0, 1.0]
+    )
+    posvel_max_velocity = trajectory_six_axis(
+        "max_velocity_rad_s", joint_velocity_limits
+    )
+    if any(
+        trajectory_limit > motor_limit
+        for trajectory_limit, motor_limit in zip(
+            posvel_max_velocity, joint_velocity_limits
+        )
+    ):
+        raise ValueError(
+            "posvel轨迹速度上限不能大于对应的电机速度上限"
+        )
+    posvel_max_jerk = trajectory_six_axis(
+        "max_jerk_rad_s3", [2.0, 2.0, 2.0, 4.0, 4.0, 4.0]
+    )
+    cartesian_trim = defaults.get("cartesian_endpoint_trim", {})
+    if not isinstance(cartesian_trim, dict):
+        raise ValueError("cartesian_endpoint_trim 必须是映射")
+    cartesian_trim_enabled = bool(cartesian_trim.get("enabled", False))
+    cartesian_trim_rate_hz = float(cartesian_trim.get("rate_hz", 10.0))
+    cartesian_trim_gain = float(cartesian_trim.get("gain", 0.25))
+    cartesian_trim_step = float(
+        cartesian_trim.get("maximum_step_rad", 0.002)
+    )
+    cartesian_trim_limit = float(
+        cartesian_trim.get("maximum_total_rad", 0.02)
+    )
+    cartesian_trim_deadband = float(
+        cartesian_trim.get("correction_deadband_rad", 0.0001)
+    )
+    cartesian_trim_delay = float(cartesian_trim.get("delay_s", 0.5))
+    mit_config = config.get("mit", {})
+    if not isinstance(mit_config, dict):
+        raise ValueError("MIT控制器配置必须是映射")
+
+    def six_axis(key: str) -> list[float]:
+        values = mit_config.get(key)
+        if not isinstance(values, list) or len(values) != 6:
+            raise ValueError(f"{key} 必须包含六个数")
+        return [float(value) for value in values]
+
+    mit_kp = six_axis("kp")
+    mit_kd = six_axis("kd")
+    mit_tau_scale = six_axis("tau_scale")
+    mit_negative_bias = six_axis("negative_direction_bias_nm")
+    mit_positive_bias = six_axis("positive_direction_bias_nm")
+
+    print("\n即将进入 WIT 实机交互控制：")
+    print(f"  模式：{mode.upper()}，设备：{device}，控制频率：{rate_hz:g} Hz")
+    if mode == "posvel" and posvel_trajectory_type == "ruckig":
+        print(
+            "  轨迹规划：Ruckig jerk限幅S曲线，"
+            f"最短时间={posvel_minimum_duration:g} s"
+        )
+        print(
+            "  六轴轨迹速度上限："
+            + ", ".join(
+                f"J{i + 1}={value:g}"
+                for i, value in enumerate(posvel_max_velocity)
+            )
+            + " rad/s"
+        )
+        print(
+            "  六轴加速度上限："
+            + ", ".join(
+                f"J{i + 1}={value:g}"
+                for i, value in enumerate(posvel_max_acceleration)
+            )
+            + " rad/s²"
+        )
+        print(
+            "  六轴jerk上限："
+            + ", ".join(
+                f"J{i + 1}={value:g}"
+                for i, value in enumerate(posvel_max_jerk)
+            )
+            + " rad/s³"
+        )
+    else:
+        print(f"  最短运动时间：{move_duration_s:g} s")
+    print(f"  到位验收最长等待：{settle_timeout_s:g} s（达标会提前结束）")
+    print(
+        "  正常退出保护："
+        + (
+            f"最小jerk回零（<={safe_home_velocity_limit:g} rad/s）后失能"
+            if safe_home_on_exit
+            else "关闭；退出时直接失能"
+        )
+    )
+    print(
+        "  六轴速度上限："
+        + ", ".join(f"J{i + 1}={value:g}" for i, value in enumerate(joint_velocity_limits))
+        + " rad/s"
+    )
+    if mode == "posvel":
+        if cartesian_trim_enabled:
+            print(
+                "  笛卡尔到点微调："
+                f"{cartesian_trim_rate_hz:g} Hz，增益={cartesian_trim_gain:g}，"
+                f"单次<={cartesian_trim_step:g} rad，"
+                f"累计<={cartesian_trim_limit:g} rad，"
+                f"死区={cartesian_trim_deadband:g} rad，"
+                f"延迟={cartesian_trim_delay:g} s"
+            )
+        else:
+            print("  笛卡尔到点微调：关闭")
+    if mode == "mit":
+        print(
+            "  MIT Kp：" + ", ".join(
+                f"J{i + 1}={value:g}" for i, value in enumerate(mit_kp)
+            )
+        )
+        print(
+            "  MIT Kd：" + ", ".join(
+                f"J{i + 1}={value:g}" for i, value in enumerate(mit_kd)
+            )
+        )
+        print(
+            "  MIT重力前馈比例：" + ", ".join(
+                f"J{i + 1}={value:g}" for i, value in enumerate(mit_tau_scale)
+            )
+        )
+        print(
+            "  MIT方向补偿(负向/正向)：" + ", ".join(
+                f"J{i + 1}={negative:g}/{positive:g} N·m"
+                for i, (negative, positive) in enumerate(
+                    zip(mit_negative_bias, mit_positive_bias)
+                )
+            )
+        )
+    print("  关节目标可覆盖URDF范围；程序会按速度上限自动延长运动时间。")
+    print("  q/z/第一次Ctrl+C会先慢速回零再失能；stop或第二次Ctrl+C立即失能。")
+    print("  当前没有碰撞检测，启动前必须托住机械臂并清空工作区。")
+
+    command = [
+        str(witd),
+        "--kinematics-console",
+        "--device",
+        device,
+        "--control-mode",
+        mode,
+        "--rate-hz",
+        f"{rate_hz:g}",
+        "--move-duration-s",
+        f"{move_duration_s:g}",
+        "--settle-s",
+        f"{settle_s:g}",
+        "--console-settle-timeout-s",
+        f"{settle_timeout_s:g}",
+        "--safe-home-velocity-limit",
+        f"{safe_home_velocity_limit:g}",
+        "--joint-velocity-limits",
+        ",".join(f"{value:g}" for value in joint_velocity_limits),
+        "--confirm-kinematics-console",
+    ]
+    if mode == "mit":
+        command.extend([
+            "--mit-kp-list",
+            ",".join(f"{value:g}" for value in mit_kp),
+            "--mit-kd-list",
+            ",".join(f"{value:g}" for value in mit_kd),
+            "--mit-tau-scales",
+            ",".join(f"{value:g}" for value in mit_tau_scale),
+            "--mit-negative-direction-biases",
+            ",".join(f"{value:g}" for value in mit_negative_bias),
+            "--mit-positive-direction-biases",
+            ",".join(f"{value:g}" for value in mit_positive_bias),
+            "--mit-direction-velocity-deadband",
+            f"{float(mit_config['direction_velocity_deadband_rad_s']):g}",
+            "--mit-direction-bias-ramp",
+            f"{float(mit_config['bias_ramp_nm_per_s']):g}",
+        ])
+    else:
+        if posvel_trajectory_type == "ruckig":
+            command.extend([
+                "--posvel-jerk-limited-trajectory",
+                "--posvel-minimum-duration-s",
+                f"{posvel_minimum_duration:g}",
+                "--posvel-trajectory-velocity-limits",
+                ",".join(f"{value:g}" for value in posvel_max_velocity),
+                "--posvel-max-accelerations",
+                ",".join(f"{value:g}" for value in posvel_max_acceleration),
+                "--posvel-max-jerks",
+                ",".join(f"{value:g}" for value in posvel_max_jerk),
+            ])
+    if mode == "posvel" and cartesian_trim_enabled:
+        command.extend([
+            "--posvel-cartesian-trim",
+            "--posvel-cartesian-trim-rate-hz",
+            f"{cartesian_trim_rate_hz:g}",
+            "--posvel-cartesian-trim-gain",
+            f"{cartesian_trim_gain:g}",
+            "--posvel-cartesian-trim-step",
+            f"{cartesian_trim_step:g}",
+            "--posvel-cartesian-trim-limit",
+            f"{cartesian_trim_limit:g}",
+            "--posvel-cartesian-trim-deadband",
+            f"{cartesian_trim_deadband:g}",
+            "--posvel-cartesian-trim-delay-s",
+            f"{cartesian_trim_delay:g}",
+        ])
+    if safe_home_on_exit:
+        command.append("--safe-home-on-exit")
+    if bool(defaults.get("read_only_rpc", False)):
+        endpoint = urlsplit(str(config["runtime_url"]))
+        if endpoint.hostname not in {"127.0.0.1", "localhost"}:
+            raise RuntimeError("运动学只读RPC必须使用localhost")
+        command.extend(
+            [
+                "--read-only-rpc",
+                "--rpc-host", endpoint.hostname,
+                "--rpc-port", str(endpoint.port or 8765),
+            ]
+        )
+    confirmation = input(
+        "确认已托住机械臂、清空工作区并准备断电，按回车启动"
+        "（输入 q 取消）> "
+    ).strip().lower()
+    if confirmation in {"q", "quit", "exit"}:
+        print("已取消实机控制，电机未使能。")
+        return 0
+    # Keep Python alive while witd owns the motors. Ctrl+C is delivered to the
+    # whole foreground process group, so Python must not raise
+    # KeyboardInterrupt before witd finishes its controlled-exit transition.
+    process = subprocess.Popen(command, cwd=PROJECT_ROOT)
+    previous_sigint = signal.getsignal(signal.SIGINT)
+    signal_count = 0
+
+    def wait_for_witd(_signum: int, _frame: object) -> None:
+        nonlocal signal_count
+        signal_count += 1
+        if signal_count == 1:
+            print(
+                "\n已请求安全回零，等待 witd 回零并失能……"
+                if safe_home_on_exit
+                else "\n已请求退出，等待 witd 失能……",
+                flush=True,
+            )
+        else:
+            print("\n已再次请求中断，等待 witd 立即失能……", flush=True)
+
+    signal.signal(signal.SIGINT, wait_for_witd)
+    try:
+        return process.wait()
+    finally:
+        signal.signal(signal.SIGINT, previous_sigint)
+
+
+def print_menu() -> None:
+    print("=" * 62)
+    print("  WIT 正逆运动学交互终端")
+    print("=" * 62)
+    print("  1  正运动学仿真：输入 J1~J6 角度（度），MeshCat 显示")
+    print("  2  逆运动学仿真：输入 XYZ / XYZ+RPY，MeshCat 显示")
+    print("  3  POS_VEL 实机：启动后在 WIT> 中输入关节角或末端位姿")
+    print("  4  MIT 实机：启动后在 WIT> 中输入关节角或末端位姿")
+    print("  仿真内按 z：关闭当前仿真并返回本菜单")
+    print("  实机内输入 home：慢速回零并保持；z：回零、失能并返回本菜单")
+    print("  实机内第一次 Ctrl+C：回零并失能；stop/第二次 Ctrl+C：立即失能")
+    print("  q  退出")
+
+
+def main() -> int:
+    config = load_console_config()
+    while True:
+        print_menu()
+        try:
+            choice = input("请选择 > ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+
+        if choice in {"q", "quit", "exit"}:
+            return 0
+        if choice == "1":
+            run_python("WIT_visualization/wit_visualization/meshcat/fk_viewer.py")
+            continue
+        if choice == "2":
+            print("提示：RPY 单位为弧度；只输入 XYZ 时仅约束位置。")
+            run_python("WIT_visualization/wit_visualization/meshcat/ik_viewer.py")
+            continue
+        if choice == "3":
+            code = run_real("posvel", config)
+            if code == 10:
+                continue
+            return code
+        if choice == "4":
+            code = run_real("mit", config)
+            if code == 10:
+                continue
+            return code
+        print("无效选择，请输入 1、2、3、4 或 q。\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -13,7 +13,7 @@ import yaml
 
 
 PROTOCOL_NAME = "WIT_compatible"
-TRANSPORT_NAME = "WIT_USB2CAN"
+TRANSPORT_NAME = "DM_USB2CAN_SERIAL"
 
 
 def _default_profile_path() -> Path:

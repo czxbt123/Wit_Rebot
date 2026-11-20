@@ -1,0 +1,15 @@
+schema_version: 1
+product: WIT_REBOT_V1
+robot_profile: configs/robots/wit_rebot_v1.yaml
+calibration: configs/calibrations/development_arm.yaml
+deployment: configs/deployments/development_linux.yaml
+commissioning: WIT_commissioning/config/commissioning.yaml
+controllers:
+  motor_defaults: configs/controllers/motor_defaults.yaml
+  gravity: configs/controllers/gravity.yaml
+  mit: configs/controllers/mit.yaml
+  posvel: configs/controllers/posvel.yaml
+  friction: configs/controllers/friction.yaml
+  safety: configs/controllers/safety.yaml
+
+runtime_owner: WIT_runtime/witd

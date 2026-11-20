@@ -1,8 +1,0 @@
-schema_version: 1
-package: WIT_vision
-# 视觉模块接口声明；本包不直接拥有机械臂硬件。
-implementation: python
-camera_backend: geminiproplus
-command_interface: ros2_action
-state_interface: ros2_topic
-direct_hardware_access: false

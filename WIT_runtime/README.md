@@ -4,7 +4,7 @@
 SafetySupervisor、CommandArbiter、Watchdog、状态缓存和异步日志。
 
 当前已实现基于 `std::chrono::steady_clock` 的 200 Hz 固定周期线程、MIT 与
-POS_VEL 命令锁存及周期重发、启动前目标预装载、Watchdog 反向失能、WIT_USB2CAN
+POS_VEL 命令锁存及周期重发、启动前目标预装载、Watchdog 反向失能、DM USB2CAN
 串口传输、MIT 反馈解码、Pinocchio 重力闭环以及周期统计。生产迁移闸门仍保持
 关闭；硬件功能只能由明确的 commissioning 子命令进入。
 
@@ -18,7 +18,7 @@ build/cpp/WIT_runtime/witd --self-test
 时间。这个测试只验证 C++ 调度；实机频率仍应以 CSV 的 measured rate 验收。
 
 机器人事实与控制参数分别来自 `configs/robots/` 和 `configs/controllers/`。
-CMake 构建时运行 `tools/generate_wit_profile.py`，合并机器人、实例标定、控制器、
+CMake 构建时运行 `cmake/generate_wit_profile.py`，合并机器人、实例标定、控制器、
 安全和部署 YAML，生成 C++ profile；禁止手工维护第二份产品常量。设备、波特率、
 常规控制频率、commissioning 起始频率和日志目录来自
 `configs/deployments/development_linux.yaml`，命令行参数仍可显式覆盖。
@@ -94,7 +94,7 @@ MIT 模式的目标位置/速度来自同一条轨迹，TFF 则按实测关节�
 `WIT_control` 的最小 jerk 轨迹。CLI、Web 和后续 ROS2 不各自实现回零算法。
 本机 `WIT_RPC/1` 提供：
 
-- `EXIT home 0.2`：J1～J6 以不超过 0.2 rad/s 回零，然后全部失能；
+- `EXIT home 0.5`：J1～J6 以不超过 0.5 rad/s 回零，然后全部失能；
 - `EXIT disable`：立即失能；
 - 连接意外断开：立即失能，绝不推断为回零请求。
 

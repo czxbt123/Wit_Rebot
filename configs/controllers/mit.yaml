@@ -1,0 +1,48 @@
+schema_version: 1
+profile: WIT_REBOT_V1
+controller: mit_trajectory
+
+# 默认MIT轨迹控制参数，六元素数组顺序固定为J1～J6。
+# 这是普通MIT、自动手眼标定和整机MIT测试共同使用的唯一真源。
+kp: [40.0, 60.0, 100.0, 18.0, 15.0, 15.0]
+kd: [3.0, 4.0, 5.0, 2.0, 0.2, 0.2]
+
+# Pinocchio重力前馈比例；J2/J3来自整机辨识，J4来自2026-11-15专项复测。
+tau_scale: [0.0, 1.083, 1.027, 0.80, 0.0, 0.0]
+
+# 方向相关的主机侧力矩补偿。运动停止后保留最后一次有效运动方向，
+# 从而在端点继续克服静摩擦；切换方向时按bias_ramp_nm_per_s平滑过渡。
+# J4数值来自当前负载下-0.1↔-0.4 rad三轮连续复测，不写入电机Flash。
+negative_direction_bias_nm: [0.0, 0.0, 0.0, -0.070029, 0.0, 0.0]
+positive_direction_bias_nm: [0.0, 0.0, 0.0, 0.05, 0.0, 0.0]
+direction_velocity_deadband_rad_s: 0.002
+bias_ramp_nm_per_s: 0.50
+
+# 通用到位保持积分：运动期间衰减，到位后按误差学习当前姿态所需的
+# 剩余负载力矩。误差进入一个反馈刻度后冻结，避免量化噪声导致来回跳格。
+hold_integral_ki_nm_per_rad_s: [40.0, 120.0, 200.0, 36.0, 30.0, 30.0]
+# J2/J3/J4 的余量按零位 <-> [0,-90,-20,-75,0,0] 三轮实机往返测试扩展。
+# 这是积分状态限幅；它与模型前馈相加后仍受 gravity.yaml 的逐轴总力矩
+# 上限二次钳位。J3允许超过9 N·m是为了抵消零位处约-7.4 N·m的模型项，
+# 不是把超过9 N·m的合成前馈发送给电机。
+# J5 在抓取预备姿态的实测反馈约 -0.48 N·m；原 0.30 N·m 积分上限饱和后
+# 仍残留约 0.011 rad 静差。只把 J5 余量提高到 0.60 N·m，仍远低于该轴
+# 3 N·m 的软件总力矩上限和额定力矩。
+hold_integral_limit_nm: [0.50, 3.00, 10.50, 2.00, 0.60, 0.30]
+hold_integral_error_deadband_rad: 0.0004
+# BT0405 的静止速度反馈仍会在约 0.0073 rad/s 的最小量化格跳动；阈值若低于
+# 该格，J4/J5/J6 永远无法进入到位积分。0.010 可覆盖静止量化噪声，同时远低于
+# 实际轨迹速度，运动阶段仍由上面的积分衰减逻辑处理。
+hold_integral_velocity_threshold_rad_s: 0.010
+# 4 s/段轨迹下在抵达下一端点前释放上一姿态的积分记忆，同时保持连续变化。
+hold_integral_decay_nm_per_s: 1.50
+
+# J2在大负载姿态下执行正向（逆重力）小步进时，9 N·m持续前馈不足以
+# 越过静摩擦。只在目标速度为正且误差明显存在时，允许总前馈短暂升至
+# 13 N·m；达到60 s、误差消失或轨迹停止后立即恢复持续力矩上限。
+# 其余关节为0，表示禁用该功能。峰值仍显著低于BT0511的30 N·m峰值能力。
+positive_breakaway_peak_nm: [0.0, 13.0, 0.0, 0.0, 0.0, 0.0]
+positive_breakaway_error_threshold_rad: 0.005
+positive_breakaway_velocity_threshold_rad_s: 0.002
+positive_breakaway_ramp_s: 0.10
+positive_breakaway_max_duration_s: 60.0

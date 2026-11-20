@@ -1,0 +1,69 @@
+schema_version: 1
+device:
+  model: SV1301S_U3
+  serial_number: AY0PC011713
+  depth_pid: 0x0614
+  firmware: RD3018
+
+viewer_check:
+  application: OrbbecViewer
+  version: 1.10.27
+  checked_at: 2026-11-13
+  connection: USB3.0
+
+# Read directly from this device's factory calibration table. OrbbecViewer
+# exposes this profile in D2C mode and prints the same values via Camera Param.
+factory_baseline:
+  status: device_factory_direct
+  width: 640
+  height: 480
+  camera_matrix:
+  - [453.28240966796875, 0.0, 324.983154296875]
+  - [0.0, 453.28240966796875, 240.37759399414062]
+  - [0.0, 0.0, 1.0]
+  distortion_model: opencv_plumb_bob
+  # OpenCV order: [k1, k2, p1, p2, k3]
+  distortion:
+  - 0.05168667808175087
+  - -0.06585828214883804
+  - -0.000585461501032114
+  - 0.00018593270215205848
+  - 0.0
+
+# This is not another factory table entry. It is the factory 640x480 K mapped
+# through the measured 2x resize plus a 120-pixel top crop. Static-scene image
+# matching measured 0.6044 px RMS for this mapping on this camera.
+derived_1280x720:
+  status: derived_from_factory_baseline_and_verified_image_mapping
+  width: 1280
+  height: 720
+  mapping_from_640x480:
+    scale_x: 2.0
+    scale_y: 2.0
+    offset_x: 0.0
+    offset_y: -120.0
+    verification_rms_px: 0.6044
+  camera_matrix:
+  - [906.5648193359375, 0.0, 649.96630859375]
+  - [0.0, 906.5648193359375, 360.75518798828125]
+  - [0.0, 0.0, 1.0]
+  distortion_model: opencv_plumb_bob
+  distortion:
+  - 0.05168667808175087
+  - -0.06585828214883804
+  - -0.000585461501032114
+  - 0.00018593270215205848
+  - 0.0
+
+unsupported_factory_matches:
+  - width: 1280
+    height: 720
+    status: no_matched_factory_entry
+  - width: 1920
+    height: 1080
+    status: no_matched_factory_entry
+
+usage_note: >-
+  Use the 1280x720 derived values only after a ChArUco reprojection check.
+  Calibrate at the native target resolution when sub-pixel PnP accuracy is
+  required. Do not treat a generic 3x scaling rule as a verified 1920x1080 K.

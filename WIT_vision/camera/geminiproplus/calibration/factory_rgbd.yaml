@@ -1,7 +1,19 @@
 schema_version: 1
 calibration_type: factory_rgbd
 translation_unit: metre
-color: null
+color:
+  width: 640
+  height: 480
+  fx: 453.28240966796875
+  fy: 453.28240966796875
+  cx: 324.983154296875
+  cy: 240.37759399414062
+  distortion_opencv:
+  - 0.05168667808175087
+  - -0.06585828214883804
+  - -0.000585461501032114
+  - 0.00018593270215205848
+  - 0.0
 depth:
   width: 640
   height: 400

@@ -19,12 +19,27 @@ struct KinematicsIkResult {
   std::size_t iterations{};
 };
 
+// Geometric Jacobian expressed in the base-aligned frame at the configured
+// end-effector. Rows are [linear xyz, angular xyz], stored row-major.
+struct KinematicsJacobian
+{
+  std::size_t columns{};
+  std::vector<double> values;
+
+  double at(std::size_t row, std::size_t column) const
+  {
+    return values.at(row * columns + column);
+  }
+};
+
 class IKinematicsModel {
  public:
   virtual ~IKinematicsModel() = default;
   virtual std::size_t degreesOfFreedom() const noexcept = 0;
   virtual std::size_t controlledAxes() const noexcept = 0;
   virtual CartesianPose forward(const std::vector<double>& position) = 0;
+  virtual KinematicsJacobian jacobian(
+      const std::vector<double>& position) = 0;
   virtual KinematicsIkResult solvePose(
       const std::vector<double>& seed,
       const CartesianPose& target,

@@ -1,24 +1,47 @@
-add_library(wit_control_cpp
-  src_cpp/gravity/pd_gravity_controller.cpp
-  src_cpp/gravity/gravity_feedforward.cpp
-  src_cpp/gravity/gravity_closed_loop.cpp
-  src_cpp/transition/minimum_jerk.cpp
-)
-add_library(WIT::control ALIAS wit_control_cpp)
+find_package(ruckig 0.9 CONFIG REQUIRED)
 
-target_include_directories(wit_control_cpp
+add_library(wit_control
+  src/commissioning/mit_autotune.cpp
+  src/dynamics/friction_compensation.cpp
+  src/gravity/gravity_feedforward.cpp
+  src/gravity/gravity_closed_loop.cpp
+  src/kinematics/cartesian_endpoint_trim.cpp
+  src/transition/minimum_jerk.cpp
+  src/transition/jerk_limited.cpp
+)
+add_library(WIT::control ALIAS wit_control)
+
+target_include_directories(wit_control
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
-target_compile_features(wit_control_cpp PUBLIC cxx_std_17)
-target_compile_options(wit_control_cpp PRIVATE -Wall -Wextra -Wpedantic)
-
-add_executable(wit_replay_compare tools_cpp/replay_compare.cpp)
-target_link_libraries(wit_replay_compare PRIVATE WIT::control)
+target_compile_features(wit_control PUBLIC cxx_std_17)
+target_compile_options(wit_control PRIVATE -Wall -Wextra -Wpedantic)
+# Ruckig is an implementation detail of jerk_limited.cpp. Keeping the target
+# private prevents /opt/ros headers from leaking into Pinocchio/URDF consumers,
+# which use the cmeel toolchain and must not mix URDF ABI variants.
+target_link_libraries(wit_control PRIVATE ruckig::ruckig)
 
 if(WIT_BUILD_TESTS)
-  add_executable(wit_control_cpp_test tests_cpp/test_pd_gravity.cpp)
-  target_link_libraries(wit_control_cpp_test PRIVATE WIT::control)
-  add_test(NAME wit_control_cpp_test COMMAND wit_control_cpp_test)
+  add_executable(wit_control_test tests/test_gravity.cpp)
+  target_link_libraries(wit_control_test PRIVATE WIT::control)
+  add_test(NAME wit_control_test COMMAND wit_control_test)
+
+  add_executable(
+    wit_cartesian_endpoint_trim_test
+    tests/test_cartesian_endpoint_trim.cpp
+  )
+  target_link_libraries(wit_cartesian_endpoint_trim_test PRIVATE WIT::control)
+  add_test(
+    NAME wit_cartesian_endpoint_trim_test
+    COMMAND wit_cartesian_endpoint_trim_test
+  )
+
+  add_executable(
+    wit_jerk_limited_test
+    tests/test_jerk_limited.cpp
+  )
+  target_link_libraries(wit_jerk_limited_test PRIVATE WIT::control)
+  add_test(NAME wit_jerk_limited_test COMMAND wit_jerk_limited_test)
 endif()

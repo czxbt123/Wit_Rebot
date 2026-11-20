@@ -1,0 +1,194 @@
+schema_version: 1
+runtime_url: http://127.0.0.1:8765
+witd: build/cpp-pinocchio-fresh/WIT_runtime/witd
+console:
+  kinematics_console:
+    entrypoint: console/kinematics_console.py
+    hardware_access: via_witd_only
+    real_arm_defaults:
+      # 自动标定只读客户端只允许HELLO/SNAPSHOT，不能发送运动命令。
+      read_only_rpc: true
+      # 实机命令循环频率，单位Hz；当前与deployment统一为200Hz稳定配置。
+      rate_hz: 200
+      # MIT和旧版五次轨迹的最短运动时间；POS_VEL默认改用下方Ruckig配置。
+      move_duration_s: 4
+      # 轨迹结束后的最短保持时间，单位s。
+      settle_s: 1
+      # 到点保持与笛卡尔微调窗口；达标会提前结束，未达标最多等待3s。
+      settle_timeout_s: 3.0
+      # 正常q/z退出时先回零；false表示正常退出也直接失能。
+      safe_home_on_exit: true
+      # 最小jerk回零速度上限；正常退出用0.5 rad/s，第二次Ctrl+C仍立即失能。
+      safe_home_velocity_limit_rad_s: 0.5
+      # 正常轨迹逐轴限速，顺序J1～J6，单位rad/s。
+      joint_velocity_limits_rad_s: [0.5, 0.5, 0.5, 1.0, 1.0, 1.0]
+      posvel_trajectory:
+        # ruckig为jerk限幅S曲线；改回minimum_jerk即可使用原五次轨迹。
+        type: ruckig
+        # 极短位移也至少保留该时间，避免小步命令过于突兀。
+        minimum_duration_s: 0.5
+        # 轨迹参考速度；J4～J6留出电机追赶余量，降低大角度腕部跟随滞后。
+        max_velocity_rad_s: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+        # 25段历史轨迹离线验证使用的逐轴加速度上限，单位rad/s²。
+        max_acceleration_rad_s2: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+        # 25段历史轨迹离线验证使用的逐轴jerk上限，单位rad/s³。
+        max_jerk_rad_s3: [2.0, 2.0, 2.0, 2.0, 2.0, 2.0]
+      cartesian_endpoint_trim:
+        # 仅POS_VEL交互控制启用；MIT参数未调好前禁止接入该外环。
+        enabled: true
+        # 外环低频运行，电机内部位置环仍按原控制频率工作。
+        # 15Hz可在3s验收窗内让25号点触及同一0.025rad累计上限；单步不变。
+        rate_hz: 15.0
+        # 每次只应用局部IK修正量的25%，降低静摩擦切换造成的过调风险。
+        gain: 0.25
+        # 单次和累计关节命令偏置硬限制，单位rad。
+        maximum_step_rad: 0.002
+        maximum_total_rad: 0.025
+        # 局部IK关节修正小于该值时停止累积，避免追逐浮点噪声。
+        correction_deadband_rad: 0.0001
+        # 轨迹结束后先让机械臂停稳，再开始累积修正。
+        # 25号点在3s验收窗内少约两次修正；提前0.2s启动，不延长等待时间。
+        delay_s: 0.3
+      # MIT实机已在200Hz完成零位↔(0.25,0,0.25)三次往返验证。
+      # 保留独立字段，便于以后单独调整MIT频率，当前同样使用200Hz。
+      mit_rate_hz: 200
+      # MIT增益、重力比例和方向补偿统一读取configs/controllers/mit.yaml。
+  gravity_console:
+    entrypoint: console/gravity_console.py
+    hardware_access: via_witd_only
+    # 手眼标定只读客户端通过同一个重力补偿witd读取HELLO/SNAPSHOT。
+    # 该接口不接受任何电机控制命令，避免第二个进程抢占串口。
+    read_only_rpc: true
+    # 默认参与重力补偿的关节编号。
+    default_motors: [1, 2, 3, 4, 5, 6]
+    # 0表示无限时长，直到用户请求退出。
+    duration_s: 0
+    # 当前200Hz复测默认记录CSV；采集完成后可改回false减少磁盘开销。
+    csv_default: true
+    # home：正常退出先回零；disable：正常退出直接失能。
+    exit_policy: home
+    # 重力补偿正常退出时的回零速度；第二次Ctrl+C仍会立即失能。
+    safe_home_velocity_limit_rad_s: 0.5
+tuning:
+  mit_j4_autotune:
+    entrypoint: tuning/mit_j4_autotune.py
+    hardware_access: via_witd_only
+    # 精度调参固定以200Hz运行；C++端也会拒绝其他频率。
+    rate_hz: 200
+    # J4绝对关节角往复端点；本轮按用户要求测试-0.1和-0.4 rad。
+    target_a_rad: -0.1
+    target_b_rad: -0.4
+    # 一轮包含A→B→A；达到验收指标时允许提前停止。
+    rounds: 10
+    # 每一程使用五次最小jerk轨迹，随后保持并采集稳态数据。
+    move_duration_s: 6.0
+    settle_duration_s: 1.5
+    # J4 MIT初值；重力前馈仍由Pinocchio每周期动态计算。
+    initial_kp: 18.0
+    initial_kd: 2.0
+    initial_tau_scale: 0.80
+    # 2026-11-15在-0.1↔-0.4 rad、当前末端负载下完成三轮连续复测。
+    # 去往B端与返回A端使用独立补偿；这两个值不写入电机Flash，也不外推到其他姿态。
+    initial_j4_bias_nm: -0.070029
+    initial_return_bias_nm: 0.05
+    # 自动更新的硬边界；每轮只允许小步调整，不写入电机Flash。
+    bounds:
+      kp_min: 8.0
+      kp_max: 20.0
+      kd_min: 0.5
+      kd_max: 3.0
+      tau_scale_min: 0.60
+      tau_scale_max: 1.05
+      j4_bias_min_nm: -0.50
+      j4_bias_max_nm: 0.0
+  full_arm_two_pose_autotune:
+    entrypoint: tuning/full_arm_two_pose_autotune.py
+    hardware_access: via_witd_only
+    # A/B逆解吸附到各电机可反馈的最近角度栅格，避免学习器追逐不可表示的小数角度。
+    # 吸附后的Pinocchio XYZ相对原始A/B仅偏差0.085/0.075 mm。
+    start_joints_rad: [-0.000191750524, -0.081826504832, -0.236324101367, 0.154306858762, 0.000191750524, 0.000191750524]
+    waypoint_joints_rad: [0.521177924232, -0.802624550888, -0.297932402207, -0.504692148681, 0.521369674756, 0.000191750524]
+    target_joints_rad: [1.042547598988, -1.523422596945, -0.359540703048, -1.163691156124, 1.042547598988, 0.000191750524]
+    rate_hz: 200
+    # 栅格化目标配合有界逐轮学习，先做两轮确认可重复到位。
+    rounds: 2
+    move_duration_s: 4.0
+    settle_duration_s: 3.0
+    max_segment_step_rad: 0.8
+    velocity_limit_rad_s: 0.2
+    # 每轮到点后学习下一轮的端点命令偏置；0.8保留20%余量避免过调。
+    # 只改变本次MIT主机命令，不写入电机内部参数。
+    endpoint_learning_gain: 0.8
+    trim_limit_rad: 0.08
+    # 实验性到点积分默认关闭：实机验证会受反馈量化与静摩擦影响而过调。
+    # 非零值只用于专门实验，不应作为正常整机测试参数。
+    fine_trim_rate_per_s: 0.0
+    fine_trim_delay_s: 0.5
+    # 2026-11-14低振动增益单轮实机学习后的下一轮初值；仅对上述固定端点有效。
+    initial_start_trim_rad: [-0.006014, 0.020567, 0.034836, 0.000864, -0.005234, 0.001521]
+    initial_target_trim_rad: [0.011922, -0.043570, 0.006548, -0.010128, 0.012229, 0.002130]
+    safe_home_velocity_limit_rad_s: 0.5
+    # MIT通用控制参数统一读取configs/controllers/mit.yaml；这里只保存固定A/B测试参数。
+  full_arm_posvel_two_pose_autotune:
+    # 2026-11-15：与零位 <-> [0,-90,-20,-75,0,0] deg 的MIT测试
+    # 共用完全相同的A点、中间点和B点，只切换控制方式。
+    entrypoint: tuning/full_arm_two_pose_autotune.py --control-mode posvel
+    hardware_access: via_witd_only
+    start_joints_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    waypoint_joints_rad: [0.0, -0.785398163397, -0.174532925199, -0.654498469498, 0.0, 0.0]
+    target_joints_rad: [0.0, -1.570796326795, -0.349065850399, -1.308996938996, 0.0, 0.0]
+    rate_hz: 200
+    # 已完成零补偿基线和三轮补偿复测；日常三轮复核端点重复性。
+    rounds: 3
+    move_duration_s: 4.0
+    settle_duration_s: 2.5
+    max_segment_step_rad: 0.8
+    joint_velocity_limits_rad_s: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+    endpoint_learning_gain: 0.8
+    trim_limit_rad: 0.05
+    # A点是J3/J4正向关节上限，禁止用正向端点偏置越过零位；4mrad死区
+    # 让A点保持零偏置，只学习B点明显的负载静差。
+    trim_deadband_rad: 0.004
+    trim_motor_ids: [2, 3, 4]
+    # 2026-11-15同一A/B姿态实机基线计算并经三轮复测的B点补偿。
+    # 仅适用于当前机械臂、当前空载和上述固定端点，不是通用关节零偏。
+    initial_start_trim_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    # J3/J4平均补偿已由configs/controllers/posvel.yaml全局提供；这里只保留
+    # 该B点额外需要、且无法用单一全局值描述的J2补偿。
+    initial_target_trim_rad: [0.0, 0.0048264, 0.0, 0.0, 0.0, 0.0]
+    safe_home_velocity_limit_rad_s: 0.5
+  posvel_j234_autotune:
+    entrypoint: tuning/posvel_j234_autotune.py
+    hardware_access: via_witd_only
+    # 已验证的小幅姿态，重点覆盖承受重力负载的J2/J3/J4。
+    target_joints_rad: [-0.000191750524, -0.081826504832, -0.236324101367, 0.154306858762, 0.000191750524, 0.000191750524]
+    rate_hz: 200
+    rounds: 4
+    move_duration_s: 4.0
+    settle_duration_s: 3.0
+    velocity_limit_rad_s: 0.2
+    max_joint_step_rad: 0.3
+    # 每次只根据完整到位窗口更新下一轮，禁止周期内连续积分。
+    endpoint_learning_gain: 0.8
+    trim_limit_rad: 0.03
+    trim_motor_ids: [2, 3, 4]
+    # 2026-11-14四轮实机收敛值；仅对应上面的固定小幅姿态。
+    # 扣除全局J3/J4平均补偿后的该姿态残差。
+    initial_target_trim_rad: [0.0, -0.003357, -0.0044208, -0.0006581, 0.0, 0.0]
+    safe_home_velocity_limit_rad_s: 0.5
+checks:
+  posvel_kinematics_check:
+    entrypoint: checks/posvel_kinematics_check.py
+    hardware_access: false
+    # 无硬件验收默认采样频率，单位Hz。
+    default_rate_hz: 200
+    simulation: kinematic_velocity_limited
+    canonical_urdf: ../../WIT_description/urdf/ReBot_Arm_WIT.urdf
+  cartesian_repeatability_check:
+    entrypoint: checks/cartesian_repeatability_check.py
+    hardware_access: false
+    # 物理精度声明必须使用external；encoder_fk只用于模型/编码器诊断。
+    required_columns: [target_id, x_m, y_m, z_m]
+    # 实机TCP重复定位目标；必须由外部测量数据验证。
+    default_limit_mm: 0.2
+    minimum_samples_per_target: 10

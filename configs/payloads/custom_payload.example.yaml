@@ -1,0 +1,11 @@
+schema_version: 1
+payload: custom_payload_example
+
+# Replace every value with measured data before real-arm use.
+frame: end_link
+mass_kg: 0.50
+center_of_mass_m: [0.05, 0.0, 0.0]
+inertia_kg_m2:
+  - [0.001, 0.0, 0.0]
+  - [0.0, 0.001, 0.0]
+  - [0.0, 0.0, 0.001]

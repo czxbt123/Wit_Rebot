@@ -1,0 +1,1034 @@
+#include "wit/runtime/runtime.hpp"
+
+#include "wit/core/protocol/compact_motion.hpp"
+#include "wit/core/vendors/wit/private_protocol.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+
+namespace wit::runtime {
+namespace {
+
+bool isCommandingState(RuntimeState state) noexcept {
+  return state == RuntimeState::active ||
+         state == RuntimeState::transitioning;
+}
+
+}  // namespace
+
+RuntimeCore::RuntimeCore(
+    RuntimeConfig config,
+    std::unique_ptr<wit::core::IMotorBackend> hardware)
+    : config_(config),
+      hardware_(std::move(hardware)),
+      control_loop_(config.control_rate_hz,
+                    [this](Clock::time_point now) { runControlCycle(now); }) {
+  if (config_.watchdog_timeout.count() <= 0) {
+    throw std::invalid_argument("watchdog timeout must be positive");
+  }
+  if (!std::isfinite(config_.control_rate_hz) ||
+      config_.control_rate_hz <= 0.0) {
+    throw std::invalid_argument("control rate must be positive");
+  }
+  if (config_.feedback_timeout.count() <= 0 ||
+      config_.feedback_startup_grace.count() <= 0 ||
+      config_.max_receive_frames_per_cycle == 0) {
+    throw std::invalid_argument("feedback timing must be positive");
+  }
+}
+
+RuntimeCore::~RuntimeCore() { shutdown(); }
+
+void RuntimeCore::start() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (state_ != RuntimeState::stopped) {
+      throw std::logic_error("runtime has already started");
+    }
+    if (config_.hardware_enabled && (!hardware_ || !hardware_->isOpen())) {
+      throw std::runtime_error("hardware mode requires an open motor backend");
+    }
+    state_ = RuntimeState::ready;
+    fault_.clear();
+  }
+  try {
+    control_loop_.start();
+  } catch (...) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    state_ = RuntimeState::stopped;
+    throw;
+  }
+}
+
+void RuntimeCore::configureJoint(
+    std::uint8_t motor_id,
+    const wit::core::MotionLimits& motion_limits,
+    const JointSafetyLimit& safety_limits,
+    const JointCalibration& calibration) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (isCommandingState(state_)) {
+    throw std::logic_error("cannot reconfigure an active runtime");
+  }
+  if (motor_id == 0 || !(motion_limits.position_max > 0.0) ||
+      !(motion_limits.velocity_max > 0.0) ||
+      !(motion_limits.torque_max > 0.0) ||
+      !(safety_limits.position_min < safety_limits.position_max) ||
+      !(safety_limits.hard_speed_rad_s > 0.0) ||
+      !(safety_limits.driver_temperature_limit_c > 0.0) ||
+      !(safety_limits.motor_temperature_limit_c > 0.0) ||
+      !(safety_limits.position_tolerance_rad >= 0.0) ||
+      (calibration.direction != -1 && calibration.direction != 1) ||
+      !std::isfinite(calibration.zero_offset_rad)) {
+    throw std::invalid_argument("invalid joint runtime configuration");
+  }
+  const auto raw_lower = calibration.zero_offset_rad +
+      calibration.direction * safety_limits.position_min;
+  const auto raw_upper = calibration.zero_offset_rad +
+      calibration.direction * safety_limits.position_max;
+  if (std::abs(raw_lower) > motion_limits.position_max ||
+      std::abs(raw_upper) > motion_limits.position_max) {
+    throw std::invalid_argument(
+        "calibrated joint limits exceed the motor wire range");
+  }
+  motion_limits_[motor_id] = motion_limits;
+  safety_limits_[motor_id] = safety_limits;
+  calibrations_[motor_id] = calibration;
+}
+
+void RuntimeCore::configurePositionVelocityCompensation(
+    std::uint8_t motor_id,
+    const PositionVelocityCompensation& compensation) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (isCommandingState(state_)) {
+    throw std::logic_error(
+        "cannot configure POS_VEL compensation while active");
+  }
+  if (motion_limits_.find(motor_id) == motion_limits_.end()) {
+    throw std::logic_error(
+        "POS_VEL compensation requires a configured joint");
+  }
+  const auto bias = compensation.position_bias_rad;
+  const auto start = compensation.fade_start_abs_position_rad;
+  const auto full = compensation.fade_full_abs_position_rad;
+  if (!std::isfinite(bias) || !std::isfinite(start) ||
+      !std::isfinite(full) || start < 0.0 || full < 0.0 ||
+      (bias != 0.0 && !(full > start))) {
+    throw std::invalid_argument("invalid POS_VEL compensation profile");
+  }
+  position_velocity_compensations_[motor_id] = compensation;
+}
+
+void RuntimeCore::attachGravityController(
+    std::unique_ptr<wit::control::GravityClosedLoopController> controller,
+    const std::vector<std::uint8_t>& motor_ids) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (isCommandingState(state_)) {
+    throw std::logic_error("cannot attach a controller while active");
+  }
+  if (!controller || motor_ids.empty() ||
+      controller->size() != motor_ids.size()) {
+    throw std::invalid_argument("gravity controller axis mapping is invalid");
+  }
+  std::vector<std::uint8_t> unique;
+  for (const auto motor_id : motor_ids) {
+    if (std::find(unique.begin(), unique.end(), motor_id) != unique.end()) {
+      throw std::invalid_argument("gravity controller has duplicate motor ids");
+    }
+    unique.push_back(motor_id);
+  }
+  gravity_controller_ = std::move(controller);
+  gravity_motor_ids_ = unique;
+  gravity_control_enabled_ = true;
+}
+
+std::map<std::uint8_t, RuntimeFeedback> RuntimeCore::probeDisabledFeedback(
+    const std::vector<std::uint8_t>& motor_ids,
+    std::chrono::milliseconds timeout) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::ready || !config_.hardware_enabled ||
+      !hardware_ || !hardware_->isOpen()) {
+    throw std::logic_error("hardware runtime must be ready before probing");
+  }
+  if (motor_ids.empty()) {
+    throw std::invalid_argument("feedback probe requires at least one motor");
+  }
+  return probeDisabledFeedbackLocked(motor_ids, timeout);
+}
+
+std::map<std::uint8_t, RuntimeFeedback> RuntimeCore::prepareGravityControl(
+    std::chrono::milliseconds timeout) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::ready || !config_.hardware_enabled ||
+      !hardware_ || !hardware_->isOpen()) {
+    throw std::logic_error("hardware runtime must be ready before preparation");
+  }
+  if (!gravity_controller_ || gravity_motor_ids_.empty()) {
+    throw std::logic_error("gravity controller is not attached");
+  }
+  const auto result = probeDisabledFeedbackLocked(gravity_motor_ids_, timeout);
+  std::vector<double> positions;
+  std::vector<double> velocities;
+  positions.reserve(gravity_motor_ids_.size());
+  velocities.reserve(gravity_motor_ids_.size());
+  for (const auto motor_id : gravity_motor_ids_) {
+    const auto& sample = result.at(motor_id);
+    positions.push_back(sample.motion.position);
+    velocities.push_back(sample.motion.velocity);
+  }
+  gravity_controller_->reset(positions);
+  gravity_control_enabled_ = true;
+  const auto output = gravity_controller_->update(
+      positions, velocities, 0.0, 0.0);
+  for (std::size_t index = 0; index < gravity_motor_ids_.size(); ++index) {
+    const auto motor_id = gravity_motor_ids_[index];
+    wit::core::JointCommand command;
+    command.motor_id = motor_id;
+    command.mode = wit::core::ControlMode::mit;
+    command.position = output.target_position[index];
+    command.velocity = output.target_velocity[index];
+    command.kp = output.kp[index];
+    command.kd = output.kd[index];
+    command.torque_ff = output.torque_ff[index];
+    validateCommandLocked(command, motion_limits_.at(motor_id));
+    latched_commands_[motor_id] =
+        LatchedCommand{command, motion_limits_.at(motor_id)};
+  }
+  return result;
+}
+
+void RuntimeCore::activate(const std::vector<std::uint8_t>& motor_ids) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::ready && state_ != RuntimeState::active) {
+    throw std::logic_error("runtime must be ready or active before activation");
+  }
+  if (!config_.hardware_enabled) {
+    throw std::logic_error("C++ hardware activation gate is closed");
+  }
+  if (!hardware_ || !hardware_->isOpen()) {
+    throw std::runtime_error("WIT hardware is not available");
+  }
+  if (motor_ids.empty()) {
+    throw std::invalid_argument("activation requires at least one motor");
+  }
+
+  std::vector<std::uint8_t> unique_ids;
+  unique_ids.reserve(motor_ids.size());
+  for (const auto motor_id : motor_ids) {
+    if (std::find(unique_ids.begin(), unique_ids.end(), motor_id) !=
+        unique_ids.end()) {
+      throw std::invalid_argument("activation contains a duplicate motor id");
+    }
+    if (latched_commands_.find(motor_id) == latched_commands_.end()) {
+      throw std::logic_error(
+          "every motor requires a preloaded command before activation");
+    }
+    if (std::find(active_motors_.begin(), active_motors_.end(), motor_id) ==
+        active_motors_.end()) {
+      unique_ids.push_back(motor_id);
+    }
+  }
+
+  if (unique_ids.empty()) {
+    last_heartbeat_ = Clock::now();
+    return;
+  }
+
+  try {
+    // Preload every target while the drives are disabled. This prevents an
+    // enable-before-target transient on a supported arm.
+    for (const auto motor_id : unique_ids) {
+      dispatchLatchedLocked(motor_id);
+    }
+    for (const auto motor_id : unique_ids) {
+      hardware_->enable(motor_id);
+      active_motors_.push_back(motor_id);
+    }
+  } catch (...) {
+    enterFaultLocked("motor activation failed");
+    throw;
+  }
+  last_heartbeat_ = Clock::now();
+  active_since_ = last_heartbeat_;
+  gravity_started_ = last_heartbeat_;
+  last_gravity_update_ = last_heartbeat_;
+  state_ = RuntimeState::active;
+}
+
+void RuntimeCore::beginControlledTransition() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::active || active_motors_.empty()) {
+    throw std::logic_error(
+        "controlled transition requires an active motor group");
+  }
+  gravity_control_enabled_ = false;
+  state_ = RuntimeState::transitioning;
+  last_heartbeat_ = Clock::now();
+}
+
+void RuntimeCore::completeControlledTransition() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::transitioning || active_motors_.empty()) {
+    throw std::logic_error(
+        "only an active controlled transition can be completed");
+  }
+  state_ = RuntimeState::active;
+  last_heartbeat_ = Clock::now();
+}
+
+void RuntimeCore::deactivate(const std::vector<std::uint8_t>& motor_ids) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::ready && !isCommandingState(state_) &&
+      state_ != RuntimeState::fault) {
+    throw std::logic_error("runtime is not available for deactivation");
+  }
+  for (auto requested = motor_ids.rbegin(); requested != motor_ids.rend();
+       ++requested) {
+    const auto active = std::find(
+        active_motors_.begin(), active_motors_.end(), *requested);
+    if (active == active_motors_.end()) {
+      continue;
+    }
+    if (hardware_ && hardware_->isOpen()) {
+      hardware_->disable(*requested);
+    }
+    active_motors_.erase(active);
+    latched_commands_.erase(*requested);
+    feedback_.erase(*requested);
+  }
+  if (active_motors_.empty() && isCommandingState(state_)) {
+    state_ = RuntimeState::ready;
+  }
+}
+
+void RuntimeCore::deactivateAll() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  disableActiveLocked();
+  latched_commands_.clear();
+  feedback_.clear();
+  if (isCommandingState(state_)) {
+    state_ = RuntimeState::ready;
+  }
+}
+
+void RuntimeCore::heartbeat(Clock::time_point now) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (isCommandingState(state_)) {
+    last_heartbeat_ = now;
+  }
+}
+
+void RuntimeCore::sendMit(
+    std::uint8_t motor_id, const wit::core::JointCommand& command,
+    const wit::core::MotionLimits& limits) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::ready && !isCommandingState(state_)) {
+    throw std::logic_error("runtime is not ready for a MIT command");
+  }
+  if (command.mode != wit::core::ControlMode::mit) {
+    throw std::invalid_argument("runtime only latches MIT commands here");
+  }
+  if (isCommandingState(state_) &&
+      std::find(active_motors_.begin(), active_motors_.end(), motor_id) ==
+          active_motors_.end()) {
+    throw std::logic_error("motor is not part of the active command group");
+  }
+  validateCommandLocked(command, limits);
+  latched_commands_[motor_id] = LatchedCommand{command, limits};
+  if (isCommandingState(state_)) {
+    last_heartbeat_ = Clock::now();
+  }
+}
+
+void RuntimeCore::sendPositionVelocity(
+    std::uint8_t motor_id, double position, double velocity_limit) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::ready && !isCommandingState(state_)) {
+    throw std::logic_error("runtime is not ready for a POS_VEL command");
+  }
+  if (isCommandingState(state_) &&
+      std::find(active_motors_.begin(), active_motors_.end(), motor_id) ==
+          active_motors_.end()) {
+    throw std::logic_error("motor is not part of the active command group");
+  }
+  const auto limits = motion_limits_.find(motor_id);
+  if (limits == motion_limits_.end()) {
+    throw std::logic_error("POS_VEL motor has no configured motion limits");
+  }
+  wit::core::JointCommand command;
+  command.motor_id = motor_id;
+  command.mode = wit::core::ControlMode::position_velocity;
+  command.position = position;
+  const auto compensation =
+      position_velocity_compensations_.find(motor_id);
+  if (compensation != position_velocity_compensations_.end() &&
+      compensation->second.position_bias_rad != 0.0) {
+    const auto& profile = compensation->second;
+    const auto normalized = std::clamp(
+        (std::abs(position) - profile.fade_start_abs_position_rad) /
+            (profile.fade_full_abs_position_rad -
+             profile.fade_start_abs_position_rad),
+        0.0, 1.0);
+    const auto blend = normalized * normalized * normalized *
+        (10.0 - 15.0 * normalized +
+         6.0 * normalized * normalized);
+    const auto safety = safety_limits_.find(motor_id);
+    if (safety == safety_limits_.end()) {
+      throw std::logic_error(
+          "POS_VEL compensation requires configured safety limits");
+    }
+    command.position = std::clamp(
+        position + profile.position_bias_rad * blend,
+        safety->second.position_min, safety->second.position_max);
+  }
+  // The compact POS_VEL frame stores its positive velocity limit in the
+  // generic command velocity field.
+  command.velocity = velocity_limit;
+  validateCommandLocked(command, limits->second);
+  latched_commands_[motor_id] = LatchedCommand{command, limits->second};
+  if (isCommandingState(state_)) {
+    last_heartbeat_ = Clock::now();
+  }
+}
+
+void RuntimeCore::sendVelocity(std::uint8_t motor_id, double velocity) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::ready && !isCommandingState(state_)) {
+    throw std::logic_error("runtime is not ready for a velocity command");
+  }
+  if (isCommandingState(state_) &&
+      std::find(active_motors_.begin(), active_motors_.end(), motor_id) ==
+          active_motors_.end()) {
+    throw std::logic_error("motor is not part of the active command group");
+  }
+  const auto limits = motion_limits_.find(motor_id);
+  if (limits == motion_limits_.end()) {
+    throw std::logic_error("velocity motor has no configured motion limits");
+  }
+  wit::core::JointCommand command;
+  command.motor_id = motor_id;
+  command.mode = wit::core::ControlMode::velocity;
+  command.velocity = velocity;
+  validateCommandLocked(command, limits->second);
+  latched_commands_[motor_id] = LatchedCommand{command, limits->second};
+  if (isCommandingState(state_)) {
+    last_heartbeat_ = Clock::now();
+  }
+}
+
+void RuntimeCore::clearMotorError(std::uint8_t motor_id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (std::find(active_motors_.begin(), active_motors_.end(), motor_id) !=
+      active_motors_.end()) {
+    throw std::logic_error("motor must be disabled before clearing errors");
+  }
+  if (!hardware_ || !hardware_->isOpen()) {
+    throw std::runtime_error("WIT hardware is not available");
+  }
+  hardware_->clearError(motor_id);
+}
+
+void RuntimeCore::setMotorZero(std::uint8_t motor_id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::ready || !active_motors_.empty()) {
+    throw std::logic_error("all motors must be disabled before setting zero");
+  }
+  hardware_->setZero(motor_id);
+  feedback_.erase(motor_id);
+}
+
+void RuntimeCore::storeMotorParameters(std::uint8_t motor_id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::ready || !active_motors_.empty()) {
+    throw std::logic_error("all motors must be disabled before storing parameters");
+  }
+  hardware_->storeParameters(motor_id);
+}
+
+std::vector<std::uint8_t> RuntimeCore::readObject(
+    std::uint8_t motor_id, std::uint16_t index, std::uint8_t subindex,
+    std::chrono::milliseconds timeout) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::ready || !active_motors_.empty()) {
+    throw std::logic_error("object access requires a disabled, ready runtime");
+  }
+  if (!hardware_ || !hardware_->isOpen() || timeout.count() <= 0) {
+    throw std::logic_error("object access hardware or timeout is invalid");
+  }
+  if (!hardware_->capabilities().private_object_access)
+  {
+    throw std::logic_error(
+        "selected motor backend does not support WIT private object access");
+  }
+  hardware_->sendPrivate(
+      motor_id, wit::core::privateSdoUploadRequest(motor_id, index, subindex));
+  wit::core::PrivatePacketStream stream;
+  const auto deadline = Clock::now() + timeout;
+  while (Clock::now() < deadline) {
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - Clock::now());
+    const auto frame = hardware_->receiveFrame(
+        std::max(std::chrono::milliseconds(1), remaining));
+    if (!frame.has_value() || frame->arbitration_id != 0x680U + motor_id) {
+      continue;
+    }
+    for (const auto& packet : stream.feed(frame->data)) {
+      if (packet.message_id != wit::core::kPrivateSdoUploadAckBase + motor_id) {
+        continue;
+      }
+      const auto ack = wit::core::decodePrivateSdoAck(packet);
+      if (ack.index != index || ack.subindex != subindex) {
+        continue;
+      }
+      if (ack.abort_code.has_value()) {
+        std::ostringstream message;
+        message << "SDO upload aborted with code 0x" << std::hex
+                << *ack.abort_code;
+        throw std::runtime_error(message.str());
+      }
+      return ack.value;
+    }
+  }
+  throw std::runtime_error("private SDO upload timed out");
+}
+
+void RuntimeCore::writeObject(
+    std::uint8_t motor_id, std::uint16_t index, std::uint8_t subindex,
+    std::uint8_t command, const std::array<std::uint8_t, 4>& raw_value,
+    std::chrono::milliseconds timeout) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::ready || !active_motors_.empty()) {
+    throw std::logic_error("object access requires a disabled, ready runtime");
+  }
+  if (!hardware_ || !hardware_->isOpen() || timeout.count() <= 0) {
+    throw std::logic_error("object access hardware or timeout is invalid");
+  }
+  if (!hardware_->capabilities().private_object_access)
+  {
+    throw std::logic_error(
+        "selected motor backend does not support WIT private object access");
+  }
+  hardware_->sendPrivate(
+      motor_id, wit::core::privateSdoDownloadRequest(
+                    motor_id, index, subindex, command, raw_value));
+  wit::core::PrivatePacketStream stream;
+  const auto deadline = Clock::now() + timeout;
+  while (Clock::now() < deadline) {
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - Clock::now());
+    const auto frame = hardware_->receiveFrame(
+        std::max(std::chrono::milliseconds(1), remaining));
+    if (!frame.has_value() || frame->arbitration_id != 0x680U + motor_id) {
+      continue;
+    }
+    for (const auto& packet : stream.feed(frame->data)) {
+      if (packet.message_id !=
+          wit::core::kPrivateSdoDownloadAckBase + motor_id) {
+        continue;
+      }
+      const auto ack = wit::core::decodePrivateSdoAck(packet);
+      if (ack.index != index || ack.subindex != subindex) {
+        continue;
+      }
+      if (ack.abort_code.has_value()) {
+        std::ostringstream message;
+        message << "SDO download aborted with code 0x" << std::hex
+                << *ack.abort_code;
+        throw std::runtime_error(message.str());
+      }
+      return;
+    }
+  }
+  throw std::runtime_error("private SDO download timed out");
+}
+
+void RuntimeCore::recoverFromFault() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::fault) {
+    return;
+  }
+  if (!active_motors_.empty() || !hardware_ || !hardware_->isOpen()) {
+    throw std::logic_error("faulted runtime cannot be recovered safely");
+  }
+  latched_commands_.clear();
+  feedback_.clear();
+  fault_.clear();
+  state_ = RuntimeState::ready;
+}
+
+void RuntimeCore::validateCommandLocked(
+    const wit::core::JointCommand& command,
+    const wit::core::MotionLimits& limits) const {
+  const auto safety = safety_limits_.find(command.motor_id);
+  if (safety == safety_limits_.end()) {
+    throw std::logic_error("command motor has no configured safety limits");
+  }
+  if (command.mode != wit::core::ControlMode::velocity &&
+      (!std::isfinite(command.position) ||
+       command.position < safety->second.position_min ||
+       command.position > safety->second.position_max)) {
+    throw std::invalid_argument("command position is outside the joint limit");
+  }
+  if (command.mode == wit::core::ControlMode::mit) {
+    if (!std::isfinite(command.velocity) ||
+        std::abs(command.velocity) > limits.velocity_max ||
+        !std::isfinite(command.kp) || command.kp < 0.0 ||
+        command.kp > 500.0 || !std::isfinite(command.kd) ||
+        command.kd < 0.0 || command.kd > 5.0 ||
+        !std::isfinite(command.torque_ff) ||
+        std::abs(command.torque_ff) > limits.torque_max) {
+      throw std::invalid_argument("MIT command exceeds its wire limits");
+    }
+    return;
+  }
+  if (command.mode == wit::core::ControlMode::position_velocity) {
+    if (!std::isfinite(command.velocity) || command.velocity <= 0.0 ||
+        command.velocity > limits.velocity_max) {
+      throw std::invalid_argument("POS_VEL velocity limit is invalid");
+    }
+    return;
+  }
+  if (command.mode == wit::core::ControlMode::velocity) {
+    if (!std::isfinite(command.velocity) ||
+        std::abs(command.velocity) > limits.velocity_max) {
+      throw std::invalid_argument("velocity command exceeds its wire limits");
+    }
+    return;
+  }
+  throw std::invalid_argument("runtime command mode is not implemented");
+}
+
+void RuntimeCore::dispatchLatchedLocked(std::uint8_t motor_id) {
+  const auto found = latched_commands_.find(motor_id);
+  if (found == latched_commands_.end()) {
+    throw std::logic_error("motor has no latched command");
+  }
+  const auto& latched = found->second;
+  const auto hardware_command = toHardwareCommandLocked(latched.command);
+  if (latched.command.mode == wit::core::ControlMode::mit) {
+    hardware_->sendMit(motor_id, hardware_command, latched.limits);
+  } else if (latched.command.mode ==
+             wit::core::ControlMode::position_velocity) {
+    hardware_->sendPositionVelocity(motor_id, hardware_command);
+  } else if (latched.command.mode == wit::core::ControlMode::velocity) {
+    hardware_->sendVelocity(motor_id, hardware_command);
+  } else {
+    throw std::logic_error("latched command mode is not implemented");
+  }
+}
+
+wit::core::JointCommand RuntimeCore::toHardwareCommandLocked(
+    const wit::core::JointCommand& command) const {
+  const auto found = calibrations_.find(command.motor_id);
+  if (found == calibrations_.end()) {
+    throw std::logic_error("command motor has no joint calibration");
+  }
+  const auto& calibration = found->second;
+  auto result = command;
+  if (command.mode != wit::core::ControlMode::velocity) {
+    result.position = calibration.zero_offset_rad +
+        calibration.direction * command.position;
+  }
+  if (command.mode != wit::core::ControlMode::position_velocity) {
+    result.velocity = calibration.direction * command.velocity;
+  }
+  if (command.mode == wit::core::ControlMode::mit) {
+    result.torque_ff = calibration.direction * command.torque_ff;
+  }
+  return result;
+}
+
+void RuntimeCore::tick(Clock::time_point now) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  tickLocked(now);
+}
+
+void RuntimeCore::tickLocked(Clock::time_point now) noexcept {
+  if (!isCommandingState(state_)) {
+    return;
+  }
+  if (now - last_heartbeat_ > config_.watchdog_timeout) {
+    enterFaultLocked("command watchdog expired");
+  }
+}
+
+void RuntimeCore::runControlCycle(Clock::time_point now) noexcept {
+  std::lock_guard<std::mutex> lock(mutex_);
+  tickLocked(now);
+  if (!isCommandingState(state_) || !hardware_) {
+    return;
+  }
+  try {
+    drainFeedbackLocked(now);
+    validateFeedbackLocked(now);
+    updateGravityControlLocked(now);
+    for (const auto motor_id : active_motors_) {
+      const auto found = latched_commands_.find(motor_id);
+      if (found == latched_commands_.end()) {
+        enterFaultLocked("active motor has no latched command");
+        return;
+      }
+      dispatchLatchedLocked(motor_id);
+    }
+  } catch (const std::exception& error) {
+    enterFaultLocked(std::string("control-cycle transport failure: ") +
+                     error.what());
+  } catch (...) {
+    enterFaultLocked("control-cycle transport failure");
+  }
+}
+
+void RuntimeCore::drainFeedbackLocked(Clock::time_point now) {
+  for (std::size_t count = 0;
+       count < config_.max_receive_frames_per_cycle; ++count) {
+    const auto frame = hardware_->receiveFrame(std::chrono::milliseconds(0));
+    if (!frame.has_value()) {
+      return;
+    }
+    consumeFeedbackFrameLocked(*frame, now);
+  }
+}
+
+double RuntimeCore::unwrapPositionLocked(
+    std::uint8_t motor_id, double raw_position) const {
+  const auto safety = safety_limits_.find(motor_id);
+  if (safety == safety_limits_.end()) {
+    throw std::runtime_error("feedback has no joint safety mapping");
+  }
+  const auto calibration = calibrations_.find(motor_id);
+  if (calibration == calibrations_.end()) {
+    throw std::runtime_error("feedback has no joint calibration mapping");
+  }
+  const auto model_position = calibration->second.direction *
+      (raw_position - calibration->second.zero_offset_rad);
+  constexpr double two_pi = 6.28318530717958647692;
+  const auto lower = safety->second.position_min;
+  const auto upper = safety->second.position_max;
+  const auto tolerance = safety->second.position_tolerance_rad;
+  const auto center = (lower + upper) * 0.5;
+  std::optional<double> best;
+  for (int turns = -4; turns <= 4; ++turns) {
+    const auto candidate = model_position + turns * two_pi;
+    if (candidate < lower - tolerance || candidate > upper + tolerance) {
+      continue;
+    }
+    if (!best.has_value() ||
+        std::abs(candidate - center) < std::abs(*best - center)) {
+      best = candidate;
+    }
+  }
+  if (!best.has_value()) {
+    std::ostringstream message;
+    message << "J" << static_cast<int>(motor_id)
+            << " raw feedback " << raw_position << " cannot map into ["
+            << lower << ", " << upper << "]";
+    throw std::runtime_error(message.str());
+  }
+  return std::clamp(*best, lower, upper);
+}
+
+void RuntimeCore::consumeFeedbackFrameLocked(
+    const wit::core::CanFrame& frame, Clock::time_point now) {
+  if (frame.data.size() != 8) {
+    return;
+  }
+  const auto motor_id = static_cast<std::uint8_t>(frame.data[0] & 0x0F);
+  const auto limits = motion_limits_.find(motor_id);
+  if (motor_id == 0 || limits == motion_limits_.end()) {
+    return;
+  }
+  if (frame.arbitration_id != 0 &&
+      frame.arbitration_id != static_cast<std::uint32_t>(0x10 + motor_id)) {
+    return;
+  }
+  auto motion = wit::core::decodeMotionFeedback(frame.data, limits->second);
+  motion.position = unwrapPositionLocked(motor_id, motion.position);
+  const auto direction = calibrations_.at(motor_id).direction;
+  motion.velocity *= direction;
+  motion.torque *= direction;
+  double derived_velocity = 0.0;
+  const auto previous = feedback_.find(motor_id);
+  if (previous != feedback_.end()) {
+    const auto dt = std::chrono::duration<double>(
+        now - previous->second.received_at).count();
+    if (dt >= 0.001) {
+      derived_velocity =
+          (motion.position - previous->second.motion.position) / dt;
+    }
+  }
+  const auto selected_velocity =
+      std::abs(derived_velocity) > std::abs(motion.velocity)
+          ? derived_velocity
+          : motion.velocity;
+  feedback_[motor_id] = RuntimeFeedback{
+      motion, derived_velocity, std::abs(selected_velocity), now};
+}
+
+void RuntimeCore::validateFeedbackLocked(Clock::time_point now) {
+  const bool grace_finished =
+      now - active_since_ > config_.feedback_startup_grace;
+  for (const auto motor_id : active_motors_) {
+    const auto found = feedback_.find(motor_id);
+    if (found == feedback_.end()) {
+      if (grace_finished) {
+        throw std::runtime_error(
+            "J" + std::to_string(motor_id) +
+            " missing motion feedback while active");
+      }
+      continue;
+    }
+    const auto& sample = found->second;
+    const auto& safety = safety_limits_.at(motor_id);
+    if (sample.motion.status_code >= 0x8) {
+      throw std::runtime_error(
+          "J" + std::to_string(motor_id) + " reported motion fault " +
+          std::to_string(sample.motion.status_code));
+    }
+    if (sample.motion.mos_temperature_c >
+        safety.driver_temperature_limit_c) {
+      std::ostringstream message;
+      message << "J" << static_cast<int>(motor_id)
+              << " driver temperature limit exceeded: "
+              << sample.motion.mos_temperature_c << " C > "
+              << safety.driver_temperature_limit_c << " C";
+      throw std::runtime_error(message.str());
+    }
+    if (sample.motion.motor_temperature_c >
+        safety.motor_temperature_limit_c) {
+      std::ostringstream message;
+      message << "J" << static_cast<int>(motor_id)
+              << " motor temperature limit exceeded: "
+              << sample.motion.motor_temperature_c << " C > "
+              << safety.motor_temperature_limit_c << " C";
+      throw std::runtime_error(message.str());
+    }
+    if (sample.safety_speed_rad_s > safety.hard_speed_rad_s) {
+      throw std::runtime_error(
+          "J" + std::to_string(motor_id) +
+          " hard-speed limit exceeded");
+    }
+    if (grace_finished) {
+      if (sample.motion.status_code != 1) {
+        throw std::runtime_error(
+            "J" + std::to_string(motor_id) +
+            " left enabled motion state");
+      }
+      if (now - sample.received_at > config_.feedback_timeout) {
+        throw std::runtime_error(
+            "J" + std::to_string(motor_id) +
+            " motion feedback became stale");
+      }
+    }
+  }
+}
+
+void RuntimeCore::updateGravityControlLocked(Clock::time_point now) {
+  if (!gravity_control_enabled_ || !gravity_controller_ ||
+      gravity_motor_ids_.empty()) {
+    return;
+  }
+  std::vector<double> positions;
+  std::vector<double> velocities;
+  positions.reserve(gravity_motor_ids_.size());
+  velocities.reserve(gravity_motor_ids_.size());
+  for (const auto motor_id : gravity_motor_ids_) {
+    const auto found = feedback_.find(motor_id);
+    if (found == feedback_.end()) {
+      return;
+    }
+    const bool active =
+        std::find(active_motors_.begin(), active_motors_.end(), motor_id) !=
+        active_motors_.end();
+    if ((active && found->second.motion.status_code != 1) ||
+        (!active && found->second.motion.status_code != 0)) {
+      return;
+    }
+    positions.push_back(found->second.motion.position);
+    const auto& feedback = found->second;
+    velocities.push_back(active
+        ? (std::abs(feedback.derived_velocity_rad_s) >
+                   std::abs(feedback.motion.velocity)
+               ? feedback.derived_velocity_rad_s
+               : feedback.motion.velocity)
+        : 0.0);
+  }
+  const auto dt = std::max(
+      0.0, std::chrono::duration<double>(now - last_gravity_update_).count());
+  const auto elapsed = std::max(
+      0.0, std::chrono::duration<double>(now - gravity_started_).count());
+  const auto output = gravity_controller_->update(
+      positions, velocities, dt, elapsed);
+  last_gravity_update_ = now;
+  for (std::size_t index = 0; index < gravity_motor_ids_.size(); ++index) {
+    const auto motor_id = gravity_motor_ids_[index];
+    wit::core::JointCommand command;
+    command.motor_id = motor_id;
+    command.mode = wit::core::ControlMode::mit;
+    command.position = output.target_position[index];
+    command.velocity = output.target_velocity[index];
+    command.kp = output.kp[index];
+    command.kd = output.kd[index];
+    command.torque_ff = output.torque_ff[index];
+    validateCommandLocked(command, motion_limits_.at(motor_id));
+    latched_commands_[motor_id] =
+        LatchedCommand{command, motion_limits_.at(motor_id)};
+  }
+}
+
+std::map<std::uint8_t, RuntimeFeedback>
+RuntimeCore::probeDisabledFeedbackLocked(
+    const std::vector<std::uint8_t>& motor_ids,
+    std::chrono::milliseconds timeout) {
+  if (timeout.count() <= 0) {
+    throw std::invalid_argument("feedback probe timeout must be positive");
+  }
+  feedback_.clear();
+  for (std::size_t count = 0;
+       count < config_.max_receive_frames_per_cycle; ++count) {
+    if (!hardware_->receiveFrame(std::chrono::milliseconds(0)).has_value()) {
+      break;
+    }
+  }
+  for (const auto motor_id : motor_ids) {
+    const auto limits = motion_limits_.find(motor_id);
+    const auto safety = safety_limits_.find(motor_id);
+    if (limits == motion_limits_.end() || safety == safety_limits_.end()) {
+      throw std::logic_error("every probed motor requires runtime limits");
+    }
+    wit::core::JointCommand neutral;
+    neutral.motor_id = motor_id;
+    neutral.mode = wit::core::ControlMode::mit;
+    hardware_->sendMit(
+        motor_id, toHardwareCommandLocked(neutral), limits->second);
+  }
+  const auto deadline = Clock::now() + timeout;
+  while (Clock::now() < deadline) {
+    const auto frame = hardware_->receiveFrame(std::chrono::milliseconds(1));
+    if (frame.has_value()) {
+      consumeFeedbackFrameLocked(*frame, Clock::now());
+    }
+    bool complete = true;
+    for (const auto motor_id : motor_ids) {
+      complete = complete && feedback_.find(motor_id) != feedback_.end();
+    }
+    if (complete) {
+      break;
+    }
+  }
+  std::map<std::uint8_t, RuntimeFeedback> result;
+  for (const auto motor_id : motor_ids) {
+    const auto found = feedback_.find(motor_id);
+    if (found == feedback_.end()) {
+      throw std::runtime_error("disabled-state motion feedback probe timed out");
+    }
+    const auto& sample = found->second;
+    const auto& safety = safety_limits_.at(motor_id);
+    if (sample.motion.status_code != 0) {
+      std::ostringstream message;
+      message << "J" << static_cast<int>(motor_id)
+              << " must be disabled during preparation; status="
+              << static_cast<int>(sample.motion.status_code);
+      throw std::runtime_error(message.str());
+    }
+    if (sample.safety_speed_rad_s > 0.20) {
+      throw std::runtime_error("motor is moving during preparation");
+    }
+    if (sample.motion.mos_temperature_c >
+            safety.driver_temperature_limit_c ||
+        sample.motion.motor_temperature_c >
+            safety.motor_temperature_limit_c) {
+      throw std::runtime_error("motor is too hot during preparation");
+    }
+    result.emplace(motor_id, sample);
+  }
+  return result;
+}
+
+void RuntimeCore::disableActiveLocked() noexcept {
+  if (hardware_) {
+    for (auto it = active_motors_.rbegin(); it != active_motors_.rend(); ++it) {
+      try {
+        hardware_->disable(*it);
+      } catch (...) {
+      }
+    }
+  }
+  active_motors_.clear();
+}
+
+void RuntimeCore::enterFaultLocked(const std::string& message) noexcept {
+  disableActiveLocked();
+  latched_commands_.clear();
+  feedback_.clear();
+  fault_ = message;
+  state_ = RuntimeState::fault;
+}
+
+void RuntimeCore::shutdown() noexcept {
+  control_loop_.stop();
+  std::lock_guard<std::mutex> lock(mutex_);
+  disableActiveLocked();
+  latched_commands_.clear();
+  feedback_.clear();
+  if (hardware_ && hardware_->isOpen()) {
+    hardware_->close();
+  }
+  state_ = RuntimeState::stopped;
+}
+
+RuntimeState RuntimeCore::state() const noexcept {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return state_;
+}
+
+std::string RuntimeCore::fault() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return fault_;
+}
+
+bool RuntimeCore::hardwareEnabled() const noexcept {
+  return config_.hardware_enabled;
+}
+
+wit::core::MotorBackendCapabilities RuntimeCore::backendCapabilities() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!hardware_)
+  {
+    return {};
+  }
+  return hardware_->capabilities();
+}
+
+PeriodicLoopMetrics RuntimeCore::loopMetrics() const {
+  return control_loop_.metrics();
+}
+
+bool RuntimeCore::loopRunning() const noexcept {
+  return control_loop_.running();
+}
+
+std::vector<std::uint8_t> RuntimeCore::activeMotorIds() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return active_motors_;
+}
+
+std::map<std::uint8_t, RuntimeFeedback> RuntimeCore::feedbackSnapshot() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return feedback_;
+}
+
+const char* toString(RuntimeState state) noexcept {
+  switch (state) {
+    case RuntimeState::stopped: return "stopped";
+    case RuntimeState::ready: return "ready";
+    case RuntimeState::active: return "active";
+    case RuntimeState::transitioning: return "transitioning";
+    case RuntimeState::fault: return "fault";
+  }
+  return "unknown";
+}
+
+}  // namespace wit::runtime

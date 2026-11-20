@@ -1,0 +1,12 @@
+schema_version: 1
+profile: WIT_REBOT_V1
+controller: smooth_friction_feedforward
+
+# 参数尚未完成六轴辨识，因此默认全部关闭。数组顺序固定为J1～J6。
+# coulomb_nm和viscous_nm_per_rad_s必须为非负幅值；输出方向由速度决定。
+coulomb_nm: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+viscous_nm_per_rad_s: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+# tanh零速平滑宽度，避免sign(v)在零速附近跳变引起高频抖动。
+smoothing_velocity_rad_s: [0.02, 0.02, 0.02, 0.02, 0.02, 0.02]
+# 摩擦前馈独立限幅，不代替控制器总力矩和硬件安全限幅。
+torque_limit_nm: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]

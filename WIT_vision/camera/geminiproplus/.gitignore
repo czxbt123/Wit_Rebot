@@ -2,9 +2,11 @@ env/
 __pycache__/
 *.pyc
 Log/
+vendor/OrbbecViewer/
 records/test_results/
 records/*.ply
 records/samples/
+records/calibration/
 records/calibration/**/images/
 records/calibration/**/*.png
 records/calibration/**/*.npy

@@ -56,9 +56,10 @@ class HandEyeSolution:
 
     @property
     def score(self) -> float:
-        return self.board_translation_rms_m + np.radians(
-            self.board_rotation_rms_deg
-        ) * 0.05
+        return float(
+            self.board_translation_rms_m
+            + np.radians(self.board_rotation_rms_deg) * 0.05
+        )
 
     def to_dict(self) -> dict:
         return {

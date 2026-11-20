@@ -1,6 +1,6 @@
 # C++ 离线构建与自检
 
-这些命令不会连接机械臂；`platform/active.yaml` 的硬件迁移闸门当前保持关闭。
+这些命令不会连接机械臂；只有显式启动带确认参数的实机命令才会使能电机。
 
 ## 基础协议、控制器和 witd 安全骨架
 
@@ -41,25 +41,6 @@ ctest --test-dir build/cpp-pinocchio --output-on-failure
 该测试会真实加载 `WIT_description/urdf/ReBot_Arm_WIT.urdf` 并计算一次有限的
 重力向量，但不会创建任何 CAN/串口连接。
 
-## 回放 Python 重力补偿日志
-
-```bash
-build/cpp/WIT_control/wit_replay_compare \
-  WIT_commissioning/records/gravity/python_full_arm_reference_20261110_085025.csv
-```
-
-回放比较的是 MIT 命令中的 TFF：`Pinocchio重力矩 × 实际比例`，再叠加 J4
-方向安全偏置与锁止积分并执行力矩限幅。Kp、Kd、目标位置和目标速度是独立的
-MIT 字段，不会重复加进 TFF。
-
-构建了 C++ Pinocchio 后，可同时重算模型重力矩：
-
-```bash
-build/cpp-pinocchio/WIT_control/wit_replay_compare \
-  WIT_commissioning/records/gravity/python_full_arm_reference_20261110_085025.csv \
-  --urdf WIT_description/urdf/ReBot_Arm_WIT.urdf
-```
-
 ## 检查 200 Hz runtime 调度
 
 ```bash
@@ -71,7 +52,7 @@ build/cpp/WIT_runtime/witd --self-test
 
 `RuntimeCore` 在硬件模式下使用同一周期线程重发最新锁存的命令。每个待
 使能关节必须先提供预装载命令；命令源停止更新超过 Watchdog 时间后，线程按
-反向顺序失能活动关节。C++ WIT_USB2CAN 串口 transport、运动反馈、MIT、
+反向顺序失能活动关节。C++ DM USB2CAN串口transport、运动反馈、MIT、
 POS_VEL、速度模式和私有对象访问均已接入。
 
 控制循环在发送命令后才记录新反馈，因此工具用第 N-1 帧姿态验证第 N 帧记录的

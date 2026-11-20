@@ -11,14 +11,13 @@ WIT_rebot/
 ├── WIT_visualization/  # 可选Python MeshCat模型与轨迹可视化
 ├── WIT_control/        # 模型无关的纯控制律与算法接口
 ├── WIT_runtime/        # C++唯一硬件所有者、200 Hz控制循环与安全
-├── WIT_commissioning/  # Python调参、标定流程和实验记录
+├── WIT_commissioning/  # 实机终端、工程调参、检查、标定和实验记录
 ├── WIT_web/            # Windows/Ubuntu Web上位机
 ├── WIT_ros2/           # ROS2/MoveIt/ros2_control 工作区骨架
 ├── WIT_vision/         # Camera/YOLO/GraspNet/抓取协调
 ├── WIT_mujoco/         # MuJoCo 后端骨架
 ├── WIT_isaac_sim/      # Isaac Sim 后端骨架
-├── platform/           # 选择各包实现并组合根配置
-├── configs/            # 产品、标定、控制器与部署配置
+├── configs/            # 当前组合、产品、标定、控制器与部署配置
 └── docs/               # 总体架构和构建说明
 ```
 
@@ -29,9 +28,9 @@ WIT_rebot/
 - `configs/calibrations/*.yaml`：某台机械臂的方向、零偏和人工验证参数。
 - `configs/controllers/*.yaml`：重力补偿、力矩限制、安全阈值和建议增益。
 - `configs/deployments/*.yaml`：设备路径、波特率、周期频率和日志目录。
-- 各包 `platform/*.yaml`：只保存该包选择哪种实现，不复制产品参数。
+- `configs/active.yaml`：选择当前机器人、标定、控制器、部署与调试配置。
 
-`platform/active.yaml` 只做组合。Python、C++、Web、ROS2 和仿真读取同一组根配置。
+`configs/active.yaml` 只做组合。Python、C++、Web、ROS2 和仿真读取同一组根配置。
 C++ runtime 的静态 profile 在构建时由这些 YAML 生成，不再手工维护第二份常量。
 
 ## 运行边界
@@ -40,7 +39,8 @@ C++ runtime 的静态 profile 在构建时由这些 YAML 生成，不再手工�
 - `WIT_control` 只实现控制律，不打开串口。
 - `WIT_pinocchio` 只实现模型算法，不发送电机帧，也不依赖 MeshCat。
 - `WIT_visualization` 是可选显示层，不进入实机控制或物理仿真链路。
-- `WIT_commissioning` 负责测试入口、调参和记录；实机命令交给 `witd`。
+- `WIT_commissioning/console` 提供稳定的重力补偿和运动学终端；实机命令交给 `witd`。
+- `WIT_commissioning` 同时管理工程调参、检查、标定流程和历史记录。
 - Web 已经作为本机 `WIT_RPC/1` 客户端接入 runtime；ROS2 后续复用同一接口，
   不各自实现硬件状态机。
 
@@ -50,13 +50,14 @@ C++ runtime 的静态 profile 在构建时由这些 YAML 生成，不再手工�
 J1-J3:
   motor_model: BT0511
   protocol: WIT_compatible
-  transport: WIT_USB2CAN
+  transport: DM_USB2CAN_SERIAL
 J4-J7:
   motor_model: BT0405
   protocol: WIT_compatible
-  transport: WIT_USB2CAN
+  transport: DM_USB2CAN_SERIAL
 ~~~
 
 完整依赖规则见 `docs/ARCHITECTURE_ZH.md`，C++ 构建与测试命令见
-`docs/BUILD_CPP_ZH.md`。新协作者请先阅读
+`docs/BUILD_CPP_ZH.md`，控制、零位、相机和标定参数入口见
+`docs/PARAMETER_TUNING_ZH.md`。新协作者请先阅读
 `docs/COLLABORATION_GUIDE_ZH.md`。

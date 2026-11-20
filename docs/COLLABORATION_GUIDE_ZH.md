@@ -50,7 +50,7 @@ WIT_visualization/  可视化
 WIT_mujoco/         MuJoCo 仿真边界
 WIT_isaac_sim/      Isaac Sim 仿真边界
 configs/            产品、标定、控制器和部署配置
-platform/           各模块的组合选择
+configs/active.yaml 当前配置的组合入口
 docs/               架构、构建与协作文档
 ```
 

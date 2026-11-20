@@ -1,9 +1,0 @@
-schema_version: 1
-package: WIT_description
-# 模型资源声明；机械参数应在URDF或机器人事实配置中修改。
-robot_model: WIT_REBOT_V1
-urdf: ../urdf/ReBot_Arm_WIT.urdf
-units:
-  length: m
-  angle: rad
-  mass: kg

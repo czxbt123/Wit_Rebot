@@ -1,4 +1,4 @@
-"""Cross-platform reusable core for the WIT robot arm."""
+"""Python configuration and safety metadata consumed by the Web frontend."""
 
 from .config.robot import (
     PROTOCOL_NAME,

@@ -1,0 +1,3850 @@
+#include "wit/core/backend/backend_factory.hpp"
+#include "wit/core/transport/dm_usb2can_serial.hpp"
+#include "wit/control/gravity/gravity_feedforward.hpp"
+#include "wit/control/interfaces/gravity_model.hpp"
+#include "wit/control/interfaces/kinematics_model.hpp"
+#include "wit/control/kinematics/cartesian_endpoint_trim.hpp"
+#include "wit/control/transition/jerk_limited.hpp"
+#include "wit/control/transition/minimum_jerk.hpp"
+#include "wit/runtime/controlled_exit.hpp"
+#include "wit/runtime/runtime.hpp"
+#include "wit/runtime/local_rpc.hpp"
+#include "wit/runtime/witd_service.hpp"
+#include "wit/runtime/wit_profile.hpp"
+
+#ifdef WIT_WITH_PINOCCHIO
+#include "wit/pinocchio/gravity_model.hpp"
+#include "wit/pinocchio/kinematics_model.hpp"
+#endif
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cctype>
+#include <cmath>
+#include <csignal>
+#include <cstdint>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#ifdef _WIN32
+#include <conio.h>
+#else
+#include <sys/select.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+std::atomic_bool interrupted{false};
+std::atomic_uint termination_signals{0};
+
+void onSignal(int) {
+  termination_signals.fetch_add(1);
+  interrupted.store(true);
+}
+
+enum class Mode {
+  status,
+  self_test,
+  probe_disabled,
+  gravity_test,
+  fk_preview,
+  kinematics_test,
+  kinematics_console,
+  serve,
+  version
+};
+
+enum class KinematicsControlMode { position_velocity, mit };
+enum class ExitPolicy { disable, return_home };
+enum class KinematicsTargetKind {
+  relative_pose,
+  absolute_pose,
+  joint_target,
+  joint_delta
+};
+
+struct Options {
+  Mode mode{Mode::status};
+  std::string instance_id{"wit_arm"};
+  std::string backend{"wit"};
+  std::string transport_type{"dm_usb2can_serial"};
+  std::string device{"/dev/ttyACM0"};
+  int baud{921600};
+  double rate_hz{25.0};
+  // Tracks whether --rate-hz was supplied. Offline self-test otherwise uses
+  // the deployment control rate, while commissioning modes keep their own
+  // configured default.
+  bool rate_hz_explicit{false};
+  double duration_s{10.0};
+  int probe_timeout_ms{500};
+  std::vector<std::uint8_t> motors{4};
+  std::string urdf_path{WIT_DEFAULT_URDF_PATH};
+  std::string log_dir{"logs/witd"};
+  bool gravity_csv_log{false};
+  bool read_only_rpc{false};
+  ExitPolicy exit_policy{ExitPolicy::disable};
+  bool confirm_supported{false};
+  KinematicsControlMode kinematics_control_mode{
+      KinematicsControlMode::position_velocity};
+  double dx_m{0.005};
+  double dy_m{0.0};
+  double dz_m{0.0};
+  bool relative_xyz_explicit{false};
+  double move_duration_s{3.0};
+  double settle_s{1.0};
+  double console_settle_timeout_s{8.0};
+  // Normal-exit safe-home speed. Python launchers override this from
+  // WIT_commissioning/config/commissioning.yaml.
+  double safe_home_velocity_limit_rad_s{
+      wit::runtime::kDefaultSafeHomeVelocityLimitRadS};
+  bool safe_home_on_console_exit{false};
+  double velocity_limit_rad_s{0.05};
+  std::optional<std::vector<double>> joint_velocity_limits_rad_s;
+  double max_joint_step_rad{0.08};
+  double mit_kp{2.0};
+  double mit_kd{1.0};
+  bool mit_kp_scalar_explicit{false};
+  bool mit_kd_scalar_explicit{false};
+  std::optional<std::vector<double>> mit_kp_list;
+  std::optional<std::vector<double>> mit_kd_list;
+  std::optional<std::vector<double>> mit_tau_scales;
+  std::optional<std::vector<double>> mit_tau_scales_start;
+  // Small host-side torque offsets for repeatable static MIT error. These are
+  // runtime values only and are never written to the motor flash.
+  std::optional<std::vector<double>> mit_torque_biases_nm;
+  std::optional<std::vector<double>> mit_negative_direction_biases_nm;
+  std::optional<std::vector<double>> mit_positive_direction_biases_nm;
+  double mit_direction_velocity_deadband_rad_s{
+      wit::runtime::witMitTrajectoryProfile()
+          .direction_velocity_deadband_rad_s};
+  double mit_direction_bias_ramp_nm_per_s{
+      wit::runtime::witMitTrajectoryProfile().bias_ramp_nm_per_s};
+  // Optional iterative endpoint learning for repetitive MIT commissioning.
+  // Each completed endpoint updates only the next cycle's command trim.
+  bool mit_endpoint_trim{false};
+  double mit_endpoint_trim_gain{0.8};
+  double mit_endpoint_trim_limit_rad{0.02};
+  // Experimental settle-phase integral trim. Zero keeps it disabled because
+  // encoder quantisation and static friction can otherwise cause trim drift.
+  double mit_endpoint_fine_trim_rate{0.0};
+  double mit_endpoint_fine_trim_delay_s{0.5};
+  std::optional<std::vector<double>> mit_start_trim;
+  std::optional<std::vector<double>> mit_target_trim;
+  // POS_VEL uses the motor's internal position loop, so a bounded endpoint
+  // command trim can identify repeatable load/friction error without writing
+  // controller gains to motor flash.
+  bool posvel_endpoint_trim{false};
+  double posvel_endpoint_trim_gain{0.8};
+  double posvel_endpoint_trim_limit_rad{0.03};
+  // Ignore errors smaller than the motor feedback grid. This prevents the
+  // endpoint learner from alternating between two adjacent encoder values.
+  double posvel_endpoint_trim_deadband_rad{0.0};
+  std::vector<std::uint8_t> posvel_trim_motor_ids{1, 2, 3, 4, 5, 6};
+  std::optional<std::vector<double>> posvel_start_trim;
+  std::optional<std::vector<double>> posvel_target_trim;
+  // 交互式POS_VEL到点后使用低频笛卡尔外环消除静态末端误差。
+  bool posvel_cartesian_trim{false};
+  double posvel_cartesian_trim_rate_hz{10.0};
+  double posvel_cartesian_trim_gain{0.25};
+  double posvel_cartesian_trim_step_rad{0.002};
+  double posvel_cartesian_trim_limit_rad{0.02};
+  double posvel_cartesian_trim_deadband_rad{0.0001};
+  double posvel_cartesian_trim_delay_s{0.5};
+  // POS_VEL点到点运动可选Ruckig S曲线；安全回零仍使用已验证的五次轨迹。
+  bool posvel_jerk_limited_trajectory{false};
+  double posvel_trajectory_minimum_duration_s{0.5};
+  std::optional<std::vector<double>> posvel_max_velocity_rad_s;
+  std::optional<std::vector<double>> posvel_max_acceleration_rad_s2;
+  std::optional<std::vector<double>> posvel_max_jerk_rad_s3;
+  int repeat_cycles{1};
+  bool zero_cycle_start{false};
+  // Explicit cycle endpoints let the commissioning test repeat between two
+  // non-zero poses. An optional waypoint keeps every segment inside the
+  // existing maximum-joint-step safety bound.
+  std::optional<std::vector<double>> cycle_start_joints;
+  std::optional<std::vector<double>> cycle_waypoint_joints;
+  bool confirm_kinematics_test{false};
+  bool confirm_kinematics_console{false};
+  std::string rpc_host{"127.0.0.1"};
+  int rpc_port{8765};
+  std::optional<std::vector<double>> fk_joints;
+  std::optional<std::vector<double>> joint_target;
+  std::optional<std::vector<double>> joint_delta;
+  std::optional<std::array<double, 3>> target_xyz;
+  std::optional<std::array<double, 3>> target_rpy;
+
+  Options() {
+    const auto deployment = wit::runtime::witDeploymentProfile();
+    transport_type = deployment.transport_type;
+    device = deployment.device;
+    baud = deployment.baud;
+    rate_hz = deployment.commissioning_rate_hz;
+    log_dir = deployment.log_root;
+  }
+};
+
+void usage(std::ostream& output) {
+  output
+      << "usage:\n"
+      << "  witd --status|--version\n"
+      << "  witd --self-test [--rate-hz 500]\n"
+      << "  witd --serve [--instance-id wit_arm] [--backend wit|dm]\n"
+      << "       [--transport dm_usb2can_serial]\n"
+      << "       [--device /dev/ttyACM0] "
+         "[--rpc-port 8765]\n"
+      << "  witd --probe-disabled [--device /dev/ttyACM0] [--baud 921600]\n"
+      << "  witd --gravity-test --confirm-supported --motors 4 "
+         "[--rate-hz 25] [--duration-s 10] [--csv]\n"
+      << "       [--exit-policy disable|home "
+         "--safe-home-velocity-limit 0.5]\n"
+      << "       [--read-only-rpc --rpc-host 127.0.0.1 --rpc-port 8765]\n"
+      << "  witd --fk-preview --joints '0,-0.5,-1,0,0,0'\n"
+      << "  witd --kinematics-test [--control-mode posvel|mit] "
+         "[--dx 0.005 --dy 0 --dz 0]\n"
+      << "       [--target-xyz 'x,y,z' [--target-rpy 'r,p,y']]\n"
+      << "       [--joint-target 'j1,...,j6' | "
+         "--joint-delta 'dj1,...,dj6']\n"
+      << "       [--move-duration-s 3 --settle-s 1] "
+         "[--velocity-limit 0.05]\n"
+      << "       [--max-joint-step 0.08 --mit-kp 2 --mit-kd 1] "
+         "[--confirm-kinematics-test]\n"
+      << "       [--zero-cycle-start --repeat-cycles 3]\n"
+      << "       [--cycle-start-joints 'j1,...,j6']\n"
+      << "       [--cycle-waypoint-joints 'j1,...,j6']\n"
+      << "       [--mit-kp-list '40,40,80,18,18,18']\n"
+      << "       [--mit-kd-list '3,3,5,2,2,2']\n"
+      << "       [--mit-tau-scales '0.9,0.9,0.79,0.8,0.5,0.8']\n"
+      << "       [--mit-tau-scales-start '0.9,0.3,0.2,0.3,0.5,0.8']\n"
+      << "       [--mit-torque-biases '0,0,0,0,0,0']\n"
+      << "       [--mit-negative-direction-biases '0,0,0,-0.07,0,0']\n"
+      << "       [--mit-positive-direction-biases '0,0,0,0.05,0,0']\n"
+      << "       [--mit-endpoint-trim --mit-endpoint-trim-gain 0.8]\n"
+      << "       [--mit-endpoint-trim-limit 0.08]\n"
+      << "       [--mit-endpoint-fine-trim-rate 0.0]\n"
+      << "       [--mit-endpoint-fine-trim-delay-s 0.5]\n"
+      << "       [--mit-start-trim 'j1,...,j6' --mit-target-trim 'j1,...,j6']\n"
+      << "       [--posvel-endpoint-trim --posvel-endpoint-trim-gain 0.8]\n"
+      << "       [--posvel-endpoint-trim-limit 0.03 "
+         "--posvel-endpoint-trim-deadband 0.0008]\n"
+      << "       [--posvel-trim-motors '2,3,4']\n"
+      << "       [--posvel-start-trim 'j1,...,j6' --posvel-target-trim 'j1,...,j6']\n"
+      << "  witd --kinematics-console [--control-mode posvel|mit] "
+         "[--rate-hz 200]\n"
+      << "       [--move-duration-s 4 --settle-s 1] "
+         "[--velocity-limit 0.05 | "
+         "--joint-velocity-limits '0.5,0.5,0.5,1,1,1']\n"
+      << "       [--console-settle-timeout-s 8] "
+      << "[--safe-home-on-exit --safe-home-velocity-limit 0.5]\n"
+      << "       [--read-only-rpc --rpc-host 127.0.0.1 --rpc-port 8765]\n"
+      << "       [--max-joint-step 0.08 --mit-kp 2 --mit-kd 1] "
+         "[--confirm-kinematics-console]\n"
+      << "       [--mit-kp-list '40,60,100,30,10,10']\n"
+      << "       [--mit-kd-list '3,4,5,3,0.2,0.2']\n"
+      << "       [--mit-tau-scales '0,1.083,1.027,0.75,0,0']\n"
+      << "       [--mit-torque-biases '0,0,0,0,0,0']\n"
+      << "       [--mit-negative-direction-biases '0,0,0,-0.07,0,0']\n"
+      << "       [--mit-positive-direction-biases '0,0,0,0.05,0,0']\n"
+      << "       [--posvel-cartesian-trim "
+         "--posvel-cartesian-trim-rate-hz 10]\n"
+      << "       [--posvel-cartesian-trim-gain 0.25 "
+         "--posvel-cartesian-trim-step 0.002]\n"
+      << "       [--posvel-cartesian-trim-limit 0.02 "
+         "--posvel-cartesian-trim-deadband 0.0001]\n"
+      << "       [--posvel-cartesian-trim-delay-s 0.5]\n"
+      << "       [--posvel-jerk-limited-trajectory "
+         "--posvel-minimum-duration-s 0.5]\n"
+      << "       [--posvel-trajectory-velocity-limits "
+         "'0.5,0.5,0.5,0.5,0.5,0.5']\n"
+      << "       [--posvel-max-accelerations '0.5,0.5,0.5,0.5,0.5,0.5']\n"
+      << "       [--posvel-max-jerks '2,2,2,2,2,2']\n"
+      << "\n--probe-disabled never enables a motor. --gravity-test may enable the "
+         "selected J1..J6 motors.\n"
+      << "--kinematics-test without its confirmation flag is read-only: it "
+         "probes disabled feedback and prints an FK/IK plan.\n";
+}
+
+std::string requireValue(int argc, char** argv, int& index) {
+  if (++index >= argc) {
+    throw std::invalid_argument(std::string("missing value after ") +
+                                argv[index - 1]);
+  }
+  return argv[index];
+}
+
+std::vector<std::uint8_t> parseMotorList(const std::string& text) {
+  std::vector<std::uint8_t> result;
+  std::set<int> unique;
+  std::stringstream input(text);
+  std::string token;
+  while (std::getline(input, token, ',')) {
+    if (token.empty()) {
+      throw std::invalid_argument("motor list contains an empty item");
+    }
+    const auto value = std::stoi(token);
+    if (value < 1 || value > 6 || !unique.insert(value).second) {
+      throw std::invalid_argument(
+          "gravity-test motors must be unique values in J1..J6");
+    }
+    result.push_back(static_cast<std::uint8_t>(value));
+  }
+  if (result.empty()) {
+    throw std::invalid_argument("gravity-test requires at least one motor");
+  }
+  return result;
+}
+
+std::vector<double> parseDoubleList(
+    const std::string& text, std::size_t expected, const char* label) {
+  std::vector<double> result;
+  std::stringstream input(text);
+  std::string token;
+  while (std::getline(input, token, ',')) {
+    if (token.empty()) {
+      throw std::invalid_argument(std::string(label) +
+                                  " contains an empty item");
+    }
+    const auto value = std::stod(token);
+    if (!std::isfinite(value)) {
+      throw std::invalid_argument(std::string(label) + " must be finite");
+    }
+    result.push_back(value);
+  }
+  if (result.size() != expected) {
+    throw std::invalid_argument(
+        std::string(label) + " requires " + std::to_string(expected) +
+        " comma-separated values");
+  }
+  return result;
+}
+
+std::array<double, 3> parseTriple(
+    const std::string& text, const char* label) {
+  const auto values = parseDoubleList(text, 3, label);
+  return {values[0], values[1], values[2]};
+}
+
+Options parseOptions(int argc, char** argv) {
+  Options options;
+  for (int index = 1; index < argc; ++index) {
+    const std::string argument = argv[index];
+    if (argument == "--status") {
+      options.mode = Mode::status;
+    } else if (argument == "--self-test") {
+      options.mode = Mode::self_test;
+    } else if (argument == "--probe-disabled") {
+      options.mode = Mode::probe_disabled;
+    } else if (argument == "--gravity-test") {
+      options.mode = Mode::gravity_test;
+    } else if (argument == "--fk-preview") {
+      options.mode = Mode::fk_preview;
+    } else if (argument == "--kinematics-test") {
+      options.mode = Mode::kinematics_test;
+    } else if (argument == "--kinematics-console") {
+      options.mode = Mode::kinematics_console;
+    } else if (argument == "--serve") {
+      options.mode = Mode::serve;
+    } else if (argument == "--version") {
+      options.mode = Mode::version;
+    } else if (argument == "--instance-id") {
+      options.instance_id = requireValue(argc, argv, index);
+    } else if (argument == "--backend") {
+      options.backend = requireValue(argc, argv, index);
+    } else if (argument == "--transport") {
+      options.transport_type = requireValue(argc, argv, index);
+    } else if (argument == "--device") {
+      options.device = requireValue(argc, argv, index);
+    } else if (argument == "--baud") {
+      options.baud = std::stoi(requireValue(argc, argv, index));
+    } else if (argument == "--rpc-host") {
+      options.rpc_host = requireValue(argc, argv, index);
+    } else if (argument == "--rpc-port") {
+      options.rpc_port = std::stoi(requireValue(argc, argv, index));
+    } else if (argument == "--rate-hz") {
+      options.rate_hz = std::stod(requireValue(argc, argv, index));
+      options.rate_hz_explicit = true;
+    } else if (argument == "--duration-s") {
+      options.duration_s = std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--probe-timeout-ms") {
+      options.probe_timeout_ms =
+          std::stoi(requireValue(argc, argv, index));
+    } else if (argument == "--motors") {
+      options.motors = parseMotorList(requireValue(argc, argv, index));
+    } else if (argument == "--urdf") {
+      options.urdf_path = requireValue(argc, argv, index);
+    } else if (argument == "--log-dir") {
+      options.log_dir = requireValue(argc, argv, index);
+    } else if (argument == "--csv") {
+      options.gravity_csv_log = true;
+    } else if (argument == "--read-only-rpc") {
+      options.read_only_rpc = true;
+    } else if (argument == "--exit-policy") {
+      const auto value = requireValue(argc, argv, index);
+      if (value == "disable") {
+        options.exit_policy = ExitPolicy::disable;
+      } else if (value == "home") {
+        options.exit_policy = ExitPolicy::return_home;
+      } else {
+        throw std::invalid_argument("exit-policy must be 'disable' or 'home'");
+      }
+    } else if (argument == "--confirm-supported") {
+      options.confirm_supported = true;
+    } else if (argument == "--control-mode") {
+      const auto value = requireValue(argc, argv, index);
+      if (value == "posvel") {
+        options.kinematics_control_mode =
+            KinematicsControlMode::position_velocity;
+      } else if (value == "mit") {
+        options.kinematics_control_mode = KinematicsControlMode::mit;
+      } else {
+        throw std::invalid_argument(
+            "control-mode must be 'posvel' or 'mit'");
+      }
+    } else if (argument == "--dx") {
+      options.dx_m = std::stod(requireValue(argc, argv, index));
+      options.relative_xyz_explicit = true;
+    } else if (argument == "--dy") {
+      options.dy_m = std::stod(requireValue(argc, argv, index));
+      options.relative_xyz_explicit = true;
+    } else if (argument == "--dz") {
+      options.dz_m = std::stod(requireValue(argc, argv, index));
+      options.relative_xyz_explicit = true;
+    } else if (argument == "--move-duration-s") {
+      options.move_duration_s =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--settle-s") {
+      options.settle_s = std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--console-settle-timeout-s") {
+      options.console_settle_timeout_s =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--safe-home-on-exit") {
+      options.safe_home_on_console_exit = true;
+    } else if (argument == "--no-safe-home-on-exit") {
+      options.safe_home_on_console_exit = false;
+    } else if (argument == "--safe-home-velocity-limit") {
+      options.safe_home_velocity_limit_rad_s =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--velocity-limit") {
+      options.velocity_limit_rad_s =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--joint-velocity-limits") {
+      options.joint_velocity_limits_rad_s = parseDoubleList(
+          requireValue(argc, argv, index), 6, "joint-velocity-limits");
+    } else if (argument == "--max-joint-step") {
+      options.max_joint_step_rad =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--mit-kp") {
+      options.mit_kp = std::stod(requireValue(argc, argv, index));
+      options.mit_kp_list.reset();
+      options.mit_kp_scalar_explicit = true;
+    } else if (argument == "--mit-kd") {
+      options.mit_kd = std::stod(requireValue(argc, argv, index));
+      options.mit_kd_list.reset();
+      options.mit_kd_scalar_explicit = true;
+    } else if (argument == "--mit-kp-list") {
+      options.mit_kp_list = parseDoubleList(
+          requireValue(argc, argv, index), 6, "mit-kp-list");
+    } else if (argument == "--mit-kd-list") {
+      options.mit_kd_list = parseDoubleList(
+          requireValue(argc, argv, index), 6, "mit-kd-list");
+    } else if (argument == "--mit-tau-scales") {
+      options.mit_tau_scales = parseDoubleList(
+          requireValue(argc, argv, index), 6, "mit-tau-scales");
+    } else if (argument == "--mit-tau-scales-start") {
+      options.mit_tau_scales_start = parseDoubleList(
+          requireValue(argc, argv, index), 6, "mit-tau-scales-start");
+    } else if (argument == "--mit-torque-biases") {
+      options.mit_torque_biases_nm = parseDoubleList(
+          requireValue(argc, argv, index), 6, "mit-torque-biases");
+    } else if (argument == "--mit-negative-direction-biases") {
+      options.mit_negative_direction_biases_nm = parseDoubleList(
+          requireValue(argc, argv, index), 6,
+          "mit-negative-direction-biases");
+    } else if (argument == "--mit-positive-direction-biases") {
+      options.mit_positive_direction_biases_nm = parseDoubleList(
+          requireValue(argc, argv, index), 6,
+          "mit-positive-direction-biases");
+    } else if (argument == "--mit-direction-velocity-deadband") {
+      options.mit_direction_velocity_deadband_rad_s =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--mit-direction-bias-ramp") {
+      options.mit_direction_bias_ramp_nm_per_s =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--mit-endpoint-trim") {
+      options.mit_endpoint_trim = true;
+    } else if (argument == "--mit-endpoint-trim-gain") {
+      options.mit_endpoint_trim_gain =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--mit-endpoint-trim-limit") {
+      options.mit_endpoint_trim_limit_rad =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--mit-endpoint-fine-trim-rate") {
+      options.mit_endpoint_fine_trim_rate =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--mit-endpoint-fine-trim-delay-s") {
+      options.mit_endpoint_fine_trim_delay_s =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--mit-start-trim") {
+      options.mit_start_trim = parseDoubleList(
+          requireValue(argc, argv, index), 6, "mit-start-trim");
+    } else if (argument == "--mit-target-trim") {
+      options.mit_target_trim = parseDoubleList(
+          requireValue(argc, argv, index), 6, "mit-target-trim");
+    } else if (argument == "--posvel-endpoint-trim") {
+      options.posvel_endpoint_trim = true;
+    } else if (argument == "--posvel-endpoint-trim-gain") {
+      options.posvel_endpoint_trim_gain =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--posvel-endpoint-trim-limit") {
+      options.posvel_endpoint_trim_limit_rad =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--posvel-endpoint-trim-deadband") {
+      options.posvel_endpoint_trim_deadband_rad =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--posvel-trim-motors") {
+      options.posvel_trim_motor_ids =
+          parseMotorList(requireValue(argc, argv, index));
+    } else if (argument == "--posvel-start-trim") {
+      options.posvel_start_trim = parseDoubleList(
+          requireValue(argc, argv, index), 6, "posvel-start-trim");
+    } else if (argument == "--posvel-target-trim") {
+      options.posvel_target_trim = parseDoubleList(
+          requireValue(argc, argv, index), 6, "posvel-target-trim");
+    } else if (argument == "--posvel-cartesian-trim") {
+      options.posvel_cartesian_trim = true;
+    } else if (argument == "--posvel-cartesian-trim-rate-hz") {
+      options.posvel_cartesian_trim_rate_hz =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--posvel-cartesian-trim-gain") {
+      options.posvel_cartesian_trim_gain =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--posvel-cartesian-trim-step") {
+      options.posvel_cartesian_trim_step_rad =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--posvel-cartesian-trim-limit") {
+      options.posvel_cartesian_trim_limit_rad =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--posvel-cartesian-trim-deadband") {
+      options.posvel_cartesian_trim_deadband_rad =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--posvel-cartesian-trim-delay-s") {
+      options.posvel_cartesian_trim_delay_s =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--posvel-jerk-limited-trajectory") {
+      options.posvel_jerk_limited_trajectory = true;
+    } else if (argument == "--posvel-minimum-duration-s") {
+      options.posvel_trajectory_minimum_duration_s =
+          std::stod(requireValue(argc, argv, index));
+    } else if (argument == "--posvel-trajectory-velocity-limits") {
+      options.posvel_max_velocity_rad_s = parseDoubleList(
+          requireValue(argc, argv, index), 6,
+          "posvel-trajectory-velocity-limits");
+    } else if (argument == "--posvel-max-accelerations") {
+      options.posvel_max_acceleration_rad_s2 = parseDoubleList(
+          requireValue(argc, argv, index), 6, "posvel-max-accelerations");
+    } else if (argument == "--posvel-max-jerks") {
+      options.posvel_max_jerk_rad_s3 = parseDoubleList(
+          requireValue(argc, argv, index), 6, "posvel-max-jerks");
+    } else if (argument == "--repeat-cycles") {
+      options.repeat_cycles =
+          std::stoi(requireValue(argc, argv, index));
+    } else if (argument == "--zero-cycle-start") {
+      options.zero_cycle_start = true;
+    } else if (argument == "--cycle-start-joints") {
+      options.cycle_start_joints = parseDoubleList(
+          requireValue(argc, argv, index), 6, "cycle-start-joints");
+    } else if (argument == "--cycle-waypoint-joints") {
+      options.cycle_waypoint_joints = parseDoubleList(
+          requireValue(argc, argv, index), 6, "cycle-waypoint-joints");
+    } else if (argument == "--confirm-kinematics-test") {
+      options.confirm_kinematics_test = true;
+    } else if (argument == "--confirm-kinematics-console") {
+      options.confirm_kinematics_console = true;
+    } else if (argument == "--joints") {
+      options.fk_joints = parseDoubleList(
+          requireValue(argc, argv, index), 6, "joints");
+    } else if (argument == "--joint-target") {
+      options.joint_target = parseDoubleList(
+          requireValue(argc, argv, index), 6, "joint-target");
+    } else if (argument == "--joint-delta") {
+      options.joint_delta = parseDoubleList(
+          requireValue(argc, argv, index), 6, "joint-delta");
+    } else if (argument == "--target-xyz") {
+      options.target_xyz = parseTriple(
+          requireValue(argc, argv, index), "target-xyz");
+    } else if (argument == "--target-rpy") {
+      options.target_rpy = parseTriple(
+          requireValue(argc, argv, index), "target-rpy");
+    } else if (argument == "--help" || argument == "-h") {
+      usage(std::cout);
+      std::exit(0);
+    } else {
+      throw std::invalid_argument("unknown option: " + argument);
+    }
+  }
+  // 实机频率扫描阶段允许最高1000 Hz；具体目标由deployment配置决定。
+  // 是否稳定仍以反馈时效、deadline统计和CSV为准。
+  const double maximum_rate_hz = 1000.0;
+  if (options.rate_hz < 1.0 || options.rate_hz > maximum_rate_hz) {
+    throw std::invalid_argument("rate-hz must be in [1, 1000]");
+  }
+  if (options.instance_id.empty())
+  {
+    throw std::invalid_argument("instance-id must not be empty");
+  }
+  if (options.backend != "wit" && options.backend != "dm")
+  {
+    throw std::invalid_argument("backend must be 'wit' or 'dm'");
+  }
+  if (options.transport_type != "dm_usb2can_serial")
+  {
+    throw std::invalid_argument("transport must be 'dm_usb2can_serial'");
+  }
+  if (options.duration_s < 0.0 || options.duration_s > 3600.0) {
+    throw std::invalid_argument("duration-s must be in [0, 3600]");
+  }
+  if (options.probe_timeout_ms < 50 || options.probe_timeout_ms > 5000) {
+    throw std::invalid_argument("probe-timeout-ms must be in [50, 5000]");
+  }
+  if (!std::isfinite(options.safe_home_velocity_limit_rad_s) ||
+      options.safe_home_velocity_limit_rad_s < wit::runtime::kMinimumSafeHomeVelocityLimitRadS ||
+      options.safe_home_velocity_limit_rad_s > wit::runtime::kMaximumSafeHomeVelocityLimitRadS)
+  {
+    throw std::invalid_argument(
+        "safe-home-velocity-limit must be in [0.05, 1.0] rad/s");
+  }
+  if (options.fk_joints.has_value() && options.mode != Mode::fk_preview) {
+    throw std::invalid_argument("--joints is only valid with --fk-preview");
+  }
+  const bool has_motion_target =
+      options.joint_target.has_value() || options.joint_delta.has_value() ||
+      options.target_xyz.has_value() || options.target_rpy.has_value() ||
+      options.relative_xyz_explicit;
+  if (has_motion_target && options.mode != Mode::kinematics_test) {
+    throw std::invalid_argument(
+        "motion target options require --kinematics-test");
+  }
+  if (options.mode == Mode::fk_preview && !options.fk_joints.has_value()) {
+    throw std::invalid_argument("fk-preview requires --joints J1,...,J6");
+  }
+  if (options.mode == Mode::kinematics_test ||
+      options.mode == Mode::kinematics_console) {
+    const auto target_modes =
+        static_cast<int>(options.joint_target.has_value()) +
+        static_cast<int>(options.joint_delta.has_value()) +
+        static_cast<int>(options.target_xyz.has_value() ||
+                         options.target_rpy.has_value()) +
+        static_cast<int>(options.relative_xyz_explicit);
+    if (target_modes > 1) {
+      throw std::invalid_argument(
+          "relative XYZ, absolute pose, joint-target and joint-delta are "
+          "mutually exclusive");
+    }
+    const bool relative_target =
+        target_modes == 0 || options.relative_xyz_explicit;
+    if (options.mode == Mode::kinematics_test && relative_target) {
+      const auto delta_norm = std::sqrt(
+          options.dx_m * options.dx_m + options.dy_m * options.dy_m +
+          options.dz_m * options.dz_m);
+      if (!std::isfinite(delta_norm) || delta_norm <= 0.0 ||
+          delta_norm > 0.020) {
+        throw std::invalid_argument(
+            "kinematics XYZ offset norm must be in (0, 0.020] metres");
+      }
+    }
+    if (!std::isfinite(options.move_duration_s) ||
+        options.move_duration_s < 1.0 || options.move_duration_s > 30.0 ||
+        !std::isfinite(options.settle_s) || options.settle_s < 0.2 ||
+        options.settle_s > 10.0) {
+      throw std::invalid_argument(
+          "move-duration-s must be in [1, 30] and settle-s in [0.2, 10]");
+    }
+    if (!std::isfinite(options.console_settle_timeout_s) ||
+        options.console_settle_timeout_s < options.settle_s ||
+        options.console_settle_timeout_s > 30.0) {
+      throw std::invalid_argument(
+          "console-settle-timeout-s must be >= settle-s and <= 30");
+    }
+    if (!std::isfinite(options.velocity_limit_rad_s) ||
+        options.velocity_limit_rad_s <= 0.0 ||
+        options.velocity_limit_rad_s > 0.20 ||
+        !std::isfinite(options.max_joint_step_rad) ||
+        options.max_joint_step_rad <= 0.0 ||
+        options.max_joint_step_rad > 1.0) {
+      throw std::invalid_argument(
+          "velocity-limit and max-joint-step exceed commissioning bounds");
+    }
+    if (options.joint_velocity_limits_rad_s.has_value()) {
+      for (const auto limit : *options.joint_velocity_limits_rad_s) {
+        if (!std::isfinite(limit) || limit <= 0.0 || limit > 5.0) {
+          throw std::invalid_argument(
+              "joint-velocity-limits values must be in (0, 5] rad/s");
+        }
+      }
+    }
+    if (!std::isfinite(options.mit_kp) || options.mit_kp < 0.0 ||
+        options.mit_kp > 20.0 || !std::isfinite(options.mit_kd) ||
+        options.mit_kd < 0.0 || options.mit_kd > 5.0) {
+      throw std::invalid_argument(
+          "MIT commissioning gains require Kp in [0,20], Kd in [0,5]");
+    }
+    if (options.repeat_cycles < 1 || options.repeat_cycles > 10) {
+      throw std::invalid_argument("repeat-cycles must be in [1,10]");
+    }
+    if (options.mit_kp_list.has_value()) {
+      for (const auto value : *options.mit_kp_list) {
+        if (!std::isfinite(value) || value < 0.0 || value > 500.0) {
+          throw std::invalid_argument(
+              "mit-kp-list values must be in [0,500]");
+        }
+      }
+    }
+    if (options.mit_kd_list.has_value()) {
+      for (const auto value : *options.mit_kd_list) {
+        if (!std::isfinite(value) || value < 0.0 || value > 5.0) {
+          throw std::invalid_argument(
+              "mit-kd-list values must be in [0,5]");
+        }
+      }
+    }
+    if (options.mit_tau_scales.has_value()) {
+      for (const auto value : *options.mit_tau_scales) {
+        if (!std::isfinite(value) || value < -2.0 || value > 2.0) {
+          throw std::invalid_argument(
+              "mit-tau-scales values must be in [-2,2]");
+        }
+      }
+    }
+    if (options.mit_tau_scales_start.has_value()) {
+      for (const auto value : *options.mit_tau_scales_start) {
+        if (!std::isfinite(value) || value < -2.0 || value > 2.0) {
+          throw std::invalid_argument(
+              "mit-tau-scales-start values must be in [-2,2]");
+        }
+      }
+    }
+    if (options.mit_torque_biases_nm.has_value()) {
+      for (const auto value : *options.mit_torque_biases_nm) {
+        if (!std::isfinite(value) || value < -1.0 || value > 1.0) {
+          throw std::invalid_argument(
+              "mit-torque-biases values must be in [-1,1] N*m");
+        }
+      }
+    }
+    for (const auto* biases : {
+             options.mit_negative_direction_biases_nm
+                 ? &*options.mit_negative_direction_biases_nm
+                 : nullptr,
+             options.mit_positive_direction_biases_nm
+                 ? &*options.mit_positive_direction_biases_nm
+                 : nullptr}) {
+      if (biases == nullptr) continue;
+      for (const auto value : *biases) {
+        if (!std::isfinite(value) || value < -1.0 || value > 1.0) {
+          throw std::invalid_argument(
+              "MIT directional biases must be in [-1,1] N*m");
+        }
+      }
+    }
+    if (!std::isfinite(options.mit_direction_velocity_deadband_rad_s) ||
+        options.mit_direction_velocity_deadband_rad_s < 0.0 ||
+        options.mit_direction_velocity_deadband_rad_s > 0.10 ||
+        !std::isfinite(options.mit_direction_bias_ramp_nm_per_s) ||
+        options.mit_direction_bias_ramp_nm_per_s <= 0.0 ||
+        options.mit_direction_bias_ramp_nm_per_s > 10.0) {
+      throw std::invalid_argument(
+          "MIT direction deadband must be in [0,0.1] rad/s and bias ramp "
+          "in (0,10] N*m/s");
+    }
+  }
+  if ((options.zero_cycle_start || options.repeat_cycles != 1) &&
+      options.mode != Mode::kinematics_test) {
+    throw std::invalid_argument(
+        "repeat options require --kinematics-test");
+  }
+  if ((options.cycle_start_joints.has_value() ||
+       options.cycle_waypoint_joints.has_value()) &&
+      options.mode != Mode::kinematics_test)
+  {
+    throw std::invalid_argument(
+        "explicit cycle joints require --kinematics-test");
+  }
+  if (options.zero_cycle_start && options.cycle_start_joints.has_value())
+  {
+    throw std::invalid_argument(
+        "--zero-cycle-start and --cycle-start-joints are mutually exclusive");
+  }
+  if (options.cycle_waypoint_joints.has_value() &&
+      !options.cycle_start_joints.has_value())
+  {
+    throw std::invalid_argument(
+        "--cycle-waypoint-joints requires --cycle-start-joints");
+  }
+  if ((options.mit_kp_list.has_value() ||
+       options.mit_kd_list.has_value() ||
+       options.mit_tau_scales.has_value() ||
+       options.mit_torque_biases_nm.has_value() ||
+       options.mit_negative_direction_biases_nm.has_value() ||
+       options.mit_positive_direction_biases_nm.has_value()) &&
+      options.mode != Mode::kinematics_test &&
+      options.mode != Mode::kinematics_console) {
+    throw std::invalid_argument(
+        "per-axis MIT options require kinematics-test or kinematics-console");
+  }
+  if (options.mit_tau_scales_start.has_value() &&
+      options.mode != Mode::kinematics_test) {
+    throw std::invalid_argument(
+        "repeat and per-axis MIT options require --kinematics-test");
+  }
+  if (options.mit_endpoint_trim && options.mode != Mode::kinematics_test) {
+    throw std::invalid_argument(
+        "mit-endpoint-trim requires --kinematics-test");
+  }
+  if ((options.mit_start_trim.has_value() ||
+       options.mit_target_trim.has_value()) &&
+      (!options.mit_endpoint_trim ||
+       (!options.cycle_start_joints.has_value() && !options.zero_cycle_start)))
+  {
+    throw std::invalid_argument(
+        "MIT initial endpoint trims require endpoint trim and cycle start");
+  }
+  if (options.posvel_endpoint_trim &&
+      (options.mode != Mode::kinematics_test ||
+       options.kinematics_control_mode != KinematicsControlMode::position_velocity))
+  {
+    throw std::invalid_argument(
+        "posvel-endpoint-trim requires a POS_VEL kinematics test");
+  }
+  if (options.posvel_cartesian_trim &&
+      (options.mode != Mode::kinematics_console ||
+       options.kinematics_control_mode !=
+           KinematicsControlMode::position_velocity))
+  {
+    throw std::invalid_argument(
+        "posvel-cartesian-trim requires a POS_VEL kinematics console");
+  }
+  if (options.posvel_jerk_limited_trajectory &&
+      (options.mode != Mode::kinematics_console ||
+       options.kinematics_control_mode !=
+           KinematicsControlMode::position_velocity))
+  {
+    throw std::invalid_argument(
+        "posvel-jerk-limited-trajectory requires a POS_VEL kinematics console");
+  }
+  if (!std::isfinite(options.posvel_trajectory_minimum_duration_s) ||
+      options.posvel_trajectory_minimum_duration_s < 0.2 ||
+      options.posvel_trajectory_minimum_duration_s > 10.0)
+  {
+    throw std::invalid_argument(
+        "posvel-minimum-duration-s must be in [0.2, 10]");
+  }
+  if (options.posvel_jerk_limited_trajectory &&
+      (!options.posvel_max_velocity_rad_s.has_value() ||
+       !options.posvel_max_acceleration_rad_s2.has_value() ||
+       !options.posvel_max_jerk_rad_s3.has_value()))
+  {
+    throw std::invalid_argument(
+        "jerk-limited POS_VEL requires six velocity, acceleration and jerk limits");
+  }
+  if (options.posvel_max_velocity_rad_s.has_value())
+  {
+    for (std::size_t index = 0;
+         index < options.posvel_max_velocity_rad_s->size(); ++index)
+    {
+      const auto value = options.posvel_max_velocity_rad_s->at(index);
+      const auto motor_limit = options.joint_velocity_limits_rad_s.has_value()
+          ? options.joint_velocity_limits_rad_s->at(index)
+          : options.velocity_limit_rad_s;
+      if (!std::isfinite(value) || value <= 0.0 || value > 5.0 ||
+          value > motor_limit)
+      {
+        throw std::invalid_argument(
+            "POS_VEL trajectory velocity must be positive and no greater "
+            "than the corresponding motor velocity limit");
+      }
+    }
+  }
+  if (options.posvel_max_acceleration_rad_s2.has_value())
+  {
+    for (const auto value : *options.posvel_max_acceleration_rad_s2)
+    {
+      if (!std::isfinite(value) || value <= 0.0 || value > 10.0)
+      {
+        throw std::invalid_argument(
+            "posvel-max-accelerations values must be in (0, 10]");
+      }
+    }
+  }
+  if (options.posvel_max_jerk_rad_s3.has_value())
+  {
+    for (const auto value : *options.posvel_max_jerk_rad_s3)
+    {
+      if (!std::isfinite(value) || value <= 0.0 || value > 100.0)
+      {
+        throw std::invalid_argument(
+            "posvel-max-jerks values must be in (0, 100]");
+      }
+    }
+  }
+  if (!std::isfinite(options.posvel_cartesian_trim_rate_hz) ||
+      options.posvel_cartesian_trim_rate_hz < 1.0 ||
+      options.posvel_cartesian_trim_rate_hz > 50.0 ||
+      options.posvel_cartesian_trim_rate_hz > options.rate_hz ||
+      !std::isfinite(options.posvel_cartesian_trim_gain) ||
+      options.posvel_cartesian_trim_gain <= 0.0 ||
+      options.posvel_cartesian_trim_gain > 1.0 ||
+      !std::isfinite(options.posvel_cartesian_trim_step_rad) ||
+      options.posvel_cartesian_trim_step_rad <= 0.0 ||
+      !std::isfinite(options.posvel_cartesian_trim_limit_rad) ||
+      options.posvel_cartesian_trim_limit_rad <= 0.0 ||
+      options.posvel_cartesian_trim_limit_rad > 0.05 ||
+      options.posvel_cartesian_trim_step_rad >
+          options.posvel_cartesian_trim_limit_rad ||
+      !std::isfinite(options.posvel_cartesian_trim_deadband_rad) ||
+      options.posvel_cartesian_trim_deadband_rad < 0.0 ||
+      options.posvel_cartesian_trim_deadband_rad > 0.002 ||
+      !std::isfinite(options.posvel_cartesian_trim_delay_s) ||
+      options.posvel_cartesian_trim_delay_s < 0.2 ||
+      options.posvel_cartesian_trim_delay_s >=
+          options.console_settle_timeout_s)
+  {
+    throw std::invalid_argument(
+        "POS_VEL Cartesian trim requires rate in [1,50] Hz, gain in (0,1], "
+        "step <= limit <= 0.05 rad, deadband <= 0.002 rad, and delay "
+        "inside settle timeout");
+  }
+  if ((options.posvel_start_trim.has_value() ||
+       options.posvel_target_trim.has_value()) &&
+      (!options.posvel_endpoint_trim ||
+       (!options.cycle_start_joints.has_value() && !options.zero_cycle_start)))
+  {
+    throw std::invalid_argument(
+        "POS_VEL initial endpoint trims require endpoint trim and cycle start");
+  }
+  if (!std::isfinite(options.posvel_endpoint_trim_gain) ||
+      options.posvel_endpoint_trim_gain <= 0.0 ||
+      options.posvel_endpoint_trim_gain > 1.0 ||
+      !std::isfinite(options.posvel_endpoint_trim_limit_rad) ||
+      options.posvel_endpoint_trim_limit_rad <= 0.0 ||
+      options.posvel_endpoint_trim_limit_rad > 0.10 ||
+      !std::isfinite(options.posvel_endpoint_trim_deadband_rad) ||
+      options.posvel_endpoint_trim_deadband_rad < 0.0 ||
+      options.posvel_endpoint_trim_deadband_rad > 0.01)
+  {
+    throw std::invalid_argument(
+        "POS_VEL endpoint trim gain must be in (0,1], limit in (0,0.10] "
+        "rad, and deadband in [0,0.01] rad");
+  }
+  if (!std::isfinite(options.mit_endpoint_trim_gain) ||
+      options.mit_endpoint_trim_gain <= 0.0 ||
+      options.mit_endpoint_trim_gain > 1.0 ||
+      !std::isfinite(options.mit_endpoint_trim_limit_rad) ||
+      options.mit_endpoint_trim_limit_rad <= 0.0 ||
+      options.mit_endpoint_trim_limit_rad > 0.10)
+  {
+    throw std::invalid_argument(
+        "MIT endpoint trim gain must be in (0,1] and limit in (0,0.10] rad");
+  }
+  if (options.mit_endpoint_trim &&
+      (!std::isfinite(options.mit_endpoint_fine_trim_rate) ||
+       options.mit_endpoint_fine_trim_rate < 0.0 ||
+       options.mit_endpoint_fine_trim_rate > 2.0 ||
+       !std::isfinite(options.mit_endpoint_fine_trim_delay_s) ||
+       options.mit_endpoint_fine_trim_delay_s < 0.0 ||
+       options.mit_endpoint_fine_trim_delay_s >= options.settle_s))
+  {
+    throw std::invalid_argument(
+        "MIT endpoint fine trim rate must be in [0,2] and delay inside settle time");
+  }
+  for (const auto* initial_trim : {
+           options.mit_start_trim ? &*options.mit_start_trim : nullptr,
+           options.mit_target_trim ? &*options.mit_target_trim : nullptr})
+  {
+    if (initial_trim == nullptr) continue;
+    for (const auto value : *initial_trim)
+    {
+      if (std::abs(value) > options.mit_endpoint_trim_limit_rad)
+      {
+        throw std::invalid_argument(
+            "MIT initial endpoint trim exceeds configured trim limit");
+      }
+    }
+  }
+  for (const auto* initial_trim : {
+           options.posvel_start_trim ? &*options.posvel_start_trim : nullptr,
+           options.posvel_target_trim ? &*options.posvel_target_trim : nullptr})
+  {
+    if (initial_trim == nullptr) continue;
+    for (const auto value : *initial_trim)
+    {
+      if (std::abs(value) > options.posvel_endpoint_trim_limit_rad)
+      {
+        throw std::invalid_argument(
+            "POS_VEL initial endpoint trim exceeds configured trim limit");
+      }
+    }
+  }
+  if (options.mode == Mode::kinematics_console && has_motion_target) {
+    throw std::invalid_argument(
+        "kinematics-console receives targets from stdin, not command options");
+  }
+  return options;
+}
+
+wit::runtime::RuntimeConfig hardwareRuntimeConfig(double rate_hz) {
+  const auto feedback_timeout_ms = static_cast<int>(
+      std::max(50.0, std::ceil(3000.0 / rate_hz)));
+  wit::runtime::RuntimeConfig config;
+  config.hardware_enabled = true;
+  config.watchdog_timeout = std::chrono::milliseconds(150);
+  config.control_rate_hz = rate_hz;
+  config.feedback_timeout =
+      std::chrono::milliseconds(feedback_timeout_ms);
+  config.feedback_startup_grace = std::chrono::milliseconds(500);
+  config.max_receive_frames_per_cycle = 64;
+  return config;
+}
+
+std::unique_ptr<wit::core::IMotorBackend> openHardware(
+    const Options& options) {
+  auto transport = std::make_unique<wit::core::DmUsb2CanSerialTransport>(
+      options.device, options.baud);
+  return wit::core::makeMotorBackend(options.backend, std::move(transport));
+}
+
+void configureProfiles(wit::runtime::RuntimeCore& runtime, bool include_j7);
+
+int runRpcServer(const Options& options) {
+  if (options.rpc_port < 1 || options.rpc_port > 65535) {
+    throw std::invalid_argument("rpc-port must be in range 1..65535");
+  }
+  const auto deployment = wit::runtime::witDeploymentProfile();
+  wit::runtime::RuntimeCore runtime(
+      hardwareRuntimeConfig(deployment.control_rate_hz), openHardware(options));
+  configureProfiles(runtime, true);
+  runtime.start();
+  wit::runtime::WitdService service(runtime, options.instance_id);
+  wit::runtime::LocalRpcServer server(
+      options.rpc_host, static_cast<std::uint16_t>(options.rpc_port));
+  std::cout << "witd[" << options.instance_id << "] backend="
+            << options.backend << " transport=" << options.transport_type
+            << " owns " << options.device << " at "
+            << deployment.control_rate_hz << " Hz; RPC listening on "
+            << options.rpc_host << ':' << options.rpc_port << "\n";
+  server.serve(
+      [&service](std::uint64_t client_id, const std::string& request) {
+        return service.handle(client_id, request);
+      },
+      [&service](std::uint64_t client_id) {
+        service.clientDisconnected(client_id);
+      }, interrupted);
+  runtime.shutdown();
+  return 0;
+}
+
+void configureProfiles(wit::runtime::RuntimeCore& runtime, bool include_j7) {
+  const auto& profiles = wit::runtime::witAllJointProfiles();
+  const auto& posvel = wit::runtime::witPosVelCompensationProfile();
+  const auto count = include_j7 ? profiles.size() : profiles.size() - 1;
+  for (std::size_t index = 0; index < count; ++index) {
+    runtime.configureJoint(profiles[index].motor_id,
+                           profiles[index].wire_limits,
+                           profiles[index].safety_limits,
+                           {profiles[index].direction,
+                            profiles[index].zero_offset_rad});
+    if (index < posvel.position_bias_rad.size()) {
+      runtime.configurePositionVelocityCompensation(
+          profiles[index].motor_id,
+          {posvel.position_bias_rad[index],
+           posvel.fade_start_abs_position_rad[index],
+           posvel.fade_full_abs_position_rad[index]});
+    }
+  }
+}
+
+void printFeedback(
+    const std::map<std::uint8_t, wit::runtime::RuntimeFeedback>& feedback) {
+  std::cout << std::fixed << std::setprecision(4);
+  for (const auto& [motor_id, sample] : feedback) {
+    std::cout << "J" << static_cast<int>(motor_id)
+              << " status=" << static_cast<int>(sample.motion.status_code)
+              << " q=" << sample.motion.position
+              << " rad v=" << sample.motion.velocity
+              << " rad/s tau=" << sample.motion.torque
+              << " Nm mos=" << sample.motion.mos_temperature_c
+              << " C motor=" << sample.motion.motor_temperature_c << " C\n";
+  }
+}
+
+int runOffline(const Options& options) {
+  const auto deployment = wit::runtime::witDeploymentProfile();
+  // Self-test may override the scheduler frequency without opening the
+  // serial device or enabling any motor. Status mode always reports the
+  // configured production rate.
+  const double offline_rate_hz =
+      options.mode == Mode::self_test && options.rate_hz_explicit
+          ? options.rate_hz
+          : deployment.control_rate_hz;
+  wit::runtime::RuntimeCore runtime(
+      {false, std::chrono::milliseconds(150), offline_rate_hz});
+  runtime.start();
+  if (options.mode == Mode::self_test) {
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+  }
+  const auto metrics = runtime.loopMetrics();
+  std::cout << std::fixed << std::setprecision(3);
+  std::cout << "{\"service\":\"witd\",\"state\":\""
+            << wit::runtime::toString(runtime.state())
+            << "\",\"hardware_enabled\":false,"
+               "\"mode\":\"offline_self_test\","
+            << "\"target_rate_hz\":" << metrics.target_rate_hz << ','
+            << "\"measured_rate_hz\":" << metrics.measured_rate_hz << ','
+            << "\"cycles\":" << metrics.cycles << ','
+            << "\"deadline_misses\":" << metrics.deadline_misses << ','
+            << "\"max_period_us\":" << metrics.max_period_us << ','
+            << "\"max_start_lateness_us\":"
+            << metrics.max_start_lateness_us << ','
+            << "\"max_execution_us\":" << metrics.max_execution_us
+            << "}\n";
+  runtime.shutdown();
+  return 0;
+}
+
+int runDisabledProbe(const Options& options) {
+  wit::runtime::RuntimeCore runtime(hardwareRuntimeConfig(options.rate_hz),
+                                    openHardware(options));
+  configureProfiles(runtime, true);
+  runtime.start();
+  const std::vector<std::uint8_t> motor_ids{1, 2, 3, 4, 5, 6, 7};
+  const auto feedback = runtime.probeDisabledFeedback(
+      motor_ids, std::chrono::milliseconds(options.probe_timeout_ms));
+  std::cout << "WIT disabled-state probe passed; no motor was enabled.\n";
+  printFeedback(feedback);
+  runtime.shutdown();
+  return 0;
+}
+
+std::vector<std::uint8_t> filteredEnableOrder(
+    const std::vector<std::uint8_t>& selected) {
+  std::vector<std::uint8_t> result;
+  for (const auto motor_id : wit::runtime::witArmEnableOrder()) {
+    if (std::find(selected.begin(), selected.end(), motor_id) !=
+        selected.end()) {
+      result.push_back(motor_id);
+    }
+  }
+  return result;
+}
+
+std::filesystem::path openGravityLog(
+    const Options& options, std::ofstream& output) {
+  std::filesystem::create_directories(options.log_dir);
+  const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  const auto path = std::filesystem::path(options.log_dir) /
+                    ("witd_gravity_" + std::to_string(stamp) + ".csv");
+  output.open(path);
+  if (!output) {
+    throw std::runtime_error("cannot create gravity-test CSV log");
+  }
+  output << "elapsed_s,state";
+  for (int motor = 1; motor <= 6; ++motor) {
+    output << ",j" << motor << "_status,j" << motor << "_q_rad,j"
+           << motor << "_v_rad_s,j" << motor << "_tau_nm,j" << motor
+           << "_mos_c,j" << motor << "_motor_c";
+  }
+  output << '\n';
+  return path;
+}
+
+void appendGravityLog(
+    std::ofstream& output, double elapsed,
+    wit::runtime::RuntimeState state,
+    const std::map<std::uint8_t, wit::runtime::RuntimeFeedback>& feedback) {
+  output << std::setprecision(9) << elapsed << ','
+         << wit::runtime::toString(state);
+  for (std::uint8_t motor = 1; motor <= 6; ++motor) {
+    const auto found = feedback.find(motor);
+    if (found == feedback.end()) {
+      output << ",,,,,,";
+      continue;
+    }
+    const auto& value = found->second.motion;
+    output << ',' << static_cast<int>(value.status_code) << ','
+           << value.position << ',' << value.velocity << ',' << value.torque
+           << ',' << value.mos_temperature_c << ','
+           << value.motor_temperature_c;
+  }
+  output << '\n';
+}
+
+bool gravityQuitRequested() {
+#ifdef _WIN32
+  if (!_kbhit()) {
+    return false;
+  }
+  const auto key = _getch();
+  return key == 'q' || key == 'Q' || key == 27;
+#else
+  static bool input_closed = false;
+  if (input_closed) {
+    return false;
+  }
+  fd_set read_set;
+  FD_ZERO(&read_set);
+  FD_SET(STDIN_FILENO, &read_set);
+  timeval timeout{};
+  const auto ready = select(STDIN_FILENO + 1, &read_set, nullptr, nullptr,
+                            &timeout);
+  if (ready <= 0 || !FD_ISSET(STDIN_FILENO, &read_set)) {
+    return false;
+  }
+  std::string command;
+  if (!std::getline(std::cin, command)) {
+    input_closed = true;
+    return false;
+  }
+  command.erase(
+      std::remove_if(command.begin(), command.end(),
+                     [](unsigned char value) { return std::isspace(value); }),
+      command.end());
+  std::transform(command.begin(), command.end(), command.begin(),
+                 [](unsigned char value) {
+                   return static_cast<char>(std::tolower(value));
+                 });
+  return command == "q" || command == "quit" || command == "exit";
+#endif
+}
+
+enum class ConsoleLineStatus
+{
+  pending,
+  line,
+  closed,
+};
+
+// Poll canonical terminal input without trapping the control thread inside
+// std::getline(). This lets the first Ctrl+C leave the prompt immediately and
+// enter the controlled safe-home transition while heartbeat remains active.
+ConsoleLineStatus pollConsoleLine(std::string& line)
+{
+#ifdef _WIN32
+  if (!_kbhit())
+  {
+    return ConsoleLineStatus::pending;
+  }
+#else
+  fd_set read_set;
+  FD_ZERO(&read_set);
+  FD_SET(STDIN_FILENO, &read_set);
+  timeval timeout{};
+  const auto ready = select(STDIN_FILENO + 1, &read_set, nullptr, nullptr, &timeout);
+  if (ready <= 0 || !FD_ISSET(STDIN_FILENO, &read_set))
+  {
+    return ConsoleLineStatus::pending;
+  }
+#endif
+
+  if (!std::getline(std::cin, line))
+  {
+    return ConsoleLineStatus::closed;
+  }
+  return ConsoleLineStatus::line;
+}
+
+bool waitConsoleLine(std::string& line)
+{
+  while (!interrupted.load())
+  {
+    const auto status = pollConsoleLine(line);
+    if (status == ConsoleLineStatus::line)
+    {
+      return true;
+    }
+    if (status == ConsoleLineStatus::closed)
+    {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return false;
+}
+
+bool runGravitySafeHome(
+    wit::runtime::RuntimeCore& runtime,
+    const Options& options,
+    std::ofstream* gravity_log,
+    std::chrono::steady_clock::time_point gravity_started) {
+  wit::runtime::ReturnHomeOptions exit_options;
+  exit_options.motor_ids = options.motors;
+  exit_options.home_positions.assign(options.motors.size(), 0.0);
+  exit_options.velocity_limits_rad_s.assign(
+      options.motors.size(), options.safe_home_velocity_limit_rad_s);
+  exit_options.update_rate_hz = options.rate_hz;
+  exit_options.disable_after = true;
+  wit::runtime::ControlledExitExecutor executor(runtime);
+  const auto result = executor.returnHome(
+      exit_options,
+      [] { return termination_signals.load() >= 2; },
+      [&] {
+        if (gravity_log != nullptr) {
+          const auto now = std::chrono::steady_clock::now();
+          appendGravityLog(
+              *gravity_log,
+              std::chrono::duration<double>(now - gravity_started).count(),
+              runtime.state(), runtime.feedbackSnapshot());
+        }
+      });
+  if (result.aborted) {
+    std::cerr << "Second termination request: safe-home aborted; disabling "
+                 "immediately.\n";
+    return false;
+  }
+  std::cout << "Safe-home completed: max|q|=" << std::fixed
+            << std::setprecision(4) << result.maximum_error_rad
+            << " rad; selected motors disabled.\n";
+  return result.accepted;
+}
+
+int runGravityTest(const Options& options) {
+  if (!options.confirm_supported) {
+    throw std::invalid_argument(
+        "gravity-test requires --confirm-supported after supporting the arm, "
+        "clearing the workspace, and preparing emergency power-off");
+  }
+#ifndef WIT_WITH_PINOCCHIO
+  (void)options;
+  throw std::runtime_error(
+      "witd was built without Pinocchio; rebuild with WIT_WITH_PINOCCHIO=ON");
+#else
+  wit::runtime::RuntimeCore runtime(hardwareRuntimeConfig(options.rate_hz),
+                                    openHardware(options));
+  configureProfiles(runtime, false);
+  auto controller =
+      std::make_unique<wit::control::GravityClosedLoopController>(
+          wit::runtime::witGravityControllerConfig(),
+          std::make_unique<wit::pinocchio::PinocchioGravityModel>(
+              options.urdf_path));
+  runtime.attachGravityController(std::move(controller),
+                                  wit::runtime::witArmMotorIds());
+  runtime.start();
+  const auto prepared = runtime.prepareGravityControl(
+      std::chrono::milliseconds(options.probe_timeout_ms));
+  std::cout << "Pre-enable disabled feedback verified:\n";
+  printFeedback(prepared);
+
+  std::ofstream log;
+  std::optional<std::filesystem::path> log_path;
+  if (options.gravity_csv_log) {
+    log_path = openGravityLog(options, log);
+  }
+  std::unique_ptr<wit::runtime::WitdService> read_only_service;
+  std::unique_ptr<wit::runtime::LocalRpcServer> read_only_server;
+  if (options.read_only_rpc) {
+    if (options.rpc_port < 1 || options.rpc_port > 65535) {
+      throw std::invalid_argument("rpc-port must be in range 1..65535");
+    }
+    read_only_service = std::make_unique<wit::runtime::WitdService>(
+        runtime, options.instance_id);
+    read_only_server = std::make_unique<wit::runtime::LocalRpcServer>(
+        options.rpc_host, static_cast<std::uint16_t>(options.rpc_port));
+  }
+  std::cout << "Enabling selected motors at " << options.rate_hz << " Hz; "
+            << (log_path ? "CSV: " + log_path->string()
+                         : "CSV recording disabled")
+            << '\n';
+  runtime.activate(filteredEnableOrder(options.motors));
+
+  interrupted.store(false);
+  termination_signals.store(0);
+  std::signal(SIGINT, onSignal);
+  std::signal(SIGTERM, onSignal);
+#ifndef _WIN32
+  std::signal(SIGHUP, onSignal);
+#endif
+  std::exception_ptr read_only_rpc_error;
+  std::thread read_only_rpc_thread;
+  if (read_only_server) {
+    read_only_rpc_thread = std::thread([&] {
+      try {
+        read_only_server->serve(
+            [&](std::uint64_t client_id, const std::string& request) {
+              if (request != "HELLO" && request != "SNAPSHOT") {
+                return std::string(
+                    "{\"ok\":false,\"error\":"
+                    "\"gravity RPC permits only HELLO and SNAPSHOT\"}");
+              }
+              return read_only_service->handle(client_id, request);
+            },
+            [&](std::uint64_t client_id) {
+              read_only_service->clientDisconnected(client_id);
+            },
+            interrupted);
+      } catch (...) {
+        read_only_rpc_error = std::current_exception();
+        interrupted.store(true);
+      }
+    });
+    std::cout << "Gravity read-only RPC listening on "
+              << options.rpc_host << ':' << options.rpc_port
+              << " (HELLO/SNAPSHOT only).\n";
+  }
+  const auto started = std::chrono::steady_clock::now();
+  std::cout << "Gravity control active; periodic terminal telemetry is "
+               "disabled. Enter q or press Ctrl+C for controlled exit.\n";
+  auto next_log_flush = started + std::chrono::seconds(1);
+  while (!interrupted.load()) {
+    if (gravityQuitRequested()) {
+      std::cout << "Gravity stop requested by q.\n";
+      break;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const auto elapsed = std::chrono::duration<double>(now - started).count();
+    if (options.duration_s > 0.0 && elapsed >= options.duration_s) {
+      break;
+    }
+    runtime.heartbeat(now);
+    const auto state = runtime.state();
+    if (log_path) {
+      appendGravityLog(log, elapsed, state, runtime.feedbackSnapshot());
+      if (now >= next_log_flush) {
+        log.flush();
+        next_log_flush = now + std::chrono::seconds(1);
+      }
+    }
+    if (state == wit::runtime::RuntimeState::fault) {
+      const auto fault = runtime.fault();
+      runtime.shutdown();
+      throw std::runtime_error("gravity-test fault: " + fault);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  interrupted.store(true);
+  if (read_only_rpc_thread.joinable()) {
+    read_only_rpc_thread.join();
+  }
+  if (options.exit_policy == ExitPolicy::return_home &&
+      runtime.state() == wit::runtime::RuntimeState::active &&
+      termination_signals.load() < 2) {
+    try {
+      const auto accepted = runGravitySafeHome(
+          runtime, options, log_path ? &log : nullptr, started);
+      if (!accepted) {
+        std::cerr << "Safe-home did not meet acceptance or was aborted; "
+                     "disabling now.\n";
+      }
+    } catch (const std::exception& error) {
+      std::cerr << "Safe-home failed: " << error.what()
+                << "; disabling now.\n";
+    }
+  }
+  runtime.shutdown();
+  if (log_path) {
+    log.flush();
+  }
+  const auto metrics = runtime.loopMetrics();
+  std::cout << "Gravity test ended with all selected motors disabled. "
+            << "measured_rate_hz=" << std::fixed << std::setprecision(3)
+            << metrics.measured_rate_hz
+            << " deadline_misses=" << metrics.deadline_misses << '\n';
+  if (log_path) {
+    std::cout << "CSV saved: " << *log_path << '\n';
+  }
+  if (read_only_rpc_error) {
+    std::rethrow_exception(read_only_rpc_error);
+  }
+  return 0;
+#endif
+}
+
+#ifdef WIT_WITH_PINOCCHIO
+
+struct KinematicsPlan {
+  KinematicsTargetKind target_kind{KinematicsTargetKind::relative_pose};
+  std::vector<double> start;
+  std::vector<double> target;
+  wit::control::CartesianPose start_pose;
+  wit::control::CartesianPose requested_pose;
+  wit::control::CartesianPose target_pose;
+  double max_joint_step_rad{};
+  double peak_command_speed_rad_s{};
+  double cartesian_error_m{};
+  double orientation_error_rad{};
+  std::size_t ik_iterations{};
+};
+
+KinematicsTargetKind targetKind(const Options& options) {
+  if (options.joint_target.has_value()) {
+    return KinematicsTargetKind::joint_target;
+  }
+  if (options.joint_delta.has_value()) {
+    return KinematicsTargetKind::joint_delta;
+  }
+  if (options.target_xyz.has_value() || options.target_rpy.has_value()) {
+    return KinematicsTargetKind::absolute_pose;
+  }
+  return KinematicsTargetKind::relative_pose;
+}
+
+const char* targetKindName(KinematicsTargetKind kind) {
+  switch (kind) {
+    case KinematicsTargetKind::relative_pose: return "relative IK";
+    case KinematicsTargetKind::absolute_pose: return "absolute IK";
+    case KinematicsTargetKind::joint_target: return "absolute joint target";
+    case KinematicsTargetKind::joint_delta: return "relative joint delta";
+  }
+  return "unknown";
+}
+
+double posePositionError(
+    const wit::control::CartesianPose& actual,
+    const wit::control::CartesianPose& expected) {
+  double squared = 0.0;
+  for (std::size_t index = 0; index < 3; ++index) {
+    const auto difference = actual.translation[index] -
+                            expected.translation[index];
+    squared += difference * difference;
+  }
+  return std::sqrt(squared);
+}
+
+double poseOrientationError(
+    const wit::control::CartesianPose& actual,
+    const wit::control::CartesianPose& expected) {
+  double frobenius_inner_product = 0.0;
+  for (std::size_t index = 0; index < 9; ++index) {
+    frobenius_inner_product += actual.rotation[index] *
+                               expected.rotation[index];
+  }
+  const auto cosine = std::clamp(
+      (frobenius_inner_product - 1.0) * 0.5, -1.0, 1.0);
+  return std::acos(cosine);
+}
+
+std::array<double, 9> rpyRotation(const std::array<double, 3>& rpy) {
+  const auto cr = std::cos(rpy[0]);
+  const auto sr = std::sin(rpy[0]);
+  const auto cp = std::cos(rpy[1]);
+  const auto sp = std::sin(rpy[1]);
+  const auto cy = std::cos(rpy[2]);
+  const auto sy = std::sin(rpy[2]);
+  // R = Rz(yaw) * Ry(pitch) * Rx(roll), row major.
+  return {
+      cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr,
+      sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr,
+      -sp, cp * sr, cp * cr};
+}
+
+std::array<double, 3> rotationRpy(const std::array<double, 9>& rotation) {
+  const auto pitch = std::asin(std::clamp(-rotation[6], -1.0, 1.0));
+  const auto cp = std::cos(pitch);
+  if (std::abs(cp) > 1.0e-8) {
+    return {std::atan2(rotation[7], rotation[8]), pitch,
+            std::atan2(rotation[3], rotation[0])};
+  }
+  return {0.0, pitch, std::atan2(-rotation[1], rotation[4])};
+}
+
+std::vector<double> armPositions(
+    const std::map<std::uint8_t, wit::runtime::RuntimeFeedback>& feedback) {
+  std::vector<double> result;
+  result.reserve(6);
+  for (std::uint8_t motor_id = 1; motor_id <= 6; ++motor_id) {
+    const auto found = feedback.find(motor_id);
+    if (found == feedback.end()) {
+      throw std::runtime_error(
+          "J" + std::to_string(motor_id) + " has no motion feedback");
+    }
+    result.push_back(found->second.motion.position);
+  }
+  return result;
+}
+
+double jointVelocityLimit(const Options& options, std::size_t index) {
+  if (options.joint_velocity_limits_rad_s.has_value()) {
+    return options.joint_velocity_limits_rad_s->at(index);
+  }
+  return options.velocity_limit_rad_s;
+}
+
+std::vector<double> jointVelocityLimits(const Options& options)
+{
+  std::vector<double> limits(6);
+  for (std::size_t index = 0; index < limits.size(); ++index)
+  {
+    limits[index] = jointVelocityLimit(options, index);
+  }
+  return limits;
+}
+
+double mitKp(const Options& options, std::size_t index) {
+  if (options.mit_kp_list.has_value()) {
+    return options.mit_kp_list->at(index);
+  }
+  return options.mit_kp_scalar_explicit
+      ? options.mit_kp
+      : wit::runtime::witMitTrajectoryProfile().kp.at(index);
+}
+
+double mitKd(const Options& options, std::size_t index) {
+  if (options.mit_kd_list.has_value()) {
+    return options.mit_kd_list->at(index);
+  }
+  return options.mit_kd_scalar_explicit
+      ? options.mit_kd
+      : wit::runtime::witMitTrajectoryProfile().kd.at(index);
+}
+
+const std::vector<double>& mitTauScales(const Options& options) {
+  return options.mit_tau_scales.has_value()
+      ? *options.mit_tau_scales
+      : wit::runtime::witMitTrajectoryProfile().tau_scale;
+}
+
+const std::vector<double>& mitNegativeDirectionBiases(
+    const Options& options) {
+  return options.mit_negative_direction_biases_nm.has_value()
+      ? *options.mit_negative_direction_biases_nm
+      : wit::runtime::witMitTrajectoryProfile()
+            .negative_direction_bias_nm;
+}
+
+const std::vector<double>& mitPositiveDirectionBiases(
+    const Options& options) {
+  return options.mit_positive_direction_biases_nm.has_value()
+      ? *options.mit_positive_direction_biases_nm
+      : wit::runtime::witMitTrajectoryProfile()
+            .positive_direction_bias_nm;
+}
+
+void addMitTorqueBiases(
+    const Options& options, double ramp,
+    const std::vector<double>& torque_limits,
+    std::vector<double>& torque_ff) {
+  if (!options.mit_torque_biases_nm.has_value()) return;
+  for (std::size_t index = 0; index < torque_ff.size(); ++index) {
+    torque_ff[index] = std::clamp(
+        torque_ff[index] + options.mit_torque_biases_nm->at(index) * ramp,
+        -torque_limits.at(index), torque_limits.at(index));
+  }
+}
+
+void updateMitDirectionalTorqueBiases(
+    const Options& options, const std::vector<double>& target_velocity,
+    double dt_s, const std::vector<double>& torque_limits,
+    std::vector<int>& last_direction,
+    std::vector<double>& applied_bias_nm,
+    std::vector<double>& torque_ff) {
+  const auto& negative = mitNegativeDirectionBiases(options);
+  const auto& positive = mitPositiveDirectionBiases(options);
+  const auto deadband = options.mit_direction_velocity_deadband_rad_s;
+  const auto maximum_change =
+      options.mit_direction_bias_ramp_nm_per_s * dt_s;
+  for (std::size_t index = 0; index < torque_ff.size(); ++index) {
+    if (target_velocity[index] < -deadband) {
+      last_direction[index] = -1;
+    } else if (target_velocity[index] > deadband) {
+      last_direction[index] = 1;
+    }
+    const auto desired = last_direction[index] < 0
+        ? negative[index]
+        : (last_direction[index] > 0 ? positive[index] : 0.0);
+    const auto delta = std::clamp(
+        desired - applied_bias_nm[index], -maximum_change, maximum_change);
+    applied_bias_nm[index] += delta;
+    torque_ff[index] = std::clamp(
+        torque_ff[index] + applied_bias_nm[index],
+        -torque_limits[index], torque_limits[index]);
+  }
+}
+
+void updateMitHoldIntegral(
+    const std::vector<double>& target,
+    const std::vector<double>& actual,
+    const std::vector<double>& target_velocity, double dt_s,
+    const std::vector<double>& torque_limits,
+    std::vector<double>& hold_integral_nm,
+    std::vector<double>& torque_ff) {
+  const auto& profile = wit::runtime::witMitTrajectoryProfile();
+  const auto decay_step = profile.hold_integral_decay_nm_per_s * dt_s;
+  for (std::size_t index = 0; index < torque_ff.size(); ++index) {
+    if (std::abs(target_velocity[index]) >
+        profile.hold_integral_velocity_threshold_rad_s) {
+      const auto delta = std::clamp(
+          -hold_integral_nm[index], -decay_step, decay_step);
+      hold_integral_nm[index] += delta;
+    } else {
+      const auto error = target[index] - actual[index];
+      if (std::abs(error) > profile.hold_integral_error_deadband_rad) {
+        hold_integral_nm[index] = std::clamp(
+            hold_integral_nm[index] +
+                profile.hold_integral_ki_nm_per_rad_s[index] * error * dt_s,
+            -profile.hold_integral_limit_nm[index],
+            profile.hold_integral_limit_nm[index]);
+      }
+    }
+    torque_ff[index] = std::clamp(
+        torque_ff[index] + hold_integral_nm[index],
+        -torque_limits[index], torque_limits[index]);
+  }
+}
+
+void applyMitPositiveBreakaway(
+    const std::vector<double>& target,
+    const std::vector<double>& actual,
+    const std::vector<double>& target_velocity,
+    double dt_s,
+    std::vector<double>& elapsed_s,
+    std::vector<double>& applied_boost_nm,
+    const std::vector<double>& continuous_torque_limits,
+    std::vector<double>& torque_ff) {
+  const auto& profile = wit::runtime::witMitTrajectoryProfile();
+  for (std::size_t index = 0; index < torque_ff.size(); ++index) {
+    const auto peak = profile.positive_breakaway_peak_nm[index];
+    if (peak <= 0.0) continue;
+    const auto error = target[index] - actual[index];
+    const bool eligible =
+        peak > 0.0 &&
+        target_velocity[index] >
+            profile.positive_breakaway_velocity_threshold_rad_s &&
+        error > profile.positive_breakaway_error_threshold_rad &&
+        elapsed_s[index] < profile.positive_breakaway_max_duration_s;
+    if (eligible) {
+      elapsed_s[index] = std::min(
+          profile.positive_breakaway_max_duration_s,
+          elapsed_s[index] + dt_s);
+    }
+    const auto maximum_boost = std::max(
+        0.0, peak - continuous_torque_limits[index]);
+    const auto desired_boost = eligible ? maximum_boost : 0.0;
+    const auto maximum_change =
+        maximum_boost * dt_s / profile.positive_breakaway_ramp_s;
+    applied_boost_nm[index] += std::clamp(
+        desired_boost - applied_boost_nm[index],
+        -maximum_change, maximum_change);
+    torque_ff[index] = std::min(
+        peak, torque_ff[index] + applied_boost_nm[index]);
+  }
+}
+
+KinematicsPlan makeKinematicsPlan(
+    const Options& options,
+    wit::pinocchio::PinocchioKinematicsModel& kinematics,
+    const std::vector<double>& start) {
+  KinematicsPlan plan;
+  plan.target_kind = targetKind(options);
+  plan.start = start;
+  plan.start_pose = kinematics.forward(start);
+  plan.requested_pose = plan.start_pose;
+  wit::control::KinematicsIkResult ik;
+  if (plan.target_kind == KinematicsTargetKind::relative_pose) {
+    plan.requested_pose.translation[0] += options.dx_m;
+    plan.requested_pose.translation[1] += options.dy_m;
+    plan.requested_pose.translation[2] += options.dz_m;
+    ik = kinematics.solveTranslationOffset(
+        start, {options.dx_m, options.dy_m, options.dz_m});
+    plan.target = ik.position;
+    plan.ik_iterations = ik.iterations;
+  } else if (plan.target_kind == KinematicsTargetKind::absolute_pose) {
+    if (options.target_xyz.has_value()) {
+      plan.requested_pose.translation = *options.target_xyz;
+    }
+    if (options.target_rpy.has_value()) {
+      plan.requested_pose.rotation = rpyRotation(*options.target_rpy);
+    }
+    const auto translation_step =
+        posePositionError(plan.requested_pose, plan.start_pose);
+    const auto rotation_step =
+        poseOrientationError(plan.requested_pose, plan.start_pose);
+    if (translation_step <= 1.0e-12 && rotation_step <= 1.0e-12) {
+      throw std::runtime_error(
+          "absolute IK target is already the current pose");
+    }
+    ik = kinematics.solvePose(start, plan.requested_pose);
+    plan.target = ik.position;
+    plan.ik_iterations = ik.iterations;
+  } else if (plan.target_kind == KinematicsTargetKind::joint_target) {
+    plan.target = *options.joint_target;
+  } else {
+    plan.target.resize(start.size());
+    for (std::size_t index = 0; index < start.size(); ++index) {
+      plan.target[index] = start[index] + options.joint_delta->at(index);
+    }
+  }
+  if ((plan.target_kind == KinematicsTargetKind::relative_pose ||
+       plan.target_kind == KinematicsTargetKind::absolute_pose) &&
+      !ik.success) {
+    std::ostringstream message;
+    message << "IK did not converge after " << ik.iterations
+            << " iterations; SE(3) error=" << ik.error_norm;
+    throw std::runtime_error(message.str());
+  }
+  plan.target_pose = kinematics.forward(plan.target);
+  if (plan.target_kind == KinematicsTargetKind::joint_target ||
+      plan.target_kind == KinematicsTargetKind::joint_delta) {
+    plan.requested_pose = plan.target_pose;
+  }
+  const auto& profiles = wit::runtime::witAllJointProfiles();
+  for (std::size_t index = 0; index < plan.target.size(); ++index) {
+    const auto& limits = profiles.at(index).safety_limits;
+    if (plan.start[index] < limits.position_min ||
+        plan.start[index] > limits.position_max)
+    {
+      throw std::runtime_error(
+          "cycle start J" + std::to_string(index + 1) +
+          " is outside the configured joint limit");
+    }
+    if (options.cycle_waypoint_joints.has_value() &&
+        (options.cycle_waypoint_joints->at(index) < limits.position_min ||
+         options.cycle_waypoint_joints->at(index) > limits.position_max))
+    {
+      throw std::runtime_error(
+          "cycle waypoint J" + std::to_string(index + 1) +
+          " is outside the configured joint limit");
+    }
+    const auto step = options.cycle_waypoint_joints.has_value()
+        ? std::max(
+              std::abs(options.cycle_waypoint_joints->at(index) -
+                       plan.start[index]),
+              std::abs(plan.target[index] -
+                       options.cycle_waypoint_joints->at(index)))
+        : std::abs(plan.target[index] - plan.start[index]);
+    plan.max_joint_step_rad = std::max(plan.max_joint_step_rad, step);
+    if (plan.target[index] < limits.position_min ||
+        plan.target[index] > limits.position_max) {
+      throw std::runtime_error(
+          "target J" + std::to_string(index + 1) +
+          " is outside the configured joint limit");
+    }
+  }
+  if (options.mode != Mode::kinematics_console &&
+      plan.max_joint_step_rad > options.max_joint_step_rad) {
+    std::ostringstream message;
+    message << "target requires a " << plan.max_joint_step_rad
+            << " rad joint step, exceeding --max-joint-step "
+            << options.max_joint_step_rad;
+    throw std::runtime_error(message.str());
+  }
+  plan.peak_command_speed_rad_s = 0.0;
+  for (std::size_t index = 0; index < plan.target.size(); ++index) {
+    const auto segment_step = options.cycle_waypoint_joints.has_value()
+        ? std::max(
+              std::abs(options.cycle_waypoint_joints->at(index) -
+                       plan.start[index]),
+              std::abs(plan.target[index] -
+                       options.cycle_waypoint_joints->at(index)))
+        : std::abs(plan.target[index] - plan.start[index]);
+    const auto peak_speed =
+        1.875 * segment_step / options.move_duration_s;
+    plan.peak_command_speed_rad_s = std::max(
+        plan.peak_command_speed_rad_s, peak_speed);
+    if (options.kinematics_control_mode ==
+            KinematicsControlMode::position_velocity &&
+        options.mode != Mode::kinematics_console &&
+        peak_speed > jointVelocityLimit(options, index) + 1.0e-12) {
+      std::ostringstream message;
+      message << "J" << index + 1 << " quintic peak speed " << peak_speed
+              << " rad/s exceeds its POS_VEL limit "
+              << jointVelocityLimit(options, index)
+              << "; increase --move-duration-s";
+      throw std::runtime_error(message.str());
+    }
+  }
+  plan.cartesian_error_m = posePositionError(
+      plan.target_pose, plan.requested_pose);
+  plan.orientation_error_rad = poseOrientationError(
+      plan.target_pose, plan.requested_pose);
+  if (plan.cartesian_error_m > 0.0005 ||
+      plan.orientation_error_rad > 0.001) {
+    throw std::runtime_error("IK FK verification error exceeds 0.5 mm");
+  }
+  return plan;
+}
+
+const char* kinematicsModeName(KinematicsControlMode mode) {
+  return mode == KinematicsControlMode::position_velocity ? "POS_VEL" : "MIT";
+}
+
+void printKinematicsPlan(const Options& options, const KinematicsPlan& plan) {
+  const auto start_rpy = rotationRpy(plan.start_pose.rotation);
+  const auto target_rpy = rotationRpy(plan.target_pose.rotation);
+  std::cout << std::fixed << std::setprecision(6)
+            << (options.mode == Mode::kinematics_console
+                    ? "FK/IK plan (current hold remains enabled; target is not sent yet):\n"
+                    : "FK/IK plan (motors remain disabled):\n")
+            << "  mode: " << kinematicsModeName(options.kinematics_control_mode)
+            << "\n  target type: " << targetKindName(plan.target_kind)
+            << "\n  current XYZ [m]: [" << plan.start_pose.translation[0]
+            << ", " << plan.start_pose.translation[1] << ", "
+            << plan.start_pose.translation[2] << "]\n"
+            << "  target  XYZ [m]: [" << plan.target_pose.translation[0]
+            << ", " << plan.target_pose.translation[1] << ", "
+            << plan.target_pose.translation[2] << "]\n"
+            << "  current RPY [rad]: [" << start_rpy[0] << ", "
+            << start_rpy[1] << ", " << start_rpy[2] << "]\n"
+            << "  target  RPY [rad]: [" << target_rpy[0] << ", "
+            << target_rpy[1] << ", " << target_rpy[2] << "]\n"
+            << "  FK verification error: "
+            << plan.cartesian_error_m * 1000.0 << " mm\n"
+            << "  orientation verification error: "
+            << plan.orientation_error_rad << " rad\n"
+            << "  IK iterations: " << plan.ik_iterations << '\n';
+  for (std::size_t index = 0; index < plan.start.size(); ++index) {
+    std::cout << "  J" << index + 1 << ": " << plan.start[index]
+              << " -> " << plan.target[index]
+              << " rad (delta " << plan.target[index] - plan.start[index]
+              << ")\n";
+  }
+  std::cout << "  maximum joint step: " << plan.max_joint_step_rad << " rad\n";
+  if (options.posvel_jerk_limited_trajectory &&
+      options.kinematics_control_mode ==
+          KinematicsControlMode::position_velocity)
+  {
+    std::cout << "  trajectory: Ruckig jerk-limited S-curve\n";
+  }
+  else
+  {
+    std::cout << "  peak quintic joint speed: "
+              << plan.peak_command_speed_rad_s << " rad/s\n";
+  }
+}
+
+std::filesystem::path openKinematicsLog(
+    const Options& options, std::ofstream& output) {
+  std::filesystem::create_directories(options.log_dir);
+  const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  const auto mode = options.kinematics_control_mode ==
+                            KinematicsControlMode::position_velocity
+                        ? "posvel"
+                        : "mit";
+  const auto path = std::filesystem::path(options.log_dir) /
+                    ("witd_kinematics_" + std::string(mode) + "_" +
+                     std::to_string(stamp) + ".csv");
+  output.open(path);
+  if (!output) {
+    throw std::runtime_error("cannot create kinematics-test CSV log");
+  }
+  output << "elapsed_s,phase";
+  for (int motor = 1; motor <= 6; ++motor) {
+    output << ",j" << motor << "_target_rad,j" << motor
+           << "_command_rad,j" << motor
+           << "_actual_rad,j" << motor << "_v_rad_s,j" << motor
+           << "_tau_nm,j" << motor << "_model_gravity_nm,j" << motor
+           << "_pre_integral_ff_nm,j" << motor << "_hold_integral_nm,j"
+           << motor << "_final_ff_nm,j" << motor << "_ff_saturated,j"
+           << motor << "_mos_c,j" << motor << "_motor_c";
+  }
+  output << ",x_m,y_m,z_m\n";
+  return path;
+}
+
+void appendKinematicsLog(
+    std::ofstream& output, double elapsed, const std::string& phase,
+    const std::vector<double>& target,
+    const std::vector<double>& command,
+    const std::map<std::uint8_t, wit::runtime::RuntimeFeedback>& feedback,
+    const wit::control::CartesianPose& actual_pose,
+    const std::vector<double>& model_gravity,
+    const std::vector<double>& pre_integral_ff,
+    const std::vector<double>& hold_integral,
+    const std::vector<double>& final_ff,
+    const std::vector<double>& torque_limits) {
+  output << std::setprecision(9) << elapsed << ',' << phase;
+  for (std::uint8_t motor = 1; motor <= 6; ++motor) {
+    const auto found = feedback.find(motor);
+    if (found == feedback.end()) {
+      output << ',' << target[motor - 1] << ',' << command[motor - 1]
+             << ",,,,,,,,,,";
+      continue;
+    }
+    const auto index = static_cast<std::size_t>(motor - 1);
+    const auto saturated = std::abs(final_ff[index]) >=
+        torque_limits[index] - 1.0e-6;
+    output << ',' << target[motor - 1] << ',' << command[motor - 1] << ','
+           << found->second.motion.position << ','
+           << found->second.motion.velocity << ','
+           << found->second.motion.torque << ','
+           << model_gravity[index] << ',' << pre_integral_ff[index] << ','
+           << hold_integral[index] << ',' << final_ff[index] << ','
+           << (saturated ? 1 : 0) << ','
+           << found->second.motion.mos_temperature_c << ','
+           << found->second.motion.motor_temperature_c;
+  }
+  output << ',' << actual_pose.translation[0] << ','
+         << actual_pose.translation[1] << ','
+         << actual_pose.translation[2] << '\n';
+}
+
+double directionSafeBias(double requested, double model_torque) {
+  if (requested == 0.0 || model_torque == 0.0 ||
+      std::signbit(requested) != std::signbit(model_torque)) {
+    return 0.0;
+  }
+  return requested * std::min(1.0, std::abs(model_torque) / 2.0);
+}
+
+double maximumPositionError(
+    const std::vector<double>& expected,
+    const std::vector<double>& actual) {
+  double result = 0.0;
+  for (std::size_t index = 0; index < expected.size(); ++index) {
+    result = std::max(result, std::abs(expected[index] - actual[index]));
+  }
+  return result;
+}
+
+struct EndpointAccuracy {
+  double joint_error_rad{};
+  double position_error_m{};
+  double orientation_error_rad{};
+};
+
+// Commissioning acceptance for encoder-derived FK. Physical TCP accuracy
+// still requires an external measurement system.
+constexpr double kEndpointPositionToleranceM = 0.0002;
+
+EndpointAccuracy measureEndpoint(
+    wit::pinocchio::PinocchioKinematicsModel& kinematics,
+    const std::vector<double>& expected_joints,
+    const wit::control::CartesianPose& expected_pose,
+    const std::map<std::uint8_t, wit::runtime::RuntimeFeedback>& feedback) {
+  const auto actual_joints = armPositions(feedback);
+  const auto actual_pose = kinematics.forward(actual_joints);
+  return EndpointAccuracy{
+      maximumPositionError(expected_joints, actual_joints),
+      posePositionError(actual_pose, expected_pose),
+      poseOrientationError(actual_pose, expected_pose)};
+}
+
+bool endpointPassed(const EndpointAccuracy& accuracy) {
+  constexpr double joint_tolerance_rad = 0.01;
+  constexpr double orientation_tolerance_rad = 0.01;
+  return accuracy.joint_error_rad <= joint_tolerance_rad &&
+         accuracy.position_error_m <= kEndpointPositionToleranceM &&
+         accuracy.orientation_error_rad <= orientation_tolerance_rad;
+}
+
+void printEndpointAccuracy(
+    const char* label, const EndpointAccuracy& accuracy) {
+  std::cout << std::fixed << std::setprecision(6)
+            << label << ": max|qerr|=" << accuracy.joint_error_rad
+            << " rad, position_error="
+            << accuracy.position_error_m * 1000.0
+            << " mm, orientation_error="
+            << accuracy.orientation_error_rad << " rad, result="
+            << (endpointPassed(accuracy) ? "PASS" : "FAIL") << '\n';
+}
+
+void printJointRepeatability(
+    const char* label, const std::vector<double>& expected,
+    const std::vector<std::vector<double>>& samples) {
+  if (samples.empty()) return;
+  std::cout << label << " joint repeatability (" << samples.size()
+            << " samples):\n";
+  for (std::size_t joint = 0; joint < expected.size(); ++joint) {
+    double minimum = samples.front().at(joint);
+    double maximum = minimum;
+    double maximum_error = std::abs(minimum - expected[joint]);
+    for (const auto& sample : samples) {
+      minimum = std::min(minimum, sample.at(joint));
+      maximum = std::max(maximum, sample.at(joint));
+      maximum_error = std::max(
+          maximum_error, std::abs(sample.at(joint) - expected[joint]));
+    }
+    std::cout << "  J" << joint + 1
+              << ": span=" << std::fixed << std::setprecision(6)
+              << maximum - minimum << " rad, max|error|="
+              << maximum_error << " rad, range=[" << minimum << ", "
+              << maximum << "]\n";
+  }
+}
+
+int runFkPreview(const Options& options) {
+  wit::pinocchio::PinocchioKinematicsModel kinematics(
+      options.urdf_path, "end_link", 6);
+  const auto& joints = *options.fk_joints;
+  const auto profiles = wit::runtime::witArmJointProfiles();
+  for (std::size_t index = 0; index < joints.size(); ++index) {
+    const auto& limit = profiles[index].safety_limits;
+    if (joints[index] < limit.position_min ||
+        joints[index] > limit.position_max) {
+      throw std::invalid_argument(
+          "FK J" + std::to_string(index + 1) +
+          " is outside its configured joint limit");
+    }
+  }
+  const auto pose = kinematics.forward(joints);
+  const auto rpy = rotationRpy(pose.rotation);
+  constexpr double radians_to_degrees = 57.2957795130823208768;
+  std::cout << std::fixed << std::setprecision(9)
+            << "FK preview only; no serial/CAN device was opened.\n"
+            << "XYZ [m]: [" << pose.translation[0] << ", "
+            << pose.translation[1] << ", " << pose.translation[2]
+            << "]\nRPY [rad]: [" << rpy[0] << ", " << rpy[1] << ", "
+            << rpy[2] << "]\nRPY [deg]: ["
+            << rpy[0] * radians_to_degrees << ", "
+            << rpy[1] * radians_to_degrees << ", "
+            << rpy[2] * radians_to_degrees << "]\nRotation matrix:\n";
+  for (std::size_t row = 0; row < 3; ++row) {
+    std::cout << "  [";
+    for (std::size_t column = 0; column < 3; ++column) {
+      if (column != 0) std::cout << ", ";
+      std::cout << pose.rotation[row * 3 + column];
+    }
+    std::cout << "]\n";
+  }
+  return 0;
+}
+
+int runKinematicsTest(const Options& options) {
+  wit::runtime::RuntimeCore runtime(hardwareRuntimeConfig(options.rate_hz),
+                                    openHardware(options));
+  configureProfiles(runtime, false);
+  runtime.start();
+  try {
+    const auto prepared = runtime.probeDisabledFeedback(
+        wit::runtime::witArmMotorIds(),
+        std::chrono::milliseconds(options.probe_timeout_ms));
+    const auto measured_start = armPositions(prepared);
+    const bool prepare_cycle_start = options.zero_cycle_start ||
+        options.cycle_start_joints.has_value();
+    const auto cycle_start = options.cycle_start_joints.has_value()
+        ? *options.cycle_start_joints
+        : (options.zero_cycle_start
+              ? std::vector<double>(6, 0.0)
+              : measured_start);
+    wit::pinocchio::PinocchioKinematicsModel kinematics(
+        options.urdf_path, "end_link", 6);
+    const auto plan = makeKinematicsPlan(options, kinematics, cycle_start);
+    const bool endpoint_trim_enabled =
+        (options.kinematics_control_mode == KinematicsControlMode::mit &&
+         options.mit_endpoint_trim) ||
+        (options.kinematics_control_mode ==
+             KinematicsControlMode::position_velocity &&
+         options.posvel_endpoint_trim);
+    const auto endpoint_trim_gain =
+        options.kinematics_control_mode == KinematicsControlMode::mit
+            ? options.mit_endpoint_trim_gain
+            : options.posvel_endpoint_trim_gain;
+    const auto endpoint_trim_limit_rad =
+        options.kinematics_control_mode == KinematicsControlMode::mit
+            ? options.mit_endpoint_trim_limit_rad
+            : options.posvel_endpoint_trim_limit_rad;
+    const auto posvel_trim_axis = [&](std::size_t index)
+    {
+      const auto motor_id = static_cast<std::uint8_t>(index + 1);
+      return std::find(options.posvel_trim_motor_ids.begin(),
+                       options.posvel_trim_motor_ids.end(),
+                       motor_id) != options.posvel_trim_motor_ids.end();
+    };
+    printKinematicsPlan(options, plan);
+    if (options.kinematics_control_mode == KinematicsControlMode::mit) {
+      std::cout << "  per-axis MIT Kp: [";
+      for (std::size_t index = 0; index < 6; ++index) {
+        if (index != 0) std::cout << ", ";
+        std::cout << mitKp(options, index);
+      }
+      std::cout << "]\n  per-axis MIT Kd: [";
+      for (std::size_t index = 0; index < 6; ++index) {
+        if (index != 0) std::cout << ", ";
+        std::cout << mitKd(options, index);
+      }
+      std::cout << "]\n  repeat cycles: " << options.repeat_cycles
+                << (options.zero_cycle_start
+                        ? ", fixed cycle start: joint zero\n"
+                        : (options.cycle_start_joints.has_value()
+                              ? ", fixed non-zero cycle start\n"
+                              : "\n"));
+      if (options.cycle_waypoint_joints.has_value())
+      {
+        std::cout << "  cycle waypoint [rad]: [";
+        for (std::size_t index = 0; index < 6; ++index)
+        {
+          if (index != 0) std::cout << ", ";
+          std::cout << options.cycle_waypoint_joints->at(index);
+        }
+        std::cout << "]\n";
+      }
+      if (options.mit_endpoint_trim)
+      {
+        std::cout << "  endpoint iterative learning: gain="
+                  << options.mit_endpoint_trim_gain
+                  << " per cycle, limit="
+                  << options.mit_endpoint_trim_limit_rad << " rad\n";
+        if (options.mit_endpoint_fine_trim_rate > 0.0)
+        {
+          std::cout << "  experimental settle fine trim: rate="
+                    << options.mit_endpoint_fine_trim_rate
+                    << " 1/s after "
+                    << options.mit_endpoint_fine_trim_delay_s << " s\n";
+        }
+        else
+        {
+          std::cout << "  experimental settle fine trim: disabled\n";
+        }
+        if (options.mit_start_trim.has_value() ||
+            options.mit_target_trim.has_value())
+        {
+          std::cout << "  initial endpoint trims loaded from commissioning "
+                       "profile\n";
+        }
+      }
+      if (options.mit_tau_scales_start.has_value() &&
+          options.mit_tau_scales.has_value()) {
+        std::cout << "  MIT tau scales zero -> target: [";
+        for (std::size_t index = 0; index < 6; ++index) {
+          if (index != 0) std::cout << ", ";
+          std::cout << options.mit_tau_scales_start->at(index)
+                    << "->" << options.mit_tau_scales->at(index);
+        }
+        std::cout << "]\n";
+      }
+      if (options.mit_torque_biases_nm.has_value()) {
+        std::cout << "  MIT static torque biases [N*m]: [";
+        for (std::size_t index = 0; index < 6; ++index) {
+          if (index != 0) std::cout << ", ";
+          std::cout << options.mit_torque_biases_nm->at(index);
+        }
+        std::cout << "]\n";
+      }
+      std::cout << "  MIT directional torque biases negative/positive [N*m]: [";
+      const auto& negative_biases = mitNegativeDirectionBiases(options);
+      const auto& positive_biases = mitPositiveDirectionBiases(options);
+      for (std::size_t index = 0; index < 6; ++index) {
+        if (index != 0) std::cout << ", ";
+        std::cout << negative_biases[index] << "/"
+                  << positive_biases[index];
+      }
+      std::cout << "]\n";
+    }
+    else if (options.posvel_endpoint_trim)
+    {
+      std::cout << "  POS_VEL endpoint iterative learning: gain="
+                << options.posvel_endpoint_trim_gain
+                << " per cycle, limit="
+                << options.posvel_endpoint_trim_limit_rad
+                << " rad, deadband="
+                << options.posvel_endpoint_trim_deadband_rad << " rad\n";
+      std::cout << "  POS_VEL trim motors: [";
+      for (std::size_t index = 0;
+           index < options.posvel_trim_motor_ids.size(); ++index)
+      {
+        if (index != 0) std::cout << ", ";
+        std::cout << "J" << static_cast<int>(
+            options.posvel_trim_motor_ids[index]);
+      }
+      std::cout << "]\n";
+      if (options.posvel_start_trim.has_value() ||
+          options.posvel_target_trim.has_value())
+      {
+        std::cout << "  initial POS_VEL endpoint trims loaded from "
+                     "commissioning profile\n";
+      }
+    }
+
+    if (!options.confirm_kinematics_test) {
+      runtime.shutdown();
+      std::cout << "Preview complete: all J1-J6 remained disabled.\n"
+                << "Inspect the plan, support the arm, clear the workspace, "
+                   "then rerun with --confirm-kinematics-test.\n";
+      return 0;
+    }
+
+    const auto profiles = wit::runtime::witArmJointProfiles();
+    std::unique_ptr<wit::pinocchio::PinocchioGravityModel> gravity_model;
+    std::unique_ptr<wit::control::GravityFeedforwardController> feedforward;
+    const auto gravity_config = wit::runtime::witGravityControllerConfig();
+    if (options.kinematics_control_mode == KinematicsControlMode::mit) {
+      gravity_model =
+          std::make_unique<wit::pinocchio::PinocchioGravityModel>(
+              options.urdf_path);
+      feedforward =
+          std::make_unique<wit::control::GravityFeedforwardController>(
+              gravity_config.torque_limits, gravity_config.j4_index);
+    }
+
+    for (std::size_t index = 0; index < 6; ++index) {
+      const auto motor_id = static_cast<std::uint8_t>(index + 1);
+      if (options.kinematics_control_mode ==
+          KinematicsControlMode::position_velocity) {
+        runtime.sendPositionVelocity(
+            motor_id, measured_start[index],
+            jointVelocityLimit(options, index));
+      } else {
+        wit::core::JointCommand command;
+        command.motor_id = motor_id;
+        command.mode = wit::core::ControlMode::mit;
+        command.position = measured_start[index];
+        command.velocity = 0.0;
+        command.kp = mitKp(options, index);
+        command.kd = mitKd(options, index);
+        command.torque_ff = 0.0;
+        runtime.sendMit(motor_id, command, profiles[index].wire_limits);
+      }
+    }
+
+    std::ofstream log;
+    const auto log_path = openKinematicsLog(options, log);
+    std::cout << "Executing " << kinematicsModeName(
+        options.kinematics_control_mode) << " outbound-and-return test at "
+              << options.rate_hz << " Hz. CSV: " << log_path << '\n';
+    std::cout << "No collision checker is active. With --exit-policy home, "
+                 "the first Ctrl+C returns J1-J6 to zero; a second Ctrl+C "
+                 "disables immediately.\n";
+
+    runtime.activate(filteredEnableOrder(wit::runtime::witArmMotorIds()));
+    interrupted.store(false);
+    termination_signals.store(0);
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+    const auto execution_started = std::chrono::steady_clock::now();
+    const auto period = std::chrono::duration<double>(1.0 / options.rate_hz);
+    auto next_report = execution_started;
+    std::vector<int> last_mit_direction(6, 0);
+    std::vector<double> applied_mit_direction_bias_nm(6, 0.0);
+    std::vector<double> mit_hold_integral_nm(6, 0.0);
+    // Endpoint trim is learned across cycles. Motion phases interpolate the
+    // two endpoint trims so neither control mode receives a command step.
+    std::vector<double> start_trim =
+        options.kinematics_control_mode == KinematicsControlMode::mit
+            ? options.mit_start_trim.value_or(std::vector<double>(6, 0.0))
+            : options.posvel_start_trim.value_or(
+                  std::vector<double>(6, 0.0));
+    std::vector<double> target_trim =
+        options.kinematics_control_mode == KinematicsControlMode::mit
+            ? options.mit_target_trim.value_or(std::vector<double>(6, 0.0))
+            : options.posvel_target_trim.value_or(
+                  std::vector<double>(6, 0.0));
+
+    auto run_phase = [&](const std::string& phase,
+                         const std::vector<double>& from,
+                         const std::vector<double>& to,
+                         double duration) -> bool {
+      const wit::control::MinimumJerkTransition transition(
+          from, to, duration);
+      const bool trim_enabled = endpoint_trim_enabled;
+      const bool at_target_endpoint = trim_enabled &&
+          phase.find("target_settle") != std::string::npos;
+      const bool at_start_endpoint = trim_enabled &&
+          options.cycle_start_joints.has_value() &&
+          (phase.find("start_settle") != std::string::npos ||
+           phase.find("cycle_start_prepare_settle") != std::string::npos);
+      std::vector<double> position_trim(6, 0.0);
+      std::vector<double> positive_breakaway_elapsed_s(6, 0.0);
+      std::vector<double> positive_breakaway_boost_nm(6, 0.0);
+      const auto phase_started = std::chrono::steady_clock::now();
+      auto next_cycle = phase_started;
+      while (!interrupted.load()) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto phase_elapsed =
+            std::chrono::duration<double>(now - phase_started).count();
+        const auto transition_sample = transition.sample(phase_elapsed);
+        const auto& target = transition_sample.position;
+        const auto& target_velocity = transition_sample.velocity;
+
+        const auto state = runtime.state();
+        if (state == wit::runtime::RuntimeState::fault) {
+          throw std::runtime_error("kinematics-test fault: " + runtime.fault());
+        }
+        const auto feedback = runtime.feedbackSnapshot();
+        const auto actual = armPositions(feedback);
+        const auto normalized_time = duration > 0.0
+            ? std::clamp(phase_elapsed / duration, 0.0, 1.0)
+            : 1.0;
+        const auto blend = normalized_time * normalized_time * normalized_time *
+            (10.0 - 15.0 * normalized_time +
+             6.0 * normalized_time * normalized_time);
+        const auto interpolate_trim = [&](double from_weight,
+                                          double to_weight)
+        {
+          for (std::size_t index = 0; index < position_trim.size(); ++index)
+          {
+            position_trim[index] =
+                start_trim[index] * from_weight +
+                target_trim[index] * to_weight;
+          }
+        };
+        if (at_target_endpoint)
+        {
+          position_trim = target_trim;
+        }
+        else if (at_start_endpoint)
+        {
+          position_trim = start_trim;
+        }
+        else if (trim_enabled &&
+                 phase.find("outbound_to_waypoint") != std::string::npos)
+        {
+          interpolate_trim(1.0 - 0.5 * blend, 0.5 * blend);
+        }
+        else if (trim_enabled &&
+                 phase.find("outbound_to_target") != std::string::npos)
+        {
+          interpolate_trim(0.5 * (1.0 - blend), 0.5 * (1.0 + blend));
+        }
+        else if (trim_enabled &&
+                 phase.find("return_to_waypoint") != std::string::npos)
+        {
+          interpolate_trim(0.5 * blend, 1.0 - 0.5 * blend);
+        }
+        else if (trim_enabled &&
+                 phase.find("return_to_start") != std::string::npos)
+        {
+          interpolate_trim(0.5 * (1.0 + blend), 0.5 * (1.0 - blend));
+        }
+        else if (trim_enabled && phase.find("outbound") != std::string::npos)
+        {
+          interpolate_trim(1.0 - blend, blend);
+        }
+        else if (trim_enabled && phase.find("return") != std::string::npos)
+        {
+          interpolate_trim(blend, 1.0 - blend);
+        }
+        if (options.kinematics_control_mode == KinematicsControlMode::mit &&
+            options.mit_endpoint_fine_trim_rate > 0.0 &&
+            (at_target_endpoint || at_start_endpoint) &&
+            phase_elapsed >= options.mit_endpoint_fine_trim_delay_s)
+        {
+          auto& learned_trim = at_target_endpoint
+              ? target_trim
+              : start_trim;
+          constexpr double feedback_deadband_rad = 0.0002;
+          const auto trim_dt = 1.0 / options.rate_hz;
+          for (std::size_t index = 0; index < learned_trim.size(); ++index)
+          {
+            const auto error = target[index] - actual[index];
+            if (std::abs(error) <= feedback_deadband_rad) continue;
+            const auto& limits = profiles[index].safety_limits;
+            const auto lower_trim = std::max(
+                -endpoint_trim_limit_rad,
+                limits.position_min - target[index]);
+            const auto upper_trim = std::min(
+                endpoint_trim_limit_rad,
+                limits.position_max - target[index]);
+            learned_trim[index] = std::clamp(
+                learned_trim[index] +
+                    options.mit_endpoint_fine_trim_rate * error * trim_dt,
+                lower_trim, upper_trim);
+          }
+          position_trim = learned_trim;
+        }
+        if (options.kinematics_control_mode ==
+            KinematicsControlMode::position_velocity)
+        {
+          for (std::size_t index = 0; index < position_trim.size(); ++index)
+          {
+            if (!posvel_trim_axis(index)) position_trim[index] = 0.0;
+          }
+        }
+        const auto execution_elapsed =
+            std::chrono::duration<double>(now - execution_started).count();
+
+        std::vector<double> model_gravity(6, 0.0);
+        std::vector<double> torque_ff(6, 0.0);
+        std::vector<double> pre_integral_ff(6, 0.0);
+        if (options.kinematics_control_mode == KinematicsControlMode::mit) {
+          std::vector<double> model_position(
+              gravity_model->degreesOfFreedom(), 0.0);
+          std::copy(actual.begin(), actual.end(), model_position.begin());
+          const auto full_gravity = gravity_model->gravity(model_position);
+          std::copy(
+              full_gravity.begin(), full_gravity.begin() + 6,
+              model_gravity.begin());
+          const auto ramp = std::clamp(execution_elapsed / 1.0, 0.0, 1.0);
+          auto scales = mitTauScales(options);
+          if (options.mit_tau_scales_start.has_value()) {
+            double numerator = 0.0;
+            double denominator = 0.0;
+            for (std::size_t index = 0; index < 6; ++index) {
+              const auto delta = plan.target[index] - plan.start[index];
+              numerator += (target[index] - plan.start[index]) * delta;
+              denominator += delta * delta;
+            }
+            const auto progress = denominator > 1.0e-12
+                ? std::clamp(numerator / denominator, 0.0, 1.0)
+                : 0.0;
+            for (std::size_t index = 0; index < 6; ++index) {
+              scales[index] = options.mit_tau_scales_start->at(index) +
+                  (scales[index] -
+                   options.mit_tau_scales_start->at(index)) * progress;
+            }
+          }
+          for (auto& scale : scales) scale *= ramp;
+          torque_ff = feedforward->compute(
+              model_gravity, scales, 0.0, 0.0);
+          addMitTorqueBiases(
+              options, ramp, gravity_config.torque_limits, torque_ff);
+          updateMitDirectionalTorqueBiases(
+              options, target_velocity, 1.0 / options.rate_hz,
+              gravity_config.torque_limits, last_mit_direction,
+              applied_mit_direction_bias_nm, torque_ff);
+          pre_integral_ff = torque_ff;
+          updateMitHoldIntegral(
+              target, actual, target_velocity, 1.0 / options.rate_hz,
+              gravity_config.torque_limits, mit_hold_integral_nm, torque_ff);
+          applyMitPositiveBreakaway(
+              target, actual, target_velocity, 1.0 / options.rate_hz,
+              positive_breakaway_elapsed_s, positive_breakaway_boost_nm,
+              gravity_config.torque_limits, torque_ff);
+        }
+
+        auto command_position = target;
+        for (std::size_t index = 0; index < command_position.size(); ++index)
+        {
+          command_position[index] += position_trim[index];
+        }
+        for (std::size_t index = 0; index < 6; ++index) {
+          const auto motor_id = static_cast<std::uint8_t>(index + 1);
+          if (options.kinematics_control_mode ==
+              KinematicsControlMode::position_velocity) {
+            runtime.sendPositionVelocity(
+                motor_id, command_position[index],
+                jointVelocityLimit(options, index));
+          } else {
+            wit::core::JointCommand command;
+            command.motor_id = motor_id;
+            command.mode = wit::core::ControlMode::mit;
+            command.position = command_position[index];
+            command.velocity = target_velocity[index];
+            command.kp = mitKp(options, index);
+            command.kd = mitKd(options, index);
+            command.torque_ff = torque_ff[index];
+            runtime.sendMit(motor_id, command, profiles[index].wire_limits);
+          }
+        }
+        runtime.heartbeat(now);
+        const auto actual_pose = kinematics.forward(actual);
+        appendKinematicsLog(
+            log, execution_elapsed, phase, target, command_position,
+            feedback, actual_pose,
+            model_gravity, pre_integral_ff, mit_hold_integral_nm, torque_ff,
+            gravity_config.torque_limits);
+        if (now >= next_report) {
+          std::cout << "t=" << std::fixed << std::setprecision(3)
+                    << execution_elapsed << "s phase=" << phase
+                    << std::setprecision(6) << " max|qerr|="
+                    << maximumPositionError(target, actual) << " rad XYZ=["
+                    << actual_pose.translation[0] << ","
+                    << actual_pose.translation[1] << ","
+                    << actual_pose.translation[2] << "]\n";
+          log.flush();
+          next_report = now + std::chrono::milliseconds(500);
+        }
+        if (phase_elapsed >= duration) return true;
+        next_cycle += std::chrono::duration_cast<
+            std::chrono::steady_clock::duration>(period);
+        std::this_thread::sleep_until(next_cycle);
+      }
+      return false;
+    };
+
+    // Learn a bounded command offset once per completed endpoint. Keeping the
+    // offset fixed during settling avoids chasing encoder quantization and
+    // static-friction transitions at the 200 Hz command rate.
+    auto learn_endpoint_trim = [&](std::vector<double>& learned_trim,
+                                   const std::vector<double>& expected,
+                                   const std::vector<double>& actual)
+    {
+      if (!endpoint_trim_enabled) return;
+      for (std::size_t index = 0; index < learned_trim.size(); ++index)
+      {
+        if (options.kinematics_control_mode ==
+                KinematicsControlMode::position_velocity &&
+            !posvel_trim_axis(index))
+        {
+          continue;
+        }
+        const auto& limits = profiles[index].safety_limits;
+        const auto error = expected[index] - actual[index];
+        if (options.kinematics_control_mode ==
+                KinematicsControlMode::position_velocity &&
+            std::abs(error) <= options.posvel_endpoint_trim_deadband_rad)
+        {
+          continue;
+        }
+        const auto lower_trim = std::max(
+            -endpoint_trim_limit_rad,
+            limits.position_min - expected[index]);
+        const auto upper_trim = std::min(
+            endpoint_trim_limit_rad,
+            limits.position_max - expected[index]);
+        learned_trim[index] = std::clamp(
+            learned_trim[index] + endpoint_trim_gain * error,
+            lower_trim, upper_trim);
+      }
+    };
+
+    bool complete = run_phase(
+        "startup_hold", measured_start, measured_start, 1.0);
+    if (complete && prepare_cycle_start) {
+      complete = run_phase(
+          "approach_cycle_start", measured_start, plan.start,
+          options.move_duration_s);
+      complete = complete && run_phase(
+          "cycle_start_prepare_settle", plan.start, plan.start,
+          options.settle_s);
+      // Do not learn A from the initial zero->A approach. Its friction and
+      // cable direction differ from the repeated B->A return being tuned.
+    }
+    EndpointAccuracy target_accuracy;
+    EndpointAccuracy return_accuracy;
+    std::vector<std::vector<double>> target_samples;
+    std::vector<std::vector<double>> start_samples;
+    bool all_endpoints_passed = true;
+    bool final_target_passed = false;
+    bool final_start_passed = false;
+    for (int cycle = 1;
+         complete && cycle <= options.repeat_cycles; ++cycle) {
+      const auto prefix = "cycle_" + std::to_string(cycle) + "_";
+      if (options.cycle_waypoint_joints.has_value())
+      {
+        complete = run_phase(
+            prefix + "outbound_to_waypoint", plan.start,
+            *options.cycle_waypoint_joints, options.move_duration_s);
+        complete = complete && run_phase(
+            prefix + "outbound_to_target", *options.cycle_waypoint_joints,
+            plan.target, options.move_duration_s);
+      }
+      else
+      {
+        complete = run_phase(
+            prefix + "outbound", plan.start, plan.target,
+            options.move_duration_s);
+      }
+      complete = complete && run_phase(
+          prefix + "target_settle", plan.target, plan.target,
+          options.settle_s);
+      if (complete) {
+        const auto feedback = runtime.feedbackSnapshot();
+        const auto actual = armPositions(feedback);
+        target_samples.push_back(actual);
+        target_accuracy = measureEndpoint(
+            kinematics, plan.target, plan.target_pose, feedback);
+        const auto label = "Cycle " + std::to_string(cycle) +
+                           " target acceptance";
+        printEndpointAccuracy(label.c_str(), target_accuracy);
+        all_endpoints_passed =
+            all_endpoints_passed && endpointPassed(target_accuracy);
+        final_target_passed = endpointPassed(target_accuracy);
+        learn_endpoint_trim(target_trim, plan.target, actual);
+        if (endpoint_trim_enabled)
+        {
+          std::cout << "  next-cycle target trim [rad]: [";
+          for (std::size_t index = 0; index < target_trim.size(); ++index)
+          {
+            if (index != 0) std::cout << ", ";
+            std::cout << target_trim[index];
+          }
+          std::cout << "]\n";
+        }
+      }
+      if (complete && options.cycle_waypoint_joints.has_value())
+      {
+        complete = run_phase(
+            prefix + "return_to_waypoint", plan.target,
+            *options.cycle_waypoint_joints, options.move_duration_s);
+        complete = complete && run_phase(
+            prefix + "return_to_start", *options.cycle_waypoint_joints,
+            plan.start, options.move_duration_s);
+      }
+      else if (complete)
+      {
+        complete = run_phase(
+            prefix + "return", plan.target, plan.start,
+            options.move_duration_s);
+      }
+      complete = complete && run_phase(
+          prefix + "start_settle", plan.start, plan.start,
+          options.settle_s);
+      if (complete) {
+        const auto feedback = runtime.feedbackSnapshot();
+        const auto actual = armPositions(feedback);
+        start_samples.push_back(actual);
+        return_accuracy = measureEndpoint(
+            kinematics, plan.start, plan.start_pose, feedback);
+        const auto label = "Cycle " + std::to_string(cycle) +
+                           " zero acceptance";
+        printEndpointAccuracy(label.c_str(), return_accuracy);
+        all_endpoints_passed =
+            all_endpoints_passed && endpointPassed(return_accuracy);
+        final_start_passed = endpointPassed(return_accuracy);
+        learn_endpoint_trim(start_trim, plan.start, actual);
+        if (endpoint_trim_enabled)
+        {
+          std::cout << "  next-cycle start trim [rad]: [";
+          for (std::size_t index = 0; index < start_trim.size(); ++index)
+          {
+            if (index != 0) std::cout << ", ";
+            std::cout << start_trim[index];
+          }
+          std::cout << "]\n";
+        }
+      }
+    }
+
+    if (!complete && options.exit_policy == ExitPolicy::return_home &&
+        termination_signals.load() == 1 &&
+        runtime.state() == wit::runtime::RuntimeState::active) {
+      try {
+        interrupted.store(false);
+        wit::runtime::ReturnHomeOptions exit_options;
+        exit_options.motor_ids = wit::runtime::witArmMotorIds();
+        exit_options.home_positions.assign(6, 0.0);
+        exit_options.velocity_limits_rad_s.assign(
+            6, options.safe_home_velocity_limit_rad_s);
+        exit_options.update_rate_hz = options.rate_hz;
+        exit_options.disable_after = true;
+        const auto result =
+            wit::runtime::ControlledExitExecutor(runtime).returnHome(
+                exit_options,
+                [] { return termination_signals.load() >= 2; });
+        std::cout << (result.aborted
+            ? "Second Ctrl+C: safe-home aborted; J1-J6 disabled.\n"
+            : "Interrupted test returned J1-J6 to zero and disabled.\n");
+      } catch (const std::exception& error) {
+        std::cerr << "Interrupted-test safe-home failed: " << error.what()
+                  << "; disabling J1-J6.\n";
+      }
+    }
+    if (complete && options.exit_policy == ExitPolicy::return_home &&
+        runtime.state() == wit::runtime::RuntimeState::active)
+    {
+      wit::runtime::ReturnHomeOptions exit_options;
+      exit_options.motor_ids = wit::runtime::witArmMotorIds();
+      exit_options.home_positions.assign(6, 0.0);
+      exit_options.velocity_limits_rad_s.assign(
+          6, options.safe_home_velocity_limit_rad_s);
+      exit_options.update_rate_hz = options.rate_hz;
+      exit_options.disable_after = true;
+      const auto result =
+          wit::runtime::ControlledExitExecutor(runtime).returnHome(
+              exit_options,
+              [] { return termination_signals.load() >= 2; });
+      std::cout << (result.aborted
+          ? "Final safe-home aborted; J1-J6 disabled.\n"
+          : "Final safe-home returned J1-J6 to zero and disabled.\n");
+    }
+    runtime.shutdown();
+    log.flush();
+    if (!complete) {
+      std::cout << "Kinematics test interrupted; J1-J6 were disabled.\n"
+                << "CSV saved: " << log_path << '\n';
+      return 130;
+    }
+    const auto metrics = runtime.loopMetrics();
+    printJointRepeatability("IK target", plan.target, target_samples);
+    printJointRepeatability("Joint zero", plan.start, start_samples);
+    const bool endpoint_acceptance = endpoint_trim_enabled
+        ? (final_target_passed && final_start_passed)
+        : all_endpoints_passed;
+    const bool accuracy_passed = endpoint_acceptance &&
+        static_cast<int>(target_samples.size()) == options.repeat_cycles &&
+        static_cast<int>(start_samples.size()) == options.repeat_cycles;
+    std::cout << "Kinematics lifecycle completed and J1-J6 were disabled.\n"
+              << "measured_rate_hz=" << std::fixed << std::setprecision(3)
+              << metrics.measured_rate_hz
+              << " deadline_misses=" << metrics.deadline_misses << '\n'
+              << "CSV saved: " << log_path << '\n'
+              << "Precision acceptance: "
+              << (accuracy_passed ? "PASS" : "FAIL") << '\n';
+    return accuracy_passed ? 0 : 2;
+  } catch (...) {
+    runtime.shutdown();
+    throw;
+  }
+}
+
+std::vector<double> parseConsoleNumbers(
+    std::istringstream& input, const std::string& first_value = {}) {
+  std::vector<double> values;
+  if (!first_value.empty()) {
+    std::size_t consumed = 0;
+    const auto value = std::stod(first_value, &consumed);
+    if (consumed != first_value.size() || !std::isfinite(value)) {
+      throw std::invalid_argument("invalid numeric value: " + first_value);
+    }
+    values.push_back(value);
+  }
+  double value = 0.0;
+  while (input >> value) {
+    if (!std::isfinite(value)) {
+      throw std::invalid_argument("all target values must be finite");
+    }
+    values.push_back(value);
+  }
+  if (!input.eof()) {
+    throw std::invalid_argument("target contains a non-numeric value");
+  }
+  return values;
+}
+
+Options consoleTargetOptions(const Options& base, const std::string& line) {
+  constexpr double degrees_to_radians =
+      0.01745329251994329576923690768489;
+  Options target = base;
+  target.joint_target.reset();
+  target.joint_delta.reset();
+  target.target_xyz.reset();
+  target.target_rpy.reset();
+  target.relative_xyz_explicit = false;
+
+  std::istringstream input(line);
+  std::string command;
+  input >> command;
+  if (command.empty()) {
+    throw std::invalid_argument("empty command");
+  }
+
+  std::vector<double> values;
+  if (command == "j" || command == "joint") {
+    values = parseConsoleNumbers(input);
+    if (values.size() != 6) {
+      throw std::invalid_argument(
+          "joint command requires 6 joint angles in degrees");
+    }
+    for (auto& value : values) value *= degrees_to_radians;
+    target.joint_target = std::move(values);
+    return target;
+  }
+  if (command == "jr" || command == "joint-rad") {
+    values = parseConsoleNumbers(input);
+    if (values.size() != 6) {
+      throw std::invalid_argument(
+          "joint-rad command requires 6 joint angles in radians");
+    }
+    target.joint_target = std::move(values);
+    return target;
+  }
+  if (command == "d" || command == "delta") {
+    values = parseConsoleNumbers(input);
+    if (values.size() != 3) {
+      throw std::invalid_argument("delta command requires dx dy dz in metres");
+    }
+    const auto distance = std::sqrt(
+        values[0] * values[0] + values[1] * values[1] +
+        values[2] * values[2]);
+    if (distance <= 0.0 || distance > 0.020) {
+      throw std::invalid_argument(
+          "delta XYZ distance must be in (0, 0.020] metres");
+    }
+    target.dx_m = values[0];
+    target.dy_m = values[1];
+    target.dz_m = values[2];
+    target.relative_xyz_explicit = true;
+    return target;
+  }
+
+  if (command == "p" || command == "pose") {
+    values = parseConsoleNumbers(input);
+  } else {
+    // Three bare values are XYZ. Six bare values are J1..J6 in degrees.
+    // A six-value Cartesian pose must use the explicit p/pose prefix.
+    values = parseConsoleNumbers(input, command);
+    if (values.size() == 6) {
+      for (auto& value : values) value *= degrees_to_radians;
+      target.joint_target = std::move(values);
+      return target;
+    }
+  }
+  if (values.size() != 3 && values.size() != 6) {
+    if (values.size() == 7) {
+      throw std::invalid_argument(
+          "FK/IK accepts J1..J6 only; J7 is the gripper. "
+          "Enter six joint angles, or add separate gripper control later");
+    }
+    throw std::invalid_argument(
+        "pose requires x y z or x y z roll pitch yaw; RPY is in degrees");
+  }
+  target.target_xyz = std::array<double, 3>{
+      values[0], values[1], values[2]};
+  if (values.size() == 6) {
+    target.target_rpy = std::array<double, 3>{
+        values[3] * degrees_to_radians,
+        values[4] * degrees_to_radians,
+        values[5] * degrees_to_radians};
+  }
+  return target;
+}
+
+void printKinematicsConsoleHelp() {
+  std::cout
+      << "\nWIT interactive FK/IK commands:\n"
+      << "  state                         current joints and FK\n"
+      << "  j J1 J2 J3 J4 J5 J6          absolute joints [degrees]\n"
+      << "  J1 J2 J3 J4 J5 J6            same; bare 6 values are joints\n"
+      << "  jr J1 J2 J3 J4 J5 J6         absolute joints [radians]\n"
+      << "  x y z                         IK position [metres], keep orientation\n"
+      << "  p x y z                       IK position, keep orientation\n"
+      << "  p x y z roll pitch yaw        IK pose [metres, degrees]\n"
+      << "  d dx dy dz                    relative XYZ step [metres]\n"
+      << "  g POSITION                    J7 gripper motor target [rad]\n"
+      << "  grasp                         J7 close toward 0 rad until contact\n"
+      << "  home                          slow minimum-jerk return to zero; keep enabled\n"
+      << "  help                          show this help\n"
+      << "  z                             safe-home, disable, return to upper menu\n"
+      << "  q                             safe-home, disable, exit the program\n"
+      << "  stop                          immediate disable and exit without motion\n"
+      << "  Ctrl+C                        first: safe-home and disable; second: immediate disable\n"
+      << "Each accepted target is previewed first. Type y before it moves.\n"
+      << "Absolute joint and IK targets may span the configured URDF range; "
+         "motion time is automatically extended to respect the joint "
+         "velocity limits.\n"
+      << "Absolute IK follows a joint-space planned path, not a Cartesian "
+         "straight line. Relative d steps remain <=20 mm.\n\n";
+}
+
+int runKinematicsConsole(const Options& options) {
+  wit::runtime::RuntimeCore runtime(hardwareRuntimeConfig(options.rate_hz),
+                                    openHardware(options));
+  std::atomic_bool keep_heartbeat{false};
+  std::thread heartbeat_thread;
+  std::unique_ptr<wit::runtime::WitdService> read_only_service;
+  std::unique_ptr<wit::runtime::LocalRpcServer> read_only_server;
+  std::exception_ptr read_only_rpc_error;
+  std::atomic_bool read_only_rpc_failed{false};
+  std::thread read_only_rpc_thread;
+  // The arm trajectory still controls J1--J6 only, but J7 is configured and
+  // probed here so a grasp workflow can command the gripper through the same
+  // hardware-owning runtime instead of opening a second serial connection.
+  configureProfiles(runtime, true);
+  runtime.start();
+  try {
+    const std::vector<std::uint8_t> console_motor_ids{1, 2, 3, 4, 5, 6, 7};
+    const auto prepared = runtime.probeDisabledFeedback(
+        console_motor_ids,
+        std::chrono::milliseconds(options.probe_timeout_ms));
+    const auto initial = armPositions(prepared);
+    const auto initial_gripper = prepared.at(7).motion.position;
+    wit::pinocchio::PinocchioKinematicsModel kinematics(
+        options.urdf_path, "end_link", 6);
+    const auto initial_pose = kinematics.forward(initial);
+    std::cout << std::fixed << std::setprecision(6)
+              << "WIT interactive kinematics console\n"
+              << "  mode=" << kinematicsModeName(options.kinematics_control_mode)
+              << " rate=" << options.rate_hz << " Hz\n"
+              << "  current XYZ [m]=[" << initial_pose.translation[0] << ", "
+              << initial_pose.translation[1] << ", "
+              << initial_pose.translation[2] << "]\n";
+    if (options.posvel_cartesian_trim)
+    {
+      std::cout
+          << "  POS_VEL Cartesian endpoint trim: "
+          << options.posvel_cartesian_trim_rate_hz << " Hz, gain="
+          << options.posvel_cartesian_trim_gain << ", step<="
+          << options.posvel_cartesian_trim_step_rad << " rad, total<="
+          << options.posvel_cartesian_trim_limit_rad << " rad, deadband="
+          << options.posvel_cartesian_trim_deadband_rad << " rad, delay="
+          << options.posvel_cartesian_trim_delay_s << " s\n";
+    }
+    if (!options.confirm_kinematics_console) {
+      runtime.shutdown();
+      std::cout
+          << "Read-only startup check complete; all J1-J6 remained disabled.\n"
+          << "Use the commissioning launcher and explicitly confirm the "
+             "real-arm session before enabling.\n";
+      return 0;
+    }
+
+    if (options.read_only_rpc) {
+      if (options.rpc_port < 1 || options.rpc_port > 65535) {
+        throw std::invalid_argument("rpc-port must be in range 1..65535");
+      }
+      read_only_service = std::make_unique<wit::runtime::WitdService>(
+          runtime, options.instance_id);
+      read_only_server = std::make_unique<wit::runtime::LocalRpcServer>(
+          options.rpc_host, static_cast<std::uint16_t>(options.rpc_port));
+    }
+
+    const auto profiles = wit::runtime::witArmJointProfiles();
+    std::unique_ptr<wit::pinocchio::PinocchioGravityModel> gravity_model;
+    std::unique_ptr<wit::control::GravityFeedforwardController> feedforward;
+    const auto gravity_config = wit::runtime::witGravityControllerConfig();
+    if (options.kinematics_control_mode == KinematicsControlMode::mit) {
+      gravity_model =
+          std::make_unique<wit::pinocchio::PinocchioGravityModel>(
+              options.urdf_path);
+      feedforward =
+          std::make_unique<wit::control::GravityFeedforwardController>(
+              gravity_config.torque_limits, gravity_config.j4_index);
+    }
+
+    for (std::size_t index = 0; index < 6; ++index) {
+      const auto motor_id = static_cast<std::uint8_t>(index + 1);
+      if (options.kinematics_control_mode ==
+          KinematicsControlMode::position_velocity) {
+        runtime.sendPositionVelocity(
+            motor_id, initial[index], jointVelocityLimit(options, index));
+      } else {
+        wit::core::JointCommand command;
+        command.motor_id = motor_id;
+        command.mode = wit::core::ControlMode::mit;
+        command.position = initial[index];
+        command.velocity = 0.0;
+        command.kp = mitKp(options, index);
+        command.kd = mitKd(options, index);
+        command.torque_ff = 0.0;
+        runtime.sendMit(motor_id, command, profiles[index].wire_limits);
+      }
+    }
+    constexpr double gripper_velocity_limit_rad_s = 0.15;
+    runtime.sendPositionVelocity(
+        7, initial_gripper, gripper_velocity_limit_rad_s);
+
+    std::ofstream log;
+    const auto log_path = openKinematicsLog(options, log);
+    interrupted.store(false);
+    termination_signals.store(0);
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+    if (read_only_server) {
+      read_only_rpc_thread = std::thread([&] {
+        try {
+          read_only_server->serve(
+              [&](std::uint64_t client_id, const std::string& request) {
+                if (request != "HELLO" && request != "SNAPSHOT") {
+                  return std::string(
+                      "{\"ok\":false,\"error\":"
+                      "\"kinematics RPC permits only HELLO and SNAPSHOT\"}");
+                }
+                return read_only_service->handle(client_id, request);
+              },
+              [&](std::uint64_t client_id) {
+                read_only_service->clientDisconnected(client_id);
+              },
+              interrupted);
+        } catch (...) {
+          read_only_rpc_error = std::current_exception();
+          read_only_rpc_failed.store(true);
+          interrupted.store(true);
+        }
+      });
+      std::cout << "Kinematics read-only RPC listening on "
+                << options.rpc_host << ':' << options.rpc_port
+                << " (HELLO/SNAPSHOT only).\n";
+    }
+    keep_heartbeat.store(true);
+    heartbeat_thread = std::thread([&]()
+    {
+      // A first Ctrl+C requests safe-home, so heartbeat must continue until
+      // the main thread completes that transition or explicitly shuts down.
+      while (keep_heartbeat.load())
+      {
+        if (runtime.state() == wit::runtime::RuntimeState::fault)
+        {
+          std::cerr << "\nWIT runtime fault: " << runtime.fault()
+                    << "\nPress Enter to finish shutdown.\n";
+          interrupted.store(true);
+          break;
+        }
+        runtime.heartbeat();
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+      }
+    });
+
+    runtime.activate(filteredEnableOrder(wit::runtime::witArmMotorIds()));
+    const auto execution_started = std::chrono::steady_clock::now();
+    const auto period = std::chrono::duration<double>(1.0 / options.rate_hz);
+    auto next_report = execution_started;
+    std::vector<int> last_mit_direction(6, 0);
+    std::vector<double> applied_mit_direction_bias_nm(6, 0.0);
+    std::vector<double> mit_hold_integral_nm(6, 0.0);
+
+    // 保存真实下发的关节目标，保证外环修正后下一段轨迹仍连续。
+    std::vector<double> latest_commanded_position = initial;
+    std::vector<double> lower_position_limits;
+    std::vector<double> upper_position_limits;
+    lower_position_limits.reserve(profiles.size());
+    upper_position_limits.reserve(profiles.size());
+    for (const auto& profile : profiles)
+    {
+      lower_position_limits.push_back(profile.safety_limits.position_min);
+      upper_position_limits.push_back(profile.safety_limits.position_max);
+    }
+
+    auto run_phase = [&](const std::string& phase,
+                         const std::vector<double>& from,
+                         const std::vector<double>& to,
+                         double duration,
+                         const wit::control::CartesianPose* settle_pose =
+                             nullptr,
+                         const wit::control::JerkLimitedTransition*
+                             jerk_limited_transition = nullptr) -> bool {
+      const wit::control::MinimumJerkTransition transition(
+          from, to, duration);
+      const auto phase_started = std::chrono::steady_clock::now();
+      std::vector<double> positive_breakaway_elapsed_s(6, 0.0);
+      std::vector<double> positive_breakaway_boost_nm(6, 0.0);
+      const bool cartesian_trim_active =
+          options.posvel_cartesian_trim && settle_pose != nullptr &&
+          phase.rfind("command_", 0) == 0 &&
+          phase.find("_settle") != std::string::npos;
+      wit::control::CartesianEndpointTrim cartesian_trim(
+          {options.posvel_cartesian_trim_gain,
+           options.posvel_cartesian_trim_step_rad,
+           options.posvel_cartesian_trim_limit_rad,
+           options.posvel_cartesian_trim_deadband_rad});
+      cartesian_trim.reset(6);
+      auto next_cartesian_trim = phase_started +
+          std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+              std::chrono::duration<double>(
+                  options.posvel_cartesian_trim_delay_s));
+      const auto cartesian_trim_period =
+          std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+              std::chrono::duration<double>(
+                  1.0 / options.posvel_cartesian_trim_rate_hz));
+      bool cartesian_trim_available = cartesian_trim_active;
+      auto next_cycle = phase_started;
+      std::size_t stable_cycles = 0;
+      const auto required_stable_cycles = static_cast<std::size_t>(
+          std::max(5.0, std::ceil(options.rate_hz * 0.10)));
+      while (!interrupted.load()) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto phase_elapsed =
+            std::chrono::duration<double>(now - phase_started).count();
+        // 正常POS_VEL运动可使用Ruckig；保持、微调和安全回零继续走原五次轨迹。
+        auto transition_sample = transition.sample(phase_elapsed);
+        std::vector<double> target = transition_sample.position;
+        std::vector<double> target_velocity = transition_sample.velocity;
+        if (jerk_limited_transition != nullptr)
+        {
+          const auto jerk_sample =
+              jerk_limited_transition->sample(phase_elapsed);
+          target = jerk_sample.position;
+          target_velocity = jerk_sample.velocity;
+        }
+        if (runtime.state() == wit::runtime::RuntimeState::fault) {
+          throw std::runtime_error(
+              "kinematics-console fault: " + runtime.fault());
+        }
+        const auto feedback = runtime.feedbackSnapshot();
+        const auto actual = armPositions(feedback);
+        const auto actual_pose = kinematics.forward(actual);
+        const auto execution_elapsed =
+            std::chrono::duration<double>(now - execution_started).count();
+
+        double maximum_speed = 0.0;
+        for (std::uint8_t motor_id = 1; motor_id <= 6; ++motor_id)
+        {
+          const auto found = feedback.find(motor_id);
+          if (found != feedback.end())
+          {
+            maximum_speed = std::max(
+                maximum_speed, std::abs(found->second.motion.velocity));
+          }
+        }
+
+        if (cartesian_trim_available && now >= next_cartesian_trim &&
+            maximum_speed <= 0.02)
+        {
+          const auto result = cartesian_trim.update(
+              kinematics, to, actual, *settle_pose,
+              lower_position_limits, upper_position_limits);
+          if (!result.ik_success)
+          {
+            std::cerr
+                << "Cartesian endpoint trim paused: local IK did not "
+                   "converge; nominal POS_VEL hold remains active.\n";
+            cartesian_trim_available = false;
+          }
+          else if (result.updated)
+          {
+            // 命令发生变化后重新累计稳定窗口，禁止旧采样直接通过验收。
+            stable_cycles = 0;
+          }
+          next_cartesian_trim = now + cartesian_trim_period;
+        }
+
+        std::vector<double> model_gravity(6, 0.0);
+        std::vector<double> torque_ff(6, 0.0);
+        std::vector<double> pre_integral_ff(6, 0.0);
+        if (options.kinematics_control_mode == KinematicsControlMode::mit) {
+          std::vector<double> model_position(
+              gravity_model->degreesOfFreedom(), 0.0);
+          std::copy(actual.begin(), actual.end(), model_position.begin());
+          const auto full_gravity = gravity_model->gravity(model_position);
+          std::copy(
+              full_gravity.begin(), full_gravity.begin() + 6,
+              model_gravity.begin());
+          const auto ramp = std::clamp(execution_elapsed / 1.0, 0.0, 1.0);
+          auto scales = mitTauScales(options);
+          for (auto& scale : scales) scale *= ramp;
+          torque_ff = feedforward->compute(model_gravity, scales, 0.0, 0.0);
+          addMitTorqueBiases(
+              options, ramp, gravity_config.torque_limits, torque_ff);
+          updateMitDirectionalTorqueBiases(
+              options, target_velocity, 1.0 / options.rate_hz,
+              gravity_config.torque_limits, last_mit_direction,
+              applied_mit_direction_bias_nm, torque_ff);
+          pre_integral_ff = torque_ff;
+          updateMitHoldIntegral(
+              target, actual, target_velocity, 1.0 / options.rate_hz,
+              gravity_config.torque_limits, mit_hold_integral_nm, torque_ff);
+          applyMitPositiveBreakaway(
+              target, actual, target_velocity, 1.0 / options.rate_hz,
+              positive_breakaway_elapsed_s, positive_breakaway_boost_nm,
+              gravity_config.torque_limits, torque_ff);
+        }
+
+        auto command_position = target;
+        if (cartesian_trim_active)
+        {
+          for (std::size_t index = 0; index < command_position.size(); ++index)
+          {
+            command_position[index] += cartesian_trim.trim()[index];
+          }
+        }
+        for (std::size_t index = 0; index < 6; ++index) {
+          const auto motor_id = static_cast<std::uint8_t>(index + 1);
+          if (options.kinematics_control_mode ==
+              KinematicsControlMode::position_velocity) {
+            runtime.sendPositionVelocity(
+                motor_id, command_position[index],
+                jointVelocityLimit(options, index));
+          } else {
+            wit::core::JointCommand command;
+            command.motor_id = motor_id;
+            command.mode = wit::core::ControlMode::mit;
+            command.position = command_position[index];
+            command.velocity = target_velocity[index];
+            command.kp = mitKp(options, index);
+            command.kd = mitKd(options, index);
+            command.torque_ff = torque_ff[index];
+            runtime.sendMit(motor_id, command, profiles[index].wire_limits);
+          }
+        }
+        latest_commanded_position = command_position;
+        runtime.heartbeat(now);
+        appendKinematicsLog(
+            log, execution_elapsed, phase, target, command_position,
+            feedback, actual_pose,
+            model_gravity, pre_integral_ff, mit_hold_integral_nm, torque_ff,
+            gravity_config.torque_limits);
+        if (now >= next_report) {
+          std::cout << "t=" << std::fixed << std::setprecision(2)
+                    << execution_elapsed << "s " << phase
+                    << " max|qerr|=" << std::setprecision(4)
+                    << maximumPositionError(target, actual)
+                    << " rad XYZ=[" << actual_pose.translation[0] << ","
+                    << actual_pose.translation[1] << ","
+                    << actual_pose.translation[2] << "]";
+          if (cartesian_trim_active)
+          {
+            std::cout << " max|trim|="
+                      << maximumPositionError(
+                             std::vector<double>(6, 0.0),
+                             cartesian_trim.trim())
+                      << " rad";
+          }
+          std::cout << '\n';
+          log.flush();
+          next_report = now + std::chrono::milliseconds(500);
+        }
+        if (settle_pose != nullptr) {
+          const auto joint_error = maximumPositionError(to, actual);
+          const auto position_error = posePositionError(
+              actual_pose, *settle_pose);
+          const auto orientation_error = poseOrientationError(
+              actual_pose, *settle_pose);
+          const bool settled =
+              joint_error <= 0.01 &&
+              position_error <= kEndpointPositionToleranceM &&
+              orientation_error <= 0.01 && maximum_speed <= 0.02;
+          stable_cycles = settled ? stable_cycles + 1 : 0;
+          if (stable_cycles >= required_stable_cycles) {
+            std::cout << "Target settled after " << std::fixed
+                      << std::setprecision(3) << phase_elapsed
+                      << " s: max|qerr|=" << joint_error
+                      << " rad, position_error=" << position_error * 1000.0
+                      << " mm, orientation_error=" << orientation_error
+                      << " rad\n";
+            return true;
+          }
+        }
+        if (phase_elapsed >= duration) return true;
+        next_cycle += std::chrono::duration_cast<
+            std::chrono::steady_clock::duration>(period);
+        std::this_thread::sleep_until(next_cycle);
+      }
+      return false;
+    };
+
+    auto safe_home = [&](const std::string& phase_prefix,
+                         bool disable_after,
+                         const std::vector<double>& commanded_from) -> bool {
+      const std::vector<double> zero(6, 0.0);
+      std::vector<double> velocity_limits(6);
+      for (std::size_t index = 0; index < velocity_limits.size(); ++index) {
+        velocity_limits[index] = std::min(
+            jointVelocityLimit(options, index),
+            options.safe_home_velocity_limit_rad_s);
+      }
+      const auto duration =
+          wit::control::MinimumJerkTransition::requiredDuration(
+              commanded_from, zero, velocity_limits, 2.0);
+      const auto zero_pose = kinematics.forward(zero);
+      std::cout << "Safe-home: keep "
+                << kinematicsModeName(options.kinematics_control_mode)
+                << " active and follow minimum-jerk to zero at <= "
+                << std::fixed << std::setprecision(3)
+                << options.safe_home_velocity_limit_rad_s
+                << " rad/s; no control-mode switch. A second Ctrl+C "
+                   "disables immediately.\n";
+      auto moved = run_phase(
+          phase_prefix + "_move", commanded_from, zero, duration);
+      auto settled = moved && run_phase(
+          phase_prefix + "_settle", zero, zero,
+          options.console_settle_timeout_s, &zero_pose);
+      const auto actual = armPositions(runtime.feedbackSnapshot());
+      const auto maximum_error = maximumPositionError(zero, actual);
+      const auto accepted = settled && maximum_error <= 0.05;
+      if (disable_after) {
+        runtime.deactivate(wit::runtime::witArmMotorIds());
+      }
+      std::cout << "Safe-home acceptance: max|q|=" << maximum_error
+                << " rad, result="
+                << (accepted ? "PASS" : "OUTSIDE_TOLERANCE") << "\n";
+      return accepted;
+    };
+
+    // Smoothly establish the initial hold (and MIT gravity feed-forward)
+    // before accepting a target from the user.
+    bool complete = run_phase("startup_hold", initial, initial, 1.0);
+    // Keep the commanded endpoint separate from measured feedback.  A real
+    // arm can have a small static position error while holding a target.  If
+    // the next minimum-jerk segment starts at that measured position, the
+    // first command jumps from the previous endpoint back to the feedback
+    // value before moving forward again.  Both MIT and POS_VEL feel like they
+    // briefly release and re-acquire position.  Starting every segment at the
+    // last commanded endpoint preserves C0/C1 continuity; measured feedback
+    // is still used below for IK seeding, validation, and acceptance.
+    std::vector<double> commanded_hold = initial;
+    double commanded_gripper = initial_gripper;
+    bool gripper_active = false;
+    // ``grasp`` drives J7 in MIT mode.  A later ordinary ``g`` command uses
+    // POS_VEL and must explicitly recycle J7 enable once so the motor accepts
+    // the mode change instead of continuing the old MIT contact hold.
+    bool gripper_mit_hold = false;
+    printKinematicsConsoleHelp();
+    std::size_t command_index = 0;
+    bool back_to_menu = false;
+    bool normal_exit_requested = false;
+    while (complete && !interrupted.load()) {
+      std::cout << "WIT> " << std::flush;
+      std::string line;
+      if (!waitConsoleLine(line)) {
+        normal_exit_requested = !interrupted.load();
+        break;
+      }
+      if (interrupted.load()) break;
+      if (line.empty()) continue;
+      if (line == "q" || line == "quit" || line == "exit") {
+        normal_exit_requested = true;
+        break;
+      }
+      if (line == "z" || line == "back") {
+        back_to_menu = true;
+        normal_exit_requested = true;
+        break;
+      }
+      if (line == "stop" || line == "disable") {
+        std::cout << "Immediate disable requested; safe-home skipped.\n";
+        break;
+      }
+      if (line == "help" || line == "h" || line == "?") {
+        printKinematicsConsoleHelp();
+        continue;
+      }
+      if (line == "home") {
+        std::cout << "Return J1-J6 to zero now? [y/N] " << std::flush;
+        std::string answer;
+        if (!waitConsoleLine(answer)) {
+          normal_exit_requested = !interrupted.load();
+          break;
+        }
+        if (answer != "y" && answer != "Y" && answer != "yes" &&
+            answer != "YES") {
+          std::cout << "Safe-home cancelled; current hold remains active.\n";
+          continue;
+        }
+        ++command_index;
+        const auto homed = safe_home(
+            "command_" + std::to_string(command_index) + "_safe_home",
+            false, commanded_hold);
+        commanded_hold.assign(6, 0.0);
+        std::cout << (homed
+            ? "Safe-home completed; zero pose remains enabled and held.\n"
+            : "Safe-home finished outside precision acceptance; zero target remains held.\n");
+        continue;
+      }
+      if (line == "state" || line == "fk") {
+        const auto feedback = runtime.feedbackSnapshot();
+        const auto joints = armPositions(feedback);
+        Options state_options = options;
+        state_options.joint_target = joints;
+        const auto state_plan = makeKinematicsPlan(
+            state_options, kinematics, joints);
+        printKinematicsPlan(state_options, state_plan);
+        const auto gripper_feedback = feedback.find(7);
+        if (gripper_feedback != feedback.end()) {
+          std::cout << "J7 gripper q="
+                    << gripper_feedback->second.motion.position
+                    << " rad v=" << gripper_feedback->second.motion.velocity
+                    << " rad/s tau="
+                    << gripper_feedback->second.motion.torque << " Nm\n";
+        }
+        continue;
+      }
+
+      if (line == "grasp") {
+        try {
+          // GraspNet width is an opening/feasibility hint, not a final jaw
+          // position.  Close J7 toward its calibrated mechanical zero using a
+          // damped MIT velocity command, then distinguish real contact from an
+          // empty close at the hard stop.
+          constexpr double close_velocity_rad_s = 0.60;
+          constexpr double close_kd = 0.50;
+          constexpr double close_torque_ff_nm = 0.05;
+          constexpr double hold_kp = 6.0;
+          constexpr double hold_kd = 0.50;
+          constexpr double hold_torque_nm = 0.15;
+          constexpr double contact_velocity_rad_s = 0.03;
+          constexpr double contact_torque_nm = 0.10;
+          constexpr double minimum_travel_rad = 0.10;
+          constexpr double empty_position_rad = -0.10;
+          constexpr double close_timeout_s = 12.0;
+          constexpr double contact_confirm_s = 0.12;
+
+          const auto before = runtime.feedbackSnapshot();
+          const auto before_found = before.find(7);
+          if (before_found == before.end()) {
+            throw std::runtime_error("J7 feedback is unavailable");
+          }
+          const double start_position =
+              before_found->second.motion.position;
+          const double initial_torque =
+              std::abs(before_found->second.motion.torque);
+          std::cout
+              << "J7 contact-close plan: start=" << start_position
+              << " rad -> mechanical zero 0 rad; velocity<="
+              << close_velocity_rad_s << " rad/s, low MIT torque\n"
+              << "Execute this gripper grasp? [y/N] " << std::flush;
+          std::string answer;
+          if (!waitConsoleLine(answer)) {
+            normal_exit_requested = !interrupted.load();
+            break;
+          }
+          if (answer != "y" && answer != "Y" && answer != "yes" &&
+              answer != "YES") {
+            std::cout << "Gripper grasp cancelled.\n";
+            continue;
+          }
+
+          if (!gripper_active) {
+            // Activate at the already-latched measured POS_VEL hold before
+            // switching to MIT, so enabling J7 cannot create a position step.
+            runtime.activate({7});
+            gripper_active = true;
+          }
+
+          const auto& gripper_profile =
+              wit::runtime::witAllJointProfiles().back();
+          wit::core::JointCommand closing;
+          closing.motor_id = 7;
+          closing.mode = wit::core::ControlMode::mit;
+          closing.position = 0.0;
+          closing.velocity = close_velocity_rad_s;
+          closing.kp = 0.0;
+          closing.kd = close_kd;
+          closing.torque_ff = close_torque_ff_nm;
+          runtime.sendMit(7, closing, gripper_profile.wire_limits);
+
+          const auto started = std::chrono::steady_clock::now();
+          std::optional<std::chrono::steady_clock::time_point> contact_started;
+          std::string result = "FAULT";
+          double final_position = start_position;
+          double final_torque = 0.0;
+          while (!interrupted.load()) {
+            const auto now = std::chrono::steady_clock::now();
+            const auto elapsed =
+                std::chrono::duration<double>(now - started).count();
+            const auto feedback = runtime.feedbackSnapshot();
+            const auto found = feedback.find(7);
+            if (found == feedback.end()) {
+              throw std::runtime_error(
+                  "J7 feedback disappeared during contact-close");
+            }
+            final_position = found->second.motion.position;
+            const double velocity =
+                std::abs(found->second.motion.velocity);
+            final_torque = std::abs(found->second.motion.torque);
+            const bool moved =
+                std::abs(final_position - start_position) >= minimum_travel_rad;
+
+            // Check the calibrated closed stop before contact.  Reaching zero
+            // without stopping on an object is an honest empty grasp.
+            if (final_position >= empty_position_rad) {
+              result = "EMPTY";
+              break;
+            }
+
+            const bool contact_candidate =
+                moved && velocity <= contact_velocity_rad_s &&
+                final_torque >=
+                    std::max(contact_torque_nm, initial_torque + 0.05);
+            if (contact_candidate) {
+              if (!contact_started.has_value()) contact_started = now;
+              const auto stable = std::chrono::duration<double>(
+                  now - *contact_started).count();
+              if (stable >= contact_confirm_s) {
+                result = "HELD";
+                break;
+              }
+            } else {
+              contact_started.reset();
+            }
+            if (elapsed >= close_timeout_s) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+          }
+
+          wit::core::JointCommand hold;
+          hold.motor_id = 7;
+          hold.mode = wit::core::ControlMode::mit;
+          hold.position = result == "EMPTY" ? 0.0 : final_position;
+          hold.velocity = 0.0;
+          hold.kp = hold_kp;
+          hold.kd = hold_kd;
+          hold.torque_ff = result == "HELD" ? hold_torque_nm : 0.0;
+          runtime.sendMit(7, hold, gripper_profile.wire_limits);
+          commanded_gripper = hold.position;
+          gripper_mit_hold = true;
+          std::cout << "J7 grasp result: " << result
+                    << " position=" << final_position
+                    << " rad torque=" << final_torque << " Nm\n";
+        } catch (const std::exception& error) {
+          // Never leave a velocity-like closing command latched after an
+          // exception.  Fall back to a zero-torque position hold at the latest
+          // measured J7 position before returning control to the console.
+          if (gripper_active) {
+            try {
+              const auto feedback = runtime.feedbackSnapshot();
+              const auto found = feedback.find(7);
+              if (found != feedback.end()) {
+                wit::core::JointCommand recovery_hold;
+                recovery_hold.motor_id = 7;
+                recovery_hold.mode = wit::core::ControlMode::mit;
+                recovery_hold.position = found->second.motion.position;
+                recovery_hold.velocity = 0.0;
+                recovery_hold.kp = 6.0;
+                recovery_hold.kd = 0.50;
+                recovery_hold.torque_ff = 0.0;
+                runtime.sendMit(
+                    7, recovery_hold,
+                    wit::runtime::witAllJointProfiles().back().wire_limits);
+                commanded_gripper = recovery_hold.position;
+                gripper_mit_hold = true;
+              }
+            } catch (...) {
+              runtime.deactivate({7});
+              gripper_active = false;
+            }
+          }
+          std::cout << "Gripper grasp rejected: " << error.what()
+                    << "\nJ7 contact-close stopped.\n";
+        }
+        continue;
+      }
+
+      if (line.rfind("g ", 0) == 0 || line.rfind("gripper ", 0) == 0) {
+        try {
+          std::istringstream input(line);
+          std::string command;
+          double target = 0.0;
+          input >> command >> target;
+          input >> std::ws;
+          if (!input.eof() || !std::isfinite(target)) {
+            throw std::invalid_argument(
+                "gripper command requires exactly one finite motor angle");
+          }
+          const auto& gripper_profile =
+              wit::runtime::witAllJointProfiles().back();
+          if (target < gripper_profile.safety_limits.position_min ||
+              target > gripper_profile.safety_limits.position_max) {
+            throw std::invalid_argument(
+                "gripper target is outside configured J7 limits");
+          }
+          const auto duration = std::max(
+              1.0, std::abs(target - commanded_gripper) /
+                       gripper_velocity_limit_rad_s + 0.5);
+          std::cout << "J7 gripper plan: " << commanded_gripper << " -> "
+                    << target << " rad at <= "
+                    << gripper_velocity_limit_rad_s << " rad/s; duration="
+                    << duration << " s\n"
+                    << "Execute this gripper target? [y/N] " << std::flush;
+          std::string answer;
+          if (!waitConsoleLine(answer)) {
+            normal_exit_requested = !interrupted.load();
+            break;
+          }
+          if (answer != "y" && answer != "Y" && answer != "yes" &&
+              answer != "YES") {
+            std::cout << "Gripper target cancelled.\n";
+            continue;
+          }
+          if (!gripper_active) {
+            // J7 already has a latched hold at its measured startup position.
+            // Join it to the active group at that hold first, then update the
+            // target so enabling can never introduce a position step.
+            runtime.activate({7});
+            gripper_active = true;
+          }
+          if (gripper_mit_hold) {
+            // WIT motors retain their active control mode.  Recycling only J7
+            // is required before returning from MIT contact hold to POS_VEL.
+            // J1--J6 remain enabled and continue their existing hold.
+            runtime.deactivate({7});
+            gripper_active = false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            runtime.activate({7});
+            gripper_active = true;
+            gripper_mit_hold = false;
+          }
+          runtime.sendPositionVelocity(
+              7, target, gripper_velocity_limit_rad_s);
+          ++command_index;
+          complete = run_phase(
+              "command_" + std::to_string(command_index) + "_gripper",
+              commanded_hold, commanded_hold, duration);
+          if (!complete) break;
+          const auto final_feedback = runtime.feedbackSnapshot();
+          const auto found = final_feedback.find(7);
+          if (found == final_feedback.end()) {
+            throw std::runtime_error("J7 feedback disappeared after motion");
+          }
+          const auto actual = found->second.motion.position;
+          const auto error = std::abs(actual - target);
+          std::cout << "J7 gripper acceptance: target=" << target
+                    << " actual=" << actual << " error=" << error
+                    << " rad torque=" << found->second.motion.torque
+                    << " Nm\n";
+          if (error > 0.08) {
+            throw std::runtime_error(
+                "J7 did not reach the requested position tolerance");
+          }
+          commanded_gripper = target;
+        } catch (const std::exception& error) {
+          std::cout << "Gripper target rejected: " << error.what()
+                    << "\nCurrent hold remains active.\n";
+        }
+        continue;
+      }
+
+      try {
+        const auto feedback = runtime.feedbackSnapshot();
+        const auto start = armPositions(feedback);
+        auto command_options = consoleTargetOptions(options, line);
+        const auto draft_plan = makeKinematicsPlan(
+            command_options, kinematics, start);
+        const auto command_velocity_limits = jointVelocityLimits(options);
+        std::optional<wit::control::JerkLimitedTransition>
+            jerk_limited_transition;
+        double command_duration = 0.0;
+        if (options.posvel_jerk_limited_trajectory &&
+            options.kinematics_control_mode ==
+                KinematicsControlMode::position_velocity)
+        {
+          jerk_limited_transition.emplace(
+              commanded_hold, draft_plan.target,
+              *options.posvel_max_velocity_rad_s,
+              *options.posvel_max_acceleration_rad_s2,
+              *options.posvel_max_jerk_rad_s3,
+              options.posvel_trajectory_minimum_duration_s);
+          command_duration = jerk_limited_transition->duration();
+        }
+        else
+        {
+          command_duration =
+              wit::control::MinimumJerkTransition::requiredDuration(
+                  commanded_hold, draft_plan.target,
+                  command_velocity_limits, options.move_duration_s);
+        }
+        command_options.move_duration_s = command_duration;
+        const auto plan = makeKinematicsPlan(
+            command_options, kinematics, start);
+        printKinematicsPlan(command_options, plan);
+        std::cout << "  automatic move duration: " << std::fixed
+                  << std::setprecision(3) << command_duration << " s\n";
+        std::cout << "Execute this target? [y/N] " << std::flush;
+        std::string answer;
+        if (!waitConsoleLine(answer)) {
+          normal_exit_requested = !interrupted.load();
+          break;
+        }
+        if (answer != "y" && answer != "Y" && answer != "yes" &&
+            answer != "YES") {
+          std::cout << "Target cancelled; current hold remains active.\n";
+          continue;
+        }
+
+        ++command_index;
+        const auto prefix = "command_" + std::to_string(command_index);
+        const bool zero_transit_target =
+            plan.target_kind == KinematicsTargetKind::joint_target &&
+            std::all_of(
+                plan.target.begin(), plan.target.end(),
+                [](double value) { return std::abs(value) <= 1.0e-9; });
+        complete = run_phase(
+            prefix + "_move", commanded_hold, plan.target,
+            command_duration, nullptr,
+            jerk_limited_transition.has_value()
+                ? &*jerk_limited_transition
+                : nullptr);
+        if (complete) commanded_hold = latest_commanded_position;
+        complete = complete && run_phase(
+            prefix + "_settle", commanded_hold, commanded_hold,
+            zero_transit_target
+                ? options.settle_s
+                : options.console_settle_timeout_s,
+            zero_transit_target ? nullptr : &plan.target_pose);
+        if (complete) commanded_hold = latest_commanded_position;
+        if (complete && zero_transit_target)
+        {
+          std::cout
+              << "Zero transit completed; Cartesian trim and endpoint "
+                 "precision acceptance were skipped.\n";
+        }
+        else if (complete) {
+          const auto accuracy = measureEndpoint(
+              kinematics, plan.target, plan.target_pose,
+              runtime.feedbackSnapshot());
+          printEndpointAccuracy("Target acceptance", accuracy);
+          if (!endpointPassed(accuracy)) {
+            std::cout
+                << "Target did not meet precision acceptance; it remains "
+                   "held. Inspect the mechanism before another command.\n";
+          }
+        }
+      } catch (const std::exception& error) {
+        std::cout << "Target rejected: " << error.what()
+                  << "\nCurrent hold remains active.\n";
+      }
+    }
+
+    if (read_only_rpc_failed.load()) normal_exit_requested = true;
+    const bool signal_exit_requested = termination_signals.load() == 1;
+    if ((normal_exit_requested || signal_exit_requested) &&
+        options.safe_home_on_console_exit && complete &&
+        runtime.state() == wit::runtime::RuntimeState::active &&
+        termination_signals.load() < 2) {
+      try {
+        // The first signal requests controlled exit. Clear the loop flag so
+        // the shared transition executor can run; a second signal sets it
+        // again and is observed by the abort callback.
+        if (signal_exit_requested) interrupted.store(false);
+        const auto homed = safe_home(
+            "exit_safe_home", true, commanded_hold);
+        if (!homed) {
+          std::cerr
+              << "Safe-home did not meet precision acceptance; disabling "
+                 "J1-J6 before exit.\n";
+        }
+      } catch (const std::exception& error) {
+        std::cerr << "Safe-home failed: " << error.what()
+                  << "; disabling J1-J6 before exit.\n";
+      }
+    }
+
+    interrupted.store(true);
+    if (read_only_rpc_thread.joinable()) read_only_rpc_thread.join();
+    keep_heartbeat.store(false);
+    if (heartbeat_thread.joinable()) heartbeat_thread.join();
+    runtime.shutdown();
+    log.flush();
+    const auto metrics = runtime.loopMetrics();
+    std::cout << "Interactive kinematics console stopped; J1-J6 disabled.\n"
+              << "measured_rate_hz=" << std::fixed << std::setprecision(3)
+              << metrics.measured_rate_hz
+              << " deadline_misses=" << metrics.deadline_misses << '\n'
+              << "CSV saved: " << log_path << '\n';
+    if (read_only_rpc_error) std::rethrow_exception(read_only_rpc_error);
+    if (!complete || termination_signals.load() > 0) return 130;
+    return back_to_menu ? 10 : 0;
+  } catch (...) {
+    interrupted.store(true);
+    if (read_only_rpc_thread.joinable()) read_only_rpc_thread.join();
+    keep_heartbeat.store(false);
+    if (heartbeat_thread.joinable()) heartbeat_thread.join();
+    runtime.shutdown();
+    throw;
+  }
+}
+
+#else
+
+int runFkPreview(const Options&) {
+  throw std::runtime_error(
+      "witd was built without Pinocchio; rebuild with WIT_WITH_PINOCCHIO=ON");
+}
+
+int runKinematicsTest(const Options&) {
+  throw std::runtime_error(
+      "witd was built without Pinocchio; rebuild with WIT_WITH_PINOCCHIO=ON");
+}
+
+int runKinematicsConsole(const Options&) {
+  throw std::runtime_error(
+      "witd was built without Pinocchio; rebuild with WIT_WITH_PINOCCHIO=ON");
+}
+
+#endif
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  try {
+    const auto options = parseOptions(argc, argv);
+    if (options.mode == Mode::version) {
+      std::cout << "witd 0.6.0\n";
+      return 0;
+    }
+    if (options.mode == Mode::status || options.mode == Mode::self_test) {
+      return runOffline(options);
+    }
+    if (options.mode == Mode::probe_disabled) {
+      return runDisabledProbe(options);
+    }
+    if (options.mode == Mode::serve) {
+      return runRpcServer(options);
+    }
+    if (options.mode == Mode::fk_preview) {
+      return runFkPreview(options);
+    }
+    if (options.mode == Mode::kinematics_test) {
+      return runKinematicsTest(options);
+    }
+    if (options.mode == Mode::kinematics_console) {
+      return runKinematicsConsole(options);
+    }
+    return runGravityTest(options);
+  } catch (const std::exception& error) {
+    std::cerr << "witd: " << error.what() << '\n';
+    usage(std::cerr);
+    return 1;
+  }
+}

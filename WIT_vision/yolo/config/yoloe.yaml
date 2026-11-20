@@ -1,0 +1,31 @@
+schema_version: 1
+backend: ultralytics_yoloe
+
+model:
+  weights: models/yoloe-26l-seg.pt
+  text_encoder: models/mobileclip2_b.ts
+  device: cuda:0
+  image_size: 960
+  confidence_threshold: 0.20
+  iou_threshold: 0.45
+
+# These are inference-time text prompts, not a fixed training label list.
+classes:
+  - cup
+  - bottle
+  - banana
+  - screwdriver
+  - box
+
+selection:
+  strategy: highest_score
+  # Shrink color masks slightly to avoid background depth at object edges.
+  mask_erosion_px: 2
+  mask_dilation_px: 0
+
+camera:
+  config: ../camera/geminiproplus/config/camera.yaml
+
+output:
+  directory: records
+

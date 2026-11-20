@@ -3,11 +3,11 @@ deployment: development_linux
 runtime:
   # WIT经典CAN通过原USB转CAN串口适配器通信。
   transport:
-    type: wit_usb2can_serial
+    type: dm_usb2can_serial
   device: /dev/ttyACM0
   baud: 921600
-  # 生产闭环目标频率，单位Hz。
-  control_rate_hz: 500
+  # 生产闭环目标频率，单位Hz；当前实机稳定配置为200Hz。
+  control_rate_hz: 200
   # 扫描、标定等低速调试任务默认频率，单位Hz。
   commissioning_rate_hz: 25
   # witd可选CSV和运行日志目录，相对仓库根目录。

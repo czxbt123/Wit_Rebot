@@ -19,7 +19,12 @@ from wit_pinocchio.kinematics import (  # noqa: E402
     compute_fk,
     load_robot_model,
 )
-from wit_visualization.meshcat import fk_viewer, ik_viewer, trajectory_viewer  # noqa: E402
+from wit_visualization.meshcat import (  # noqa: E402
+    fk_viewer,
+    frame_viewer,
+    ik_viewer,
+    trajectory_viewer,
+)
 
 
 URDF = PROJECT_ROOT / "WIT_description/urdf/ReBot_Arm_WIT.urdf"
@@ -66,6 +71,30 @@ class MeshcatViewerMappingTests(unittest.TestCase):
         np.testing.assert_allclose(six[:6], seven[:6])
         opening = np.pi / 5.7 * .05
         np.testing.assert_allclose(seven[6:], [opening, -opening])
+
+    def test_frame_viewer_reports_expected_end_link_offset(self):
+        q = pin.neutral(self.model)
+        poses = frame_viewer.compute_frame_poses(
+            self.model, q, ("link6", "end_link"),
+        )
+        link6_from_end = poses["link6"].inverse() * poses["end_link"]
+        np.testing.assert_allclose(
+            link6_from_end.translation, [0.0, 0.0, 0.15539], atol=1e-10,
+        )
+        self.assertAlmostEqual(
+            np.linalg.norm(link6_from_end.translation), 0.15539, places=10,
+        )
+
+    def test_frame_viewer_includes_all_six_arm_joint_frames(self):
+        self.assertEqual(
+            frame_viewer.DEFAULT_FRAMES,
+            (
+                "base_link",
+                "joint1", "joint2", "joint3",
+                "joint4", "joint5", "joint6",
+                "end_link",
+            ),
+        )
 
     def test_trajectory_viewer_keeps_fingers_out_of_null_space(self):
         q_start = pin.neutral(self.model)

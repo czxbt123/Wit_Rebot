@@ -10,9 +10,9 @@ namespace wit::runtime
 {
 
 // Safe-home speed policy. Normal tuning is done in
-// WIT_commissioning/platform/commissioning.yaml; these constants are the C++
+// WIT_commissioning/config/commissioning.yaml; these constants are the C++
 // fallback and validation range for direct CLI/RPC callers.
-inline constexpr double kDefaultSafeHomeVelocityLimitRadS = 0.2;
+inline constexpr double kDefaultSafeHomeVelocityLimitRadS = 0.5;
 inline constexpr double kMinimumSafeHomeVelocityLimitRadS = 0.05;
 inline constexpr double kMaximumSafeHomeVelocityLimitRadS = 1.0;
 

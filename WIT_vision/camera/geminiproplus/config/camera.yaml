@@ -10,14 +10,14 @@ device:
 streams:
   color:
     enabled: true
-    width: 1280
-    height: 720
+    width: 1920
+    height: 1080
     fps: 30
     format: MJPG
   depth:
     enabled: true
-    width: 640
-    height: 400
+    width: 1280
+    height: 800
     fps: 30
     format: Y11
 

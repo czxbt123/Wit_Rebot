@@ -15,6 +15,7 @@ dependencies = [
 
 [project.scripts]
 wit-fk-viewer = "wit_visualization.meshcat.fk_viewer:main"
+wit-frame-viewer = "wit_visualization.meshcat.frame_viewer:main"
 wit-ik-viewer = "wit_visualization.meshcat.ik_viewer:main"
 wit-trajectory-viewer = "wit_visualization.meshcat.trajectory_viewer:main"
 

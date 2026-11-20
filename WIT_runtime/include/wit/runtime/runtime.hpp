@@ -1,7 +1,7 @@
 #pragma once
 
-#include "wit/core/motor_backend.hpp"
-#include "wit/core/private_can.hpp"
+#include "wit/core/backend/motor_backend.hpp"
+#include "wit/core/vendors/wit/private_protocol.hpp"
 #include "wit/control/gravity/gravity_closed_loop.hpp"
 #include "wit/runtime/periodic_loop.hpp"
 
@@ -37,6 +37,22 @@ struct JointSafetyLimit {
   double position_tolerance_rad{0.02};
 };
 
+// Coordinate transform between the motor encoder and the robot model:
+//   q_model = direction * (q_motor - zero_offset_rad)
+// Commands use the exact inverse transform at the hardware boundary.
+struct JointCalibration {
+  int direction{1};
+  double zero_offset_rad{};
+};
+
+// Host-side position correction for the motor's internal POS_VEL loop.
+// The correction fades smoothly to zero near model joint zero.
+struct PositionVelocityCompensation {
+  double position_bias_rad{};
+  double fade_start_abs_position_rad{};
+  double fade_full_abs_position_rad{};
+};
+
 struct RuntimeFeedback {
   wit::core::MotionFeedback motion;
   double derived_velocity_rad_s{};
@@ -60,7 +76,11 @@ class RuntimeCore final {
   void configureJoint(
       std::uint8_t motor_id,
       const wit::core::MotionLimits& motion_limits,
-      const JointSafetyLimit& safety_limits);
+      const JointSafetyLimit& safety_limits,
+      const JointCalibration& calibration = {});
+  void configurePositionVelocityCompensation(
+      std::uint8_t motor_id,
+      const PositionVelocityCompensation& compensation);
   void attachGravityController(
       std::unique_ptr<wit::control::GravityClosedLoopController> controller,
       const std::vector<std::uint8_t>& motor_ids);
@@ -120,6 +140,8 @@ class RuntimeCore final {
   void validateCommandLocked(
       const wit::core::JointCommand& command,
       const wit::core::MotionLimits& limits) const;
+  wit::core::JointCommand toHardwareCommandLocked(
+      const wit::core::JointCommand& command) const;
   void dispatchLatchedLocked(std::uint8_t motor_id);
   std::map<std::uint8_t, RuntimeFeedback> probeDisabledFeedbackLocked(
       const std::vector<std::uint8_t>& motor_ids,
@@ -138,6 +160,9 @@ class RuntimeCore final {
   std::map<std::uint8_t, LatchedCommand> latched_commands_;
   std::map<std::uint8_t, wit::core::MotionLimits> motion_limits_;
   std::map<std::uint8_t, JointSafetyLimit> safety_limits_;
+  std::map<std::uint8_t, JointCalibration> calibrations_;
+  std::map<std::uint8_t, PositionVelocityCompensation>
+      position_velocity_compensations_;
   std::map<std::uint8_t, RuntimeFeedback> feedback_;
   std::unique_ptr<wit::control::GravityClosedLoopController>
       gravity_controller_;

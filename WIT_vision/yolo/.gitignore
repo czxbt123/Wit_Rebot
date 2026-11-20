@@ -1,0 +1,7 @@
+models/
+records/
+.ultralytics/
+.matplotlib/
+__pycache__/
+*.pyc
+

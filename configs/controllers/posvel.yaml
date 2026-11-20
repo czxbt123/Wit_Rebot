@@ -1,0 +1,14 @@
+schema_version: 1
+profile: WIT_REBOT_V1
+controller: position_velocity_compensation
+
+# POS_VEL主机侧通用位置补偿，六元素数组顺序固定为J1～J6。
+# J3/J4来自三个不同负载姿态的实机补偿均值；J2随完整姿态改变方向，
+# 证据不足以使用单一全局值，因此保持0并由特定端点配置单独补偿。
+position_bias_rad: [0.0, 0.0, -0.0059552, -0.0118539, 0.0, 0.0]
+
+# 补偿在零位附近必须衰减为0，避免把模型零位主动推离关节限位。
+# 每个非零轴按自身目标位置绝对值做五次平滑插值：
+# |q|<=fade_start时为0，|q|>=fade_full时使用完整补偿。
+fade_start_abs_position_rad: [0.0, 0.0, 0.02, 0.02, 0.0, 0.0]
+fade_full_abs_position_rad: [0.0, 0.0, 0.15, 0.15, 0.0, 0.0]

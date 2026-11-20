@@ -2,6 +2,7 @@ import unittest
 
 import cv2
 import numpy as np
+import yaml
 
 from wit_vision.calibration.hand_eye import HandEyeSample, solve_all_methods
 from wit_vision.geometry.transforms import (
@@ -43,6 +44,7 @@ class HandEyeTests(unittest.TestCase):
         )
         self.assertLess(translation_error, 1e-5)
         self.assertLess(rotation_error, 1e-4)
+        yaml.safe_dump(best.to_dict())
 
 
 if __name__ == "__main__":

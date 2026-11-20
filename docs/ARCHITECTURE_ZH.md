@@ -11,7 +11,7 @@ Web / ROS2 / Vision / Commissioning
               /          |             \
  WIT_control (C++)  WIT_pinocchio (C++)  WIT_core (C++/Python)
        ^                  |                    |
-       |            WIT_description       WIT_USB2CAN
+       |            WIT_description       DM USB2CAN
        +---- 实现 control 的模型接口
 ```
 
@@ -26,11 +26,11 @@ Web / ROS2 / Vision / Commissioning
 | 实例标定 | `configs/calibrations/` | 安装方向、零偏、已验证电机参数 | 产品能力、部署路径 |
 | 控制器 | `configs/controllers/` | 重力比例、增益、力矩与安全阈值 | 电机拓扑、COM/tty |
 | 部署 | `configs/deployments/` | 设备、波特率、频率、日志路径 | 机器人尺寸、控制公式 |
-| 包平台 | `*/platform/` | 本包实现选择、功能开关 | 以上三类公共事实的副本 |
+| 组合入口 | `configs/active.yaml` | 当前机器人、标定、控制器、部署和调试配置路径 | 具体参数副本 |
 
-根 `platform/active.yaml` 只做组合。`WIT_core` 的 Python 加载器、Pinocchio、
+根 `configs/active.yaml` 只做组合。`WIT_core` 的 Python 加载器、Pinocchio、
 Commissioning 和 Web 读取根 YAML；C++ runtime 由
-`WIT_runtime/tools/generate_wit_profile.py` 在构建时生成只读 profile。
+`WIT_runtime/cmake/generate_wit_profile.py` 在构建时生成只读 profile。
 
 ## 模块职责
 
@@ -40,10 +40,10 @@ Commissioning 和 Web 读取根 YAML；C++ runtime 由
    `WIT_control` 的模型接口，不访问硬件，也不依赖 MeshCat。
 4. `WIT_visualization`：可选 Python MeshCat 显示层；只依赖模型与描述，不进入
    200 Hz 实机链路，不承担接触或动力学仿真。
-5. `WIT_control`：模型无关的 C++ 控制接口与控制律，包括 PD、重力前馈和
-   重力闭环；不包含 Pinocchio、传输或 ROS2 具体实现。
+5. `WIT_control`：模型无关的 C++ 控制接口与控制律，包括重力前馈、重力闭环、
+   到点微调和轨迹过渡；不包含 Pinocchio、传输或 ROS2 具体实现。
 6. `WIT_runtime`：C++ 周期线程、状态机、命令仲裁、Watchdog、安全和硬件生命周期。
-7. `WIT_commissioning`：Python 测试、调参、回放、标定和实验记录；实机通过 runtime。
+7. `WIT_commissioning`：Python检查、调参、标定和实验记录；实机通过runtime。
 8. `WIT_web`、`WIT_ros2`：上层客户端。Web 已通过本机 `WIT_RPC/1` 接入；
    ROS2 后续使用同一 runtime API。
 9. `WIT_mujoco`、`WIT_isaac_sim`：实现与实机相同的状态/命令语义，不仿真串口协议。
@@ -67,12 +67,13 @@ Commissioning 和 Web 读取根 YAML；C++ runtime 由
 WIT_control
 ├── include/wit/control/interfaces/  # IGravityModel、IKinematicsModel
 ├── include/wit/control/gravity/     # 重力控制公开接口
-└── src_cpp/gravity/                 # 重力控制实现
+├── src/gravity/                     # 重力控制实现
+└── tests/                           # 无硬件算法测试
 
 WIT_pinocchio
 ├── include/wit/pinocchio/           # Pinocchio 适配器公开接口
-├── src_cpp/                          # FK/IK/重力具体实现
-└── tests_cpp/                        # 模型集成测试
+├── src/                              # FK/IK/重力具体实现
+└── tests/{cpp,python}/                # C++模型集成与Python参考测试
 ```
 
 未来关节/笛卡尔轨迹算法放入 `WIT_control/motion`；minimum-jerk、
@@ -92,12 +93,12 @@ ROS2 只做消息适配和 runtime 客户端：规划侧若要直接计算 FK/IK
 
 ## 当前实装状态
 
-- C++ 已实现 WIT_USB2CAN、固定周期循环、MIT/POS_VEL、反馈解码、Watchdog、
+- C++ 已实现DM USB2CAN、固定周期循环、MIT/POS_VEL、反馈解码、Watchdog、
   安全失能、Pinocchio 重力计算和 FK/IK 调试入口。
 - Python Pinocchio 已缩减为纯算法包；旧的DM直连实验驱动已删除，DM现通过
   `IMotorBackend` 与WIT共用运动层、独立厂商扩展重新接入。
-- Python 全臂重力补偿的代表性黄金记录保存在
-  `WIT_commissioning/records/gravity/`，用于回放比较，而非继续维护第二套实机驱动。
+- Python 全臂重力补偿的代表性历史记录保存在
+  `WIT_commissioning/records/gravity/`，仅作为迁移过程记录，不进入当前运行链路。
 - `witd --serve` 已提供仅绑定 `127.0.0.1` 的本地 RPC 服务；客户端断开会
   统一失能活动关节。
 - RPC 支持多个本机观察客户端，但运动写入使用单一控制租约；Web 与 ROS2

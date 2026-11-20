@@ -27,6 +27,8 @@ class PinocchioKinematicsModel final : public control::IKinematicsModel {
   std::size_t controlledAxes() const noexcept override;
   control::CartesianPose forward(
       const std::vector<double>& position) override;
+  control::KinematicsJacobian jacobian(
+      const std::vector<double>& position) override;
   control::KinematicsIkResult solvePose(
       const std::vector<double>& seed,
       const control::CartesianPose& target,

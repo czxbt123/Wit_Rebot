@@ -26,34 +26,31 @@ foreach(WIT_PINOCCHIO_TARGET
   endif()
 endforeach()
 
-add_library(wit_pinocchio_cpp
-  src_cpp/pinocchio_gravity_model.cpp
-  src_cpp/pinocchio_kinematics_model.cpp
+add_library(wit_pinocchio
+  src/pinocchio_dynamics_model.cpp
+  src/pinocchio_gravity_model.cpp
+  src/pinocchio_kinematics_model.cpp
 )
-add_library(WIT::pinocchio ALIAS wit_pinocchio_cpp)
+add_library(WIT::pinocchio ALIAS wit_pinocchio)
 
-target_include_directories(wit_pinocchio_cpp
+target_include_directories(wit_pinocchio
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
-target_compile_features(wit_pinocchio_cpp PUBLIC cxx_std_17)
-target_compile_options(wit_pinocchio_cpp PRIVATE -Wall -Wextra -Wpedantic)
-target_compile_definitions(wit_pinocchio_cpp PUBLIC WIT_WITH_PINOCCHIO=1)
-target_link_libraries(wit_pinocchio_cpp PUBLIC
+target_compile_features(wit_pinocchio PUBLIC cxx_std_17)
+target_compile_options(wit_pinocchio PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_definitions(wit_pinocchio PUBLIC WIT_WITH_PINOCCHIO=1)
+target_link_libraries(wit_pinocchio PUBLIC
   WIT::control
   pinocchio::pinocchio
 )
 
-if(TARGET wit_replay_compare)
-  target_link_libraries(wit_replay_compare PRIVATE WIT::pinocchio)
-endif()
-
 if(WIT_BUILD_TESTS)
-  add_executable(wit_pinocchio_cpp_test tests_cpp/test_pinocchio_models.cpp)
-  target_link_libraries(wit_pinocchio_cpp_test PRIVATE WIT::pinocchio)
-  target_compile_definitions(wit_pinocchio_cpp_test PRIVATE
+  add_executable(wit_pinocchio_test tests/cpp/test_pinocchio_models.cpp)
+  target_link_libraries(wit_pinocchio_test PRIVATE WIT::pinocchio)
+  target_compile_definitions(wit_pinocchio_test PRIVATE
     WIT_TEST_URDF_PATH="${CMAKE_SOURCE_DIR}/WIT_description/urdf/ReBot_Arm_WIT.urdf"
   )
-  add_test(NAME wit_pinocchio_cpp_test COMMAND wit_pinocchio_cpp_test)
+  add_test(NAME wit_pinocchio_test COMMAND wit_pinocchio_test)
 endif()

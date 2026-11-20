@@ -27,9 +27,16 @@ pip install -e WIT_visualization
 
 ```bash
 python WIT_visualization/wit_visualization/meshcat/fk_viewer.py
+python WIT_visualization/wit_visualization/meshcat/frame_viewer.py
 python WIT_visualization/wit_visualization/meshcat/ik_viewer.py
 python WIT_visualization/wit_visualization/meshcat/trajectory_viewer.py
 ```
+
+`frame_viewer.py` 会在模型上显示 `base_link`、`joint1`～`joint6` 和
+`end_link`：红色为 `+X`、绿色为 `+Y`、蓝色为 `+Z`。它支持在终端输入六个
+机械臂关节角以及可选的第七个夹爪电机角度（度），并同步更新坐标轴。添加
+`--include-gripper` 可显示 J7 对应的左右夹指移动关节。该工具只执行离线正运动学，
+不访问串口、CAN 或电机。
 
 物理仿真不属于本包：接触、摩擦和控制器闭环响应分别由 `WIT_mujoco` 或
 `WIT_isaac_sim` 承担。

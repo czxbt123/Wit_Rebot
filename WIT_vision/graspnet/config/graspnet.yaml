@@ -1,0 +1,125 @@
+schema_version: 1
+backend: graspnet_baseline
+
+model:
+  # Official GraspNet Baseline checkpoint trained for RealSense data.
+  checkpoint: checkpoints/checkpoint-rs.tar
+  num_point: 30000
+  num_view: 300
+  device: cuda:0
+
+postprocess:
+  collision_threshold: 0.01
+  voxel_size_m: 0.005
+  approach_distance_m: 0.10
+  minimum_score: 0.05
+  nms_translation_threshold_m: 0.02
+  nms_rotation_threshold_deg: 25.0
+  maximum_target_surface_distance_m: 0.04
+  top_k: 20
+  # Conservative software filter; measure the physical gripper before raising it.
+  maximum_gripper_width_m: 0.085
+
+support_surface:
+  enabled: true
+  # auto: use support constraints when a reliable plane exists; tabletop:
+  # require it; free_space: allow general 6-DoF approaches.
+  mode: auto
+  search_radius_m: 0.15
+  target_exclusion_distance_m: 0.004
+  ransac_distance_threshold_m: 0.004
+  ransac_iterations: 400
+  minimum_inliers: 1000
+  minimum_target_height_m: 0.003
+  maximum_target_height_m: 0.15
+  # The supporting surface must lie behind the visible target along camera +Z.
+  minimum_support_depth_delta_m: 0.003
+  maximum_support_depth_delta_m: 0.15
+  depth_preference_scale_m: 0.03
+  # The support normal is a safety reference, not a requirement to grasp
+  # vertically. Keep ordinary oblique approaches and reject only near-horizontal
+  # or reverse approaches that are much more likely to hit the support/container.
+  maximum_approach_angle_deg: 75.0
+  clearance_policy: strict
+  # A fitted depth plane and the simplified gripper box both have millimetre
+  # error. Permit at most 3 mm nominal plane penetration (light contact), while
+  # the point-cloud collision and semantic environment tests remain enabled.
+  minimum_gripper_clearance_m: -0.003
+  # Numerical tolerance for the inclusive clearance comparison only. This is
+  # 0.001 mm and does not meaningfully increase permitted support penetration.
+  clearance_comparison_epsilon_m: 0.000001
+  tcp_mesh:
+    enabled: true
+    # end_link/TCP is the centre of the two sharp fingertips (mesh local X=0).
+    # GraspNet depth is reduced when its requested insertion would push the
+    # physical WIT gripper through the fitted support surface.
+    left_finger: ../../WIT_description/meshes/visual/colored_left_finger_finger_black.stl
+    right_finger: ../../WIT_description/meshes/visual/colored_right_finger_finger_black.stl
+    # The infinite support plane is only valid near the target. Rear carriage
+    # and base collisions are checked against measured scene points instead.
+    support_tip_length_m: 0.020
+    minimum_insertion_m: 0.0
+  # Conservative simplified dimensions from the current WIT gripper meshes.
+  # Re-verify after changing fingers or fingertip pads.
+  finger_length_m: 0.089
+  finger_height_m: 0.040
+  finger_width_m: 0.012
+  minimum_target_points_inside: 20
+  maximum_environment_points_inside: 2
+  # Points in this band belong to the supporting surface, not a raised wall.
+  # They may remain between the jaws during a light-contact tabletop grasp.
+  semantic_support_exclusion_height_m: 0.005
+
+# Only used by the read-only IK preview after every exact GraspNet orientation
+# fails. TCP position remains unchanged; every adjusted orientation must pass
+# the fingertip mesh, support plane and local point-cloud safety checks again.
+reachability_adjustment:
+  enabled: true
+  maximum_tilt_deg: 45.0
+  tilt_step_deg: 10.0
+
+depth:
+  minimum_m: 0.15
+  maximum_m: 1.00
+  # Bounds are expressed in depth_optical_frame: +X right, +Y down, +Z forward.
+  workspace_min_m: [-0.45, -0.35, 0.15]
+  workspace_max_m: [0.45, 0.35, 1.00]
+
+camera:
+  config: ../camera/geminiproplus/config/camera.yaml
+  factory_rgbd: ../camera/geminiproplus/calibration/factory_rgbd.yaml
+  color_intrinsics: ../camera/geminiproplus/calibration/intrinsics.yaml
+
+targeting:
+  yolo_config: ../yolo/config/yoloe.yaml
+  minimum_target_points: 512
+  local_context:
+    enabled: true
+    # A 6 cm crop retained useful table/collision geometry without allowing the
+    # support surface to dominate a small target such as the test banana.
+    radius_m: 0.06
+    collision_radius_m: 0.15
+    target_sample_fraction: 0.25
+    statistical_outlier_neighbors: 20
+    statistical_outlier_std_ratio: 2.0
+  foreground_depth_filter:
+    enabled: true
+    histogram_bin_m: 0.005
+    valley_ratio: 0.08
+    minimum_gap_bins: 3
+    minimum_layer_fraction: 0.25
+    minimum_second_peak_fraction: 0.05
+    cutoff_padding_m: 0.005
+
+output:
+  directory: records
+  save_capture: true
+  frames: [depth_optical_frame, color_optical_frame]
+
+# DM-style YOLO/geometry grasp tuning.  This does not affect GraspNet output.
+ordinary_grasp:
+  # Physical trials show the fingertip contact plane about 20 mm above the
+  # point predicted by the current hand-eye/TCP chain.  Move the commanded TCP
+  # toward the support by this amount while the TCP definition is re-verified.
+  tcp_down_offset_m: 0.020
+

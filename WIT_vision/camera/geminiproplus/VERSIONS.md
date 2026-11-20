@@ -4,6 +4,8 @@
   (prebuilt Linux SDK `1.10.37`).
 - pyorbbecsdk v1 repository commit: `ee32b475fdd3a433c568842597c55d29b385052e`
   (bundled runtime SDK `1.10.16`).
+- OrbbecViewer: `1.10.27`, Linux x86_64 package from the Gemini vendor bundle
+  (installed locally under ignored `vendor/OrbbecViewer/`).
 - Python: `3.10`.
 - Expected USB IDs: depth `2bc5:0614`, RGB `2bc5:0511`.
 
