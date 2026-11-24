@@ -48,4 +48,4 @@ cd WIT_web
 所有权始终由各自 `witd` 管理。
 
 高擎产品接入、配置来源和实机验证步骤见
-[`docs/HIGHTORQUE_PANTHERA_ADAPTER_ZH.md`](../docs/HIGHTORQUE_PANTHERA_ADAPTER_ZH.md)。
+[`docs/vendors/high_torque/PANTHERA_ADAPTER_ZH.md`](../docs/vendors/high_torque/PANTHERA_ADAPTER_ZH.md)。

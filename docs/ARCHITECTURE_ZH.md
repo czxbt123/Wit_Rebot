@@ -11,7 +11,9 @@ Web / ROS2 / Vision / Commissioning
               /          |             \
  WIT_control (C++)  WIT_pinocchio (C++)  WIT_core (C++/Python)
        ^                  |                    |
-       |            WIT_description       DM USB2CAN
+       |            WIT_description       IMotorBackend
+       |                                      |
+       |                               DM / Panthera-HT
        +---- 实现 control 的模型接口
 ```
 
@@ -34,7 +36,8 @@ Commissioning 和 Web 读取根 YAML；C++ runtime 由
 
 ## 模块职责
 
-1. `WIT_core`：DM运动协议编解码、USB2CAN/串口适配、后端工厂和公共类型。
+1. `WIT_core`：厂家协议、SDK/传输适配、后端工厂和公共类型；当前包含 DM 与
+   Panthera-HT 后端。
 2. `WIT_description`：唯一 URDF、Mesh、惯性数据、许可证和模型来源。
 3. `WIT_pinocchio`：Python/C++ FK、IK、Jacobian、动力学和重力模型；实现
    `WIT_control` 的模型接口，不访问硬件，也不依赖 MeshCat。

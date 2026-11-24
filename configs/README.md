@@ -14,5 +14,6 @@
 calibration、controllers、payload 和 deployment；
 `active.panthera_ht.example.yaml` 可作为 Panthera-HT 配置模板。
 
-各参数的生效链路、是否需要重新编译以及安全验证顺序见
-[`docs/PARAMETER_TUNING_ZH.md`](../docs/PARAMETER_TUNING_ZH.md)。
+配置分层和生效链路见
+[`docs/ARCHITECTURE_ZH.md`](../docs/ARCHITECTURE_ZH.md)，控制器字段见
+[`controllers/README.md`](controllers/README.md)。

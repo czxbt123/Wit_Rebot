@@ -46,7 +46,7 @@ WIT_web / ROS2 / commissioning tools
 - [Panthera-HT_RoboTwin](https://github.com/HighTorque-Robotics/Panthera-HT_RoboTwin)：仿真数据采集；审查提交 `b90dc1b`。
 
 高擎模型的上游 MIT 许可声明保留在
-[`Panthera_HT_kinematics.urdf`](../WIT_description/urdf/Panthera_HT_kinematics.urdf) 的文件头。
+[`Panthera_HT_kinematics.urdf`](../../../WIT_description/urdf/Panthera_HT_kinematics.urdf) 的文件头。
 `Panthera_HT_SDK_Extensions` 根目录未发现统一许可证，因此本项目不复制其中代码；
 只把它当作功能设计参考。RoboTwin 不包含真机电机控制实现，也不进入硬件链路。
 
@@ -109,6 +109,8 @@ git -C /absolute/path/Panthera-HT_SDK checkout \
 cmake -S . -B build/panthera-ht \
   -DWIT_WITH_HIGH_TORQUE=ON \
   -DWIT_HIGH_TORQUE_SDK_SOURCE_DIR=/absolute/path/Panthera-HT_SDK/panthera_cpp/motor_cpp \
+  -DPython3_EXECUTABLE="$PWD/miniforge3/envs/wit-pinocchio/bin/python" \
+  '-DCMAKE_PREFIX_PATH=/home/baitian/WIT_rebot/miniforge3/envs/wit-pinocchio/lib/python3.11/site-packages/cmeel.prefix;/opt/ros/humble' \
   -DWIT_ROBOT_PROFILE="$PWD/configs/robots/panthera_ht_v1.yaml" \
   -DWIT_CALIBRATION_PROFILE="$PWD/configs/calibrations/panthera_ht_arm.yaml" \
   -DWIT_GRAVITY_PROFILE="$PWD/configs/controllers/panthera_ht/gravity.yaml" \
@@ -130,10 +132,9 @@ profile：
   --rpc-host 127.0.0.1 --rpc-port 8766
 ```
 
-官方 MIT 增益和重力比例已经迁入 Panthera controller profile，但整机配置仍为
-`validated: false`，因为本机零位、方向、机械限位和退出策略不可能由厂家增益代替。
-在完成第 8 节的逐级验证前，不应把它替换为 `configs/active.yaml`，也不应设置
-开机自动使能。
+官方 MIT 增益和重力比例已经迁入 Panthera controller profile。当前
+`configs/active.yaml` 可用于人工确认下的调试和实机测试；整机配置仍保留
+`validated: false`，表示尚未达到无人值守、自动使能或量产安全验证条件。
 
 ## 6. Web 多机械臂连接
 

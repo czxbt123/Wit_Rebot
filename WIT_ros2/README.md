@@ -29,4 +29,4 @@ MoveIt / ROS2 controllers
 
 因此切换厂家后只需更换机器人/部署配置，不应复制 FK/IK、MoveIt 或
 重力补偿实现。高擎接入边界和厂家 ROS2 接口映射见
-[`docs/HIGHTORQUE_PANTHERA_ADAPTER_ZH.md`](../docs/HIGHTORQUE_PANTHERA_ADAPTER_ZH.md)。
+[`docs/vendors/high_torque/PANTHERA_ADAPTER_ZH.md`](../docs/vendors/high_torque/PANTHERA_ADAPTER_ZH.md)。

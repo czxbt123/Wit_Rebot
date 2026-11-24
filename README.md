@@ -4,8 +4,8 @@
 上层业务使用 Python。Web、ROS2、视觉和仿真不直接拥有串口或 CAN。
 
 ```text
-WIT_core/           DM 电机后端、紧凑运动协议和 USB2CAN 传输
-WIT_description/    DM URDF、Mesh 和模型来源
+WIT_core/           DM / Panthera-HT 电机后端与统一硬件接口
+WIT_description/    多机器人 URDF、Mesh 和模型来源
 WIT_pinocchio/      Python 参考算法与 C++ FK/IK/动力学
 WIT_visualization/  可选 MeshCat 可视化
 WIT_control/        模型无关控制律
@@ -15,14 +15,16 @@ WIT_web/            Web 上位机客户端
 configs/            产品、标定、控制器与部署配置
 ```
 
-当前活动产品是 `DM_REBOT_V1`：
+当前活动产品由 `configs/active.yaml` 唯一选择，目前是 `PANTHERA_HT_V1`：
 
-- 产品事实：`configs/robots/dm_rebot_v1.yaml`
-- 实例标定：`configs/calibrations/dm_arm.yaml`
+- 产品事实：`configs/robots/panthera_ht_v1.yaml`
+- 实例标定：`configs/calibrations/panthera_ht_arm.yaml`
 - 活动组合：`configs/active.yaml`
-- 机械模型：`WIT_description/urdf/ReBot_Arm_DM.urdf`
+- 机械模型：`WIT_description/urdf/Panthera_HT_kinematics.urdf`
 
-DM 配置当前仍为 `validated: false`。旧厂商专属电机后端、私有对象字典、内部环
-建议值和实机调参结果均已移除，不能把旧参数直接用于 DM 电机。
+切换机器人只修改活动配置组合，不复制运动学、控制器或上位机代码。厂家 SDK
+只存在于 `WIT_core` 后端边界，Pinocchio、控制器、runtime、Web 和 ROS2 继续
+使用统一接口。
 
-构建与测试见 `docs/BUILD_CPP_ZH.md`，总体依赖规则见 `docs/ARCHITECTURE_ZH.md`。
+文档入口见 `docs/README.md`，构建与测试见 `docs/BUILD_CPP_ZH.md`，总体依赖规则
+见 `docs/ARCHITECTURE_ZH.md`。
