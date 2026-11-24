@@ -1,0 +1,20 @@
+schema_version: 1
+profile: PANTHERA_HT_V1
+calibration: panthera_ht_arm
+
+# 安全占位值。每轴核对正方向、机械零位和编码器零位后才能改为 validated。
+validated: false
+joints:
+  joint1: {direction: 1, zero_offset_rad: 0.0}
+  joint2: {direction: 1, zero_offset_rad: 0.0}
+  joint3: {direction: 1, zero_offset_rad: 0.0}
+  joint4: {direction: 1, zero_offset_rad: 0.0}
+  joint5: {direction: 1, zero_offset_rad: 0.0}
+  joint6: {direction: 1, zero_offset_rad: 0.0}
+  joint7: {direction: 1, zero_offset_rad: 0.0}
+
+vendor_checks:
+  # J1/J4 的新版型号由本机用户确认。
+  motor_5047_36_revision_confirmed: true
+  gripper_rad_to_m_confirmed: false
+

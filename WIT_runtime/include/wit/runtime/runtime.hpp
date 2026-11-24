@@ -25,6 +25,11 @@ struct RuntimeConfig {
   std::chrono::milliseconds feedback_timeout{50};
   std::chrono::milliseconds feedback_startup_grace{100};
   std::size_t max_receive_frames_per_cycle{64};
+  // A near-threshold speed must exceed the hard limit this many consecutive
+  // samples before it is trusted as an overspeed. A position-derived speed at
+  // least 2x the limit still faults immediately. This rejects one encoder
+  // quantisation step being divided by a 4-5 ms sample interval at 200 Hz.
+  std::size_t speed_confirmation_samples{3};
 };
 
 struct JointSafetyLimit {
@@ -57,6 +62,10 @@ struct RuntimeFeedback {
   double derived_velocity_rad_s{};
   double safety_speed_rad_s{};
   std::chrono::steady_clock::time_point received_at;
+  double received_interval_s{};
+  double source_interval_s{};
+  std::size_t reported_overspeed_samples{};
+  std::size_t derived_overspeed_samples{};
 };
 
 class RuntimeCore final {
@@ -74,6 +83,7 @@ class RuntimeCore final {
   void start();
   void configureJoint(
       std::uint8_t motor_id,
+      std::uint16_t feedback_id,
       const wit::core::MotionLimits& motion_limits,
       const JointSafetyLimit& safety_limits,
       const JointCalibration& calibration = {});
@@ -87,7 +97,8 @@ class RuntimeCore final {
       const std::vector<std::uint8_t>& motor_ids,
       std::chrono::milliseconds timeout = std::chrono::milliseconds(250));
   std::map<std::uint8_t, RuntimeFeedback> prepareGravityControl(
-      std::chrono::milliseconds timeout = std::chrono::milliseconds(250));
+      std::chrono::milliseconds timeout = std::chrono::milliseconds(250),
+      const std::vector<std::uint8_t>& auxiliary_motor_ids = {});
   void activate(const std::vector<std::uint8_t>& motor_ids);
   void beginControlledTransition();
   void completeControlledTransition();
@@ -125,8 +136,8 @@ class RuntimeCore final {
 
   void runControlCycle(Clock::time_point now) noexcept;
   void drainFeedbackLocked(Clock::time_point now);
-  void consumeFeedbackFrameLocked(
-      const wit::core::CanFrame& frame, Clock::time_point now);
+  void consumeFeedbackLocked(
+      const wit::core::MotionFeedback& feedback, Clock::time_point now);
   void validateFeedbackLocked(Clock::time_point now);
   void updateGravityControlLocked(Clock::time_point now);
   void validateCommandLocked(
@@ -156,6 +167,8 @@ class RuntimeCore final {
   std::map<std::uint8_t, PositionVelocityCompensation>
       position_velocity_compensations_;
   std::map<std::uint8_t, RuntimeFeedback> feedback_;
+  std::map<std::uint8_t, std::size_t> reported_overspeed_counts_;
+  std::map<std::uint8_t, std::size_t> derived_overspeed_counts_;
   std::unique_ptr<wit::control::GravityClosedLoopController>
       gravity_controller_;
   std::vector<std::uint8_t> gravity_motor_ids_;

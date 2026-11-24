@@ -64,7 +64,11 @@ const GravityClosedLoopConfig& GravityClosedLoopController::config() const noexc
 void GravityClosedLoopController::reset(
     const std::vector<double>& position) {
   requireSize(position, size(), "position");
-  std::fill(applied_scales_.begin(), applied_scales_.end(), 0.0);
+  if (config_.preload_target_scales) {
+    applied_scales_ = config_.target_scales;
+  } else {
+    std::fill(applied_scales_.begin(), applied_scales_.end(), 0.0);
+  }
   applied_j4_bias_nm_ = 0.0;
   j4_hold_active_ = false;
   j4_hold_target_rad_ = position[config_.j4_index];

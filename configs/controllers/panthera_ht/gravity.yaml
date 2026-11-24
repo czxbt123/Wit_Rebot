@@ -1,0 +1,29 @@
+schema_version: 1
+profile: PANTHERA_HT_V1
+controller: gravity_damped
+validated: true
+validation_scope: upstream_panthera_ht_host_gravity_and_impedance_damping
+
+# 重力稳态项与官方Web上位机的gravity_comp模式一致。启动阶段为了避免
+# 完整G(q)在第一帧形成力矩阶跃，先以零重力前馈使能，再用0.5秒平滑渐入。
+# 渐入期间必须继续托住机械臂。为避免纯G(q)在人工拖动后形成无阻尼摆动，
+# 阻尼模式叠加官方Host阻抗模式使用的B数组作为电机侧速度阻尼。
+# Kp保持为0，所以控制器不会把机械臂拉回某个固定姿态，仍可手动拖动。
+kp: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+kd: [0.5, 1.0, 1.0, 0.4, 0.4, 0.2]
+tau_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+preload_full_gravity: false
+# 从0%重力前馈平滑增加到100%所需时间；越长越柔和，但需要托住更久。
+startup_ramp_s: 0.5
+# 与Panthera-HT_Host/backend/app.py的Web重力模式一致。
+torque_limit_nm: [10.0, 10.0, 10.0, 10.0, 10.0, 3.7]
+j4_torque_bias_nm: 0.0
+# HT不叠加DM专用的J4静止锁定。
+j4_auto_lock: false
+
+vendor_reference:
+  gravity_web: Panthera-HT_Host/Panthera_digital_twin-main/backend/app.py
+  dynamics_urdf: Panthera-HT_Host/panthera_python/Panthera-HT_description/urdf/Panthera-HT_description_follower.urdf
+  damping_web: Panthera-HT_Host/Panthera_digital_twin-main/backend/app.py::impedance_B
+  formula: tau_cmd = gravity(q) - kd * dq
+

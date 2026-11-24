@@ -1,0 +1,211 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Unified runtime and visualization model derived from the canonical
+  Panthera-HT Host follower URDF (commit 7489856). Visual meshes do not
+  participate in Pinocchio dynamics. The transforms and inertials below
+  intentionally match the model used by the official Web gravity-compensation
+  loop.
+
+  MIT License
+
+  Copyright (c) 2025 HighTorque Robotics
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+-->
+<robot name="Panthera_HT_kinematics">
+  <material name="panthera_silver">
+    <color rgba="0.752941 0.752941 0.752941 1"/>
+  </material>
+
+  <link name="base_link">
+    <inertial>
+      <origin xyz="0.00005789 -0.00015938 0.02298649" rpy="0 0 0"/>
+      <mass value="0.62922454"/>
+      <inertia ixx="0.00061305" ixy="-0.00000132" ixz="0.00000169"
+               iyy="0.00063876" iyz="-0.00000021" izz="0.00075650"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="../meshes/panthera_ht/base_link.STL"/></geometry>
+      <material name="panthera_silver"/>
+    </visual>
+  </link>
+
+  <link name="link1">
+    <inertial>
+      <origin xyz="0.00278873 -0.00094387 0.02491842" rpy="0 0 0"/>
+      <mass value="0.28101551"/>
+      <inertia ixx="0.00039386" ixy="0.00000375" ixz="-0.00003733"
+               iyy="0.00021360" iyz="0.00000717" izz="0.00037066"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="../meshes/panthera_ht/link1.STL"/></geometry>
+      <material name="panthera_silver"/>
+    </visual>
+  </link>
+  <joint name="joint1" type="revolute">
+    <origin xyz="0 0 0.0584" rpy="0 0 0"/>
+    <parent link="base_link"/><child link="link1"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.4" upper="2.4" effort="21" velocity="1.0"/>
+  </joint>
+
+  <link name="link2">
+    <inertial>
+      <origin xyz="-0.12936212 -0.00213339 0.00007183" rpy="0 0 0"/>
+      <mass value="1.51650920"/>
+      <inertia ixx="0.00044711" ixy="0.00003071" ixz="-0.00005119"
+               iyy="0.02261049" iyz="0.00000301" izz="0.02272105"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="../meshes/panthera_ht/link2.STL"/></geometry>
+      <material name="panthera_silver"/>
+    </visual>
+  </link>
+  <joint name="joint2" type="revolute">
+    <origin xyz="0.018199 0 0.053" rpy="0 0 0"/>
+    <parent link="link1"/><child link="link2"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0.0" upper="3.2" effort="36" velocity="1.0"/>
+  </joint>
+
+  <link name="link3">
+    <inertial>
+      <origin xyz="0.16343103 -0.00164646 0.05337427" rpy="0 0 0"/>
+      <mass value="0.66917784"/>
+      <inertia ixx="0.00061339" ixy="-0.00001439" ixz="-0.00070321"
+               iyy="0.00538615" iyz="-0.00001404" izz="0.00532976"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="../meshes/panthera_ht/link3.STL"/></geometry>
+      <material name="panthera_silver"/>
+    </visual>
+  </link>
+  <joint name="joint3" type="revolute">
+    <origin xyz="-0.26 0 0" rpy="0 0 0"/>
+    <parent link="link2"/><child link="link3"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="0.0" upper="4.0" effort="36" velocity="1.0"/>
+  </joint>
+
+  <link name="link4">
+    <inertial>
+      <origin xyz="0.05240131 -0.00055249 0.04094177" rpy="0 0 0"/>
+      <mass value="0.30780516"/>
+      <inertia ixx="0.00025787" ixy="-0.00001011" ixz="-0.00017337"
+               iyy="0.00039454" iyz="-0.00000809" izz="0.00035094"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="../meshes/panthera_ht/link4.STL"/></geometry>
+      <material name="panthera_silver"/>
+    </visual>
+  </link>
+  <joint name="joint4" type="revolute">
+    <origin xyz="0.23 0 0.06" rpy="0 0 0"/>
+    <parent link="link3"/><child link="link4"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-1.6" upper="1.6" effort="21" velocity="1.0"/>
+  </joint>
+
+  <link name="link5">
+    <inertial>
+      <origin xyz="0.00303007 0.00008509 -0.03624079" rpy="0 0 0"/>
+      <mass value="0.23711139"/>
+      <inertia ixx="0.00004815" ixy="-0.00000003" ixz="-0.00000015"
+               iyy="0.00005773" iyz="-0.00000001" izz="0.00003359"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="../meshes/panthera_ht/link5.STL"/></geometry>
+      <material name="panthera_silver"/>
+    </visual>
+  </link>
+  <joint name="joint5" type="revolute">
+    <origin xyz="0.07 0 0.036319" rpy="0 0 0"/>
+    <parent link="link4"/><child link="link5"/>
+    <axis xyz="0 0 -1"/>
+    <limit lower="-1.7" upper="1.7" effort="10" velocity="1.0"/>
+  </joint>
+
+  <link name="link6">
+    <inertial>
+      <!-- The canonical Host model folds the installed tool/gripper mass into link6. -->
+      <origin xyz="0.06704625 0.00051731 0.00001674" rpy="0 0 0"/>
+      <mass value="0.32"/>
+      <inertia ixx="0.00107368" ixy="-0.00001250" ixz="0.00000030"
+               iyy="0.00068998" iyz="0.00002517" izz="0.00167551"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="../meshes/panthera_ht/link6.STL"/></geometry>
+      <material name="panthera_silver"/>
+    </visual>
+  </link>
+  <joint name="joint6" type="revolute">
+    <origin xyz="0.02345 0 -0.039" rpy="0 0 0"/>
+    <parent link="link5"/><child link="link6"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-2.5" upper="2.5" effort="10" velocity="1.0"/>
+  </joint>
+
+  <!-- Closed-finger visualization; J7 remains outside the six-axis model. -->
+  <link name="finger_left_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="../meshes/panthera_ht/L_finger.STL"/></geometry>
+      <material name="panthera_silver"/>
+    </visual>
+  </link>
+  <joint name="finger_left" type="fixed">
+    <origin xyz="0.16555 0 0" rpy="0 0 0"/>
+    <parent link="link6"/><child link="finger_left_link"/>
+  </joint>
+
+  <link name="finger_right_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="../meshes/panthera_ht/R_finger.STL"/></geometry>
+      <material name="panthera_silver"/>
+    </visual>
+  </link>
+  <joint name="finger_right" type="fixed">
+    <origin xyz="0.16555 0 0" rpy="0 0 0"/>
+    <parent link="link6"/><child link="finger_right_link"/>
+  </joint>
+
+  <link name="tool_link"/>
+  <joint name="tool_joint" type="fixed">
+    <origin xyz="0.165 0 0" rpy="0 0 0"/>
+    <parent link="link6"/><child link="tool_link"/>
+  </joint>
+
+  <!--
+    TCP at the midpoint of the two physical fingertip ends. The official
+    finger meshes extend 5.100805 mm beyond the 0.165 m tool reference.
+  -->
+  <link name="tcp_link"/>
+  <joint name="tcp_joint" type="fixed">
+    <origin xyz="0.005100805 0 0" rpy="0 0 0"/>
+    <parent link="tool_link"/><child link="tcp_link"/>
+  </joint>
+</robot>

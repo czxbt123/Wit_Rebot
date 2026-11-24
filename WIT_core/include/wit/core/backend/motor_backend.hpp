@@ -1,6 +1,5 @@
 #pragma once
 
-#include "wit/core/transport/can_transport.hpp"
 #include "wit/core/types.hpp"
 
 #include <chrono>
@@ -21,6 +20,7 @@ struct MotorBackendCapabilities
   bool position_velocity{false};
   bool velocity{false};
   bool vendor_parameter_access{false};
+  bool temperature_feedback{true};
 };
 
 // Common motor-bus boundary. One backend owns exactly one physical adapter.
@@ -33,6 +33,13 @@ class IMotorBackend
 
   virtual bool isOpen() const noexcept = 0;
   virtual MotorBackendCapabilities capabilities() const = 0;
+
+  // Registers the feedback identifier and wire limits needed by a vendor
+  // encoder/decoder. Runtime calls this once per joint before motion starts.
+  virtual void configureMotor(
+      std::uint8_t motor_id,
+      std::uint16_t feedback_id,
+      const MotionLimits& limits) = 0;
 
   virtual void enable(std::uint8_t motor_id) = 0;
   virtual void disable(std::uint8_t motor_id) = 0;
@@ -51,7 +58,18 @@ class IMotorBackend
       std::uint8_t motor_id,
       const JointCommand& command) = 0;
 
-  virtual std::optional<CanFrame> receiveFrame(
+  // Commits all commands staged during the current control cycle. Backends
+  // that transmit each command immediately may implement this as a no-op.
+  virtual void flushCommands() = 0;
+
+  // Requests a fresh feedback snapshot before the runtime consumes cached
+  // samples. Self-reporting CAN backends can keep the default no-op; vendor
+  // SDKs that require an explicit state query override it.
+  virtual void requestFeedback() {}
+
+  // Returns feedback already decoded into the vendor-neutral runtime type.
+  // Raw CAN/serial frames must not cross this backend boundary.
+  virtual std::optional<MotionFeedback> receiveFeedback(
       std::chrono::milliseconds timeout = std::chrono::milliseconds(0)) = 0;
 
   virtual void close() noexcept = 0;

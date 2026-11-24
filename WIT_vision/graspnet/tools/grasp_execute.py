@@ -235,7 +235,7 @@ def _fk_transform(model: pin.Model, joints: np.ndarray) -> np.ndarray:
     data = model.createData()
     pin.forwardKinematics(model, data, q)
     pin.updateFramePlacements(model, data)
-    frame_id = model.getFrameId("end_link")
+    frame_id = model.getFrameId("tcp_link")
     placement = data.oMf[frame_id]
     transform = np.eye(4, dtype=np.float64)
     transform[:3, :3] = placement.rotation

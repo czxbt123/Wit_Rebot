@@ -32,7 +32,8 @@ class Visualizer:
         - IK 目标位姿可视化（三色轴 + 球体）
         - 轨迹动画播放
 
-    模型来源: 根目录 configs/robots/dm_rebot_v1.yaml
+    模型来源: ``WIT_ROBOT_PROFILE`` 显式覆盖，或根目录
+    ``configs/active.yaml`` 当前选择的机器人配置。
     """
 
     def __init__(

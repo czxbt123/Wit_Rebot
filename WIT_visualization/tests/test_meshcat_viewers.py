@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -35,12 +36,12 @@ class MeshcatViewerMappingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.model = load_robot_model(str(URDF))
-        cls.frame_id = cls.model.getFrameId("end_link")
+        cls.frame_id = cls.model.getFrameId("tcp_link")
 
     def test_ik_viewer_pads_only_arm_angles_for_display(self):
         seed = pin.neutral(self.model)
         seed[6:] = [.01, -.01]
-        pos, rot, _ = compute_fk(self.model, seed, frame_name="end_link")
+        pos, rot, _ = compute_fk(self.model, seed, frame_name="tcp_link")
         result = ik_viewer.solve_arm_ik(
             self.model, self.frame_id, seed, pos, rot,
         )
@@ -52,13 +53,18 @@ class MeshcatViewerMappingTests(unittest.TestCase):
         viz = Mock(model=self.model)
 
         def fk(model, q):
-            return compute_fk(model, q, frame_name="end_link")
+            return compute_fk(model, q, frame_name="tcp_link")
 
         with patch.object(fk_viewer, "Visualizer", return_value=viz), \
                 patch.object(fk_viewer, "get_arm_joint_count", return_value=6), \
                 patch.object(fk_viewer, "compute_fk", side_effect=fk), \
                 patch.object(fk_viewer.signal, "signal"), \
                 patch.object(fk_viewer.time, "sleep"), \
+                patch.dict(os.environ, {
+                    "WIT_ROBOT_PROFILE": str(
+                        PROJECT_ROOT / "configs/robots/dm_rebot_v1.yaml"
+                    )
+                }), \
                 patch("builtins.input", side_effect=[
                     "30 0 0 0 0 0",
                     "30 0 0 0 0 0 180",
@@ -72,17 +78,17 @@ class MeshcatViewerMappingTests(unittest.TestCase):
         opening = np.pi / 5.0 * .0285
         np.testing.assert_allclose(seven[6:], [opening, -opening])
 
-    def test_frame_viewer_reports_expected_end_link_offset(self):
+    def test_frame_viewer_reports_expected_tcp_link_offset(self):
         q = pin.neutral(self.model)
         poses = frame_viewer.compute_frame_poses(
-            self.model, q, ("link6", "end_link"),
+            self.model, q, ("link6", "tcp_link"),
         )
-        link6_from_end = poses["link6"].inverse() * poses["end_link"]
+        link6_from_tcp = poses["link6"].inverse() * poses["tcp_link"]
         np.testing.assert_allclose(
-            link6_from_end.translation, [0.0, 0.0, 0.15539], atol=1e-10,
+            link6_from_tcp.translation, [0.0, 0.0, 0.15539], atol=1e-10,
         )
         self.assertAlmostEqual(
-            np.linalg.norm(link6_from_end.translation), 0.15539, places=10,
+            np.linalg.norm(link6_from_tcp.translation), 0.15539, places=10,
         )
 
     def test_frame_viewer_includes_all_six_arm_joint_frames(self):
@@ -92,7 +98,7 @@ class MeshcatViewerMappingTests(unittest.TestCase):
                 "base_link",
                 "joint1", "joint2", "joint3",
                 "joint4", "joint5", "joint6",
-                "end_link",
+                "tcp_link",
             ),
         )
 
@@ -102,7 +108,7 @@ class MeshcatViewerMappingTests(unittest.TestCase):
         q_end = q_start.copy()
         q_end[0] = .02
         target = pin.SE3(compute_fk(
-            self.model, q_end, frame_name="end_link",
+            self.model, q_end, frame_name="tcp_link",
         )[2])
         solved, success = trajectory_viewer._solve_ik(
             self.model,

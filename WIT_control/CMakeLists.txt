@@ -5,7 +5,9 @@ add_library(wit_control
   src/dynamics/friction_compensation.cpp
   src/gravity/gravity_feedforward.cpp
   src/gravity/gravity_closed_loop.cpp
+  src/impedance/joint_impedance.cpp
   src/kinematics/cartesian_endpoint_trim.cpp
+  src/position/posvel_gravity_feedforward.cpp
   src/transition/minimum_jerk.cpp
   src/transition/jerk_limited.cpp
 )

@@ -1,4 +1,5 @@
 #include "wit/control/kinematics/cartesian_endpoint_trim.hpp"
+#include "wit/control/position/posvel_gravity_feedforward.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -86,5 +87,64 @@ int main()
   }
   assert(std::abs(trim.trim()[0] - 0.02) < 1.0e-12);
   assert(std::abs(trim.trim()[1] + 0.001) < 1.0e-12);
+
+  // Axis masks keep compensation out of joints that were not selected by
+  // the active robot's POS_VEL profile.
+  wit::control::CartesianEndpointTrim masked_trim(
+      {0.25, 0.002, 0.02, 0.0002, {true, false}});
+  masked_trim.reset(2);
+  const auto masked = masked_trim.update(
+      model, nominal, actual, target, lower, upper);
+  assert(masked.ik_success);
+  assert(masked.updated);
+  assert(std::abs(masked_trim.trim()[0] - 0.002) < 1.0e-12);
+  assert(std::abs(masked_trim.trim()[1]) < 1.0e-12);
+
+  // The same bounded controller also works while the nominal target moves.
+  // Runtime supplies the instantaneous target pose on every update, so the
+  // correction starts before the final endpoint is reached.
+  wit::control::CartesianEndpointTrim continuous_trim(
+      {0.25, 0.002, 0.02, 0.0002, {true, false}});
+  continuous_trim.reset(2);
+  for (int sample = 1; sample <= 4; ++sample)
+  {
+    const std::vector<double> moving_nominal{
+        0.02 * sample, -0.01 * sample};
+    const std::vector<double> lagging_actual{
+        moving_nominal[0] - 0.01, moving_nominal[1]};
+    const auto result = continuous_trim.updateJointTracking(
+        moving_nominal, lagging_actual, lower, upper);
+    assert(result.ik_success);
+    assert(result.updated);
+  }
+  assert(std::abs(continuous_trim.trim()[0] - 0.008) < 1.0e-12);
+  assert(std::abs(continuous_trim.trim()[1]) < 1.0e-12);
+
+  // Endpoint lattice selection searches neighbouring feedback counts in TCP
+  // space and the selected displacement is added without removing the
+  // already learned continuous trim.
+  const auto quantized = wit::control::optimizeQuantizedEndpoint(
+      model, {{0.01, 0.01}, 1, 0.01, -0.00005},
+      {0.11, -0.09}, target, lower, upper);
+  assert(quantized.improved);
+  assert(std::abs(quantized.position[0] - 0.10) < 1.0e-12);
+  assert(std::abs(quantized.position[1] + 0.10) < 1.0e-12);
+  assert(quantized.position_error_m < 1.0e-12);
+  const auto trim_before_selection = continuous_trim.trim();
+  continuous_trim.applySelectedDelta(
+      nominal, {-0.01, -0.01}, lower, upper);
+  assert(std::abs(
+      continuous_trim.trim()[0] - (trim_before_selection[0] - 0.01)) <
+      1.0e-12);
+  // The mask keeps J2 unchanged.
+  assert(std::abs(continuous_trim.trim()[1]) < 1.0e-12);
+
+  // POS_VEL drives cannot accept torque feed-forward.  The calibrated
+  // compliance converts model gravity into a bounded position offset.
+  wit::control::PosVelGravityFeedforward gravity_position_ff(
+      {{0.01, 0.02}, {0.05, 0.03}});
+  const auto gravity_offset = gravity_position_ff.compute({2.0, -4.0});
+  assert(std::abs(gravity_offset[0] - 0.02) < 1.0e-12);
+  assert(std::abs(gravity_offset[1] + 0.03) < 1.0e-12);
   return 0;
 }

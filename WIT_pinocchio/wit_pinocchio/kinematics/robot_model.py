@@ -1,7 +1,8 @@
 """WIT Pinocchio 机器人模型加载模块。
 
-机器人事实只从根目录 ``configs/robots/dm_rebot_v1.yaml`` 读取。这个模块
-不读取控制器参数、部署串口或任何硬件状态。
+默认机器人由根目录 ``configs/active.yaml`` 的 ``robot_profile`` 选择；
+``WIT_ROBOT_PROFILE`` 环境变量可用于一次性显式覆盖。这个模块不读取控制器
+参数、部署串口或任何硬件状态。
 """
 
 from copy import deepcopy
@@ -14,20 +15,40 @@ import pinocchio as pin
 import yaml
 
 _monorepo_root = Path(__file__).resolve().parents[3]
-_default_profile = _monorepo_root / "configs/robots/dm_rebot_v1.yaml"
+_active_config = _monorepo_root / "configs/active.yaml"
+_fallback_profile = _monorepo_root / "configs/robots/dm_rebot_v1.yaml"
 
-_robot_profile_cache: dict | None = None
+_robot_profile_cache: dict[Path, dict] = {}
+
+
+def _resolve_profile_path() -> Path:
+    """Resolve the robot profile without coupling algorithms to hardware state."""
+    explicit = os.environ.get("WIT_ROBOT_PROFILE")
+    if explicit:
+        path = Path(explicit).expanduser()
+    elif _active_config.is_file():
+        active = yaml.safe_load(_active_config.read_text(encoding="utf-8")) or {}
+        if not isinstance(active, dict):
+            raise ValueError("configs/active.yaml must be a YAML mapping")
+        selected = active.get("robot_profile")
+        if not isinstance(selected, str) or not selected.strip():
+            raise ValueError("configs/active.yaml has no robot_profile")
+        path = Path(selected.strip()).expanduser()
+    else:
+        # Keep the independently installed Python package usable when the
+        # monorepo-level active selector is not present.
+        path = _fallback_profile
+
+    if not path.is_absolute():
+        path = _monorepo_root / path
+    return path.resolve()
 
 
 def _robot_profile() -> dict:
     """Load the canonical robot profile shared by every package."""
-    global _robot_profile_cache
-    if _robot_profile_cache is not None:
-        return _robot_profile_cache
-
-    path = Path(os.environ.get("WIT_ROBOT_PROFILE", _default_profile)).expanduser()
-    if not path.is_absolute():
-        path = _monorepo_root / path
+    path = _resolve_profile_path()
+    if path in _robot_profile_cache:
+        return _robot_profile_cache[path]
     if not path.is_file():
         raise FileNotFoundError(f"WIT robot profile not found: {path}")
     profile = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -36,8 +57,8 @@ def _robot_profile() -> dict:
     description = profile.get("description")
     if not isinstance(description, dict):
         raise ValueError("WIT robot profile has no description mapping")
-    _robot_profile_cache = profile
-    return profile
+    _robot_profile_cache[path] = profile
+    return _robot_profile_cache[path]
 
 
 def get_robot_profile() -> dict:
@@ -71,7 +92,7 @@ def load_robot_model(urdf_path: str | None = None) -> pin.Model:
 
 def get_end_effector_frame() -> str:
     return _robot_profile().get("description", {}).get(
-        "end_effector_frame", "end_link"
+        "end_effector_frame", "tcp_link"
     )
 
 

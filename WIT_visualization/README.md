@@ -33,7 +33,7 @@ python WIT_visualization/wit_visualization/meshcat/trajectory_viewer.py
 ```
 
 `frame_viewer.py` 会在模型上显示 `base_link`、`joint1`～`joint6` 和
-`end_link`：红色为 `+X`、绿色为 `+Y`、蓝色为 `+Z`。它支持在终端输入六个
+`tcp_link`：红色为 `+X`、绿色为 `+Y`、蓝色为 `+Z`。它支持在终端输入六个
 机械臂关节角以及可选的第七个夹爪电机角度（度），并同步更新坐标轴。添加
 `--include-gripper` 可显示 J7 对应的左右夹指移动关节。该工具只执行离线正运动学，
 不访问串口、CAN 或电机。

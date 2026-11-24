@@ -131,8 +131,8 @@ function scheduleLive() {
   livePending = true;
   const flush = async () => {
     if (liveBusy || !livePending) return;
-    // Coalesce pointer events and keep only the newest slider value. DM motion
-    // frames are light enough for ~30 Hz while still avoiding an HTTP queue.
+    // Coalesce pointer events and keep only the newest runtime command. The Web
+    // UI is not the real-time loop, so avoid building an HTTP queue.
     const interval = state.interface === 'witd' ? 33 : 80;
     const wait = interval - (performance.now() - lastLiveAt);
     if (wait > 0) { clearTimeout(liveTimer); liveTimer = setTimeout(flush, wait); return; }

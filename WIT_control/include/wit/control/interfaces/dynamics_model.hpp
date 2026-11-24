@@ -49,9 +49,24 @@ class IDynamicsModel
       const std::vector<double>& position) = 0;
   virtual JointSpaceMatrix massMatrix(
       const std::vector<double>& position) = 0;
+  // C(q, v) using Pinocchio's Christoffel-consistent convention.
+  virtual JointSpaceMatrix coriolisMatrix(
+      const std::vector<double>& position,
+      const std::vector<double>& velocity) = 0;
+  // C(q, v) * v, kept separate from gravity for model comparison and
+  // feed-forward composition.
+  virtual std::vector<double> coriolisVector(
+      const std::vector<double>& position,
+      const std::vector<double>& velocity) = 0;
+  // M(q) * a.
+  virtual std::vector<double> inertiaTerms(
+      const std::vector<double>& position,
+      const std::vector<double>& acceleration) = 0;
+  // C(q, v) * v + g(q).
   virtual std::vector<double> nonlinearEffects(
       const std::vector<double>& position,
       const std::vector<double>& velocity) = 0;
+  // M(q) * a + C(q, v) * v + g(q), evaluated with RNEA.
   virtual std::vector<double> inverseDynamics(
       const std::vector<double>& position,
       const std::vector<double>& velocity,

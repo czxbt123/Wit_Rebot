@@ -48,11 +48,16 @@ def main():
     print("加载可视化器...")
     viz = Visualizer()
     n_arm = get_arm_joint_count(viz.model)
+    has_model_gripper = viz.model.nq > n_arm
     q = pin.neutral(viz.model)
     viz.update(q)
 
-    print(f"MeshCat 已打开. 输入 {n_arm} 或 {n_arm + 1} 个角度（度）:")
-    print(f"  前 {n_arm} 个控制 arm；可选第 7 个值控制 WIT 夹爪电机")
+    if has_model_gripper:
+        print(f"MeshCat 已打开. 输入 {n_arm} 或 {n_arm + 1} 个角度（度）:")
+        print(f"  前 {n_arm} 个控制 arm；可选第 7 个值控制夹爪电机")
+    else:
+        print(f"MeshCat 已打开. 输入 {n_arm} 个机械臂关节角（度）:")
+        print("  当前运动学模型不包含夹爪运动自由度")
     print("  z: 返回上一级菜单")
     print("  q/quit/exit: 退出当前仿真\n")
 
@@ -76,8 +81,14 @@ def main():
 
         try:
             q_deg = [float(x) for x in line.split()]
-            if len(q_deg) not in (n_arm, n_arm + 1):
-                print(f"需要 {n_arm} 或 {n_arm + 1} 个值（最后一个是夹爪电机角度）\n")
+            valid_lengths = (n_arm, n_arm + 1) if has_model_gripper else (n_arm,)
+            if len(q_deg) not in valid_lengths:
+                requirement = (
+                    f"{n_arm} 或 {n_arm + 1} 个值（最后一个是夹爪电机角度）"
+                    if has_model_gripper
+                    else f"{n_arm} 个机械臂关节角"
+                )
+                print(f"需要 {requirement}\n")
                 continue
         except ValueError:
             print("无效输入\n")

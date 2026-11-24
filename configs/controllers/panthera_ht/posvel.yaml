@@ -1,0 +1,79 @@
+schema_version: 1
+profile: PANTHERA_HT_V1
+controller: position_velocity_compensation
+validated: true
+validation_scope: upstream_panthera_ht_sdk
+
+# 不把单个姿态的实测偏置写成全局常数。后续学习器可以在这里提供前馈；
+# 当前通用控制由下方连续反馈外环完成。
+position_bias_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+fade_start_abs_position_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+fade_full_abs_position_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+# HT的POS_VEL帧没有力矩前馈字段。用Pinocchio在目标构型计算G(q)，再按
+# 实测驱动侧柔度换算为位置前馈，可在到达目标前抵消主要静态下垂。
+# 系数来自A/B两个相距较大的实机姿态；J2/J3在两点的预测分别为
+# +0.0196/-0.0465 rad与+0.0445/+0.0441 rad，和已测稳态修正一致。
+gravity_position_feedforward:
+  enabled: true
+  compliance_rad_per_nm: [0.0, 0.0098, 0.0116, 0.0045, 0.0, 0.0]
+  maximum_offset_rad: [0.0, 0.08, 0.08, 0.02, 0.0, 0.0]
+
+# HT位置反馈实测为一圈10000格。到点后只执行一次相邻格点搜索，避免逐轴
+# 四舍五入得到较大的TCP误差。候选TCP不得低于目标超过0.05 mm，防止夹爪
+# 靠近瓶子或桌面时先向下压住，再由外环向上修正。
+quantized_endpoint_selection:
+  enabled: true
+  feedback_quantum_rad: [0.00062831853, 0.00062831853, 0.00062831853,
+                         0.00062831853, 0.00062831853, 0.00062831853]
+  search_radius_counts: 1
+  maximum_orientation_error_rad: 0.01
+  minimum_vertical_error_m: -0.00005
+
+# 接触安全末段保护。它不是某个瓶子位置的固定补偿：所有POS_VEL目标都用
+# 实测TCP速度预测未来80 ms。如果预计世界Z会穿过目标平面，立即冻结慢速
+# 外环并回退到刚进入安全平面时的补偿，避免“先压下去、再修正回来”。
+endpoint_vertical_guard:
+  enabled: true
+  clearance_m: 0.00005
+  prediction_horizon_s: 0.08
+  # 预测到可能穿越目标平面后，接管原主轨迹并生成连续的低速Ruckig着陆段。
+  # 这些是任意目标通用的末段约束，不是第二点的专用关节参数。
+  landing_velocity_limit_rad_s: 0.05
+  landing_acceleration_limit_rad_s2: 0.10
+  landing_jerk_limit_rad_s3: 0.50
+  landing_minimum_duration_s: 0.80
+
+# 通用POS_VEL连续反馈外环：在主轨迹和停稳阶段始终根据实际反馈更新，
+# 不依赖特定目标点。累计偏置仍受URDF机械限位约束。
+continuous_tracking_compensation:
+  enabled: true
+  # 六轴都参与慢速外环。J2/J3/J4负责主要负载误差，J1/J5/J6用于消除
+  # 约1～2个编码器计数造成的TCP位置/姿态残差。
+  motor_ids: [1, 2, 3, 4, 5, 6]
+  # 与200 Hz主控制同步更新。相比50 Hz的大台阶修正，每5 ms的小步修正
+  # 不会给驱动器内部位置环注入明显的位置阶跃，尤其可降低J4运动中抖动。
+  rate_hz: 200.0
+  # 200 Hz下0.05会在SDK反馈滞后期间积累过快并跨过相邻编码器格点。
+  # 0.01保持每周期连续修正，同时把等效积分强度降到约2/s。
+  gain: 0.01
+  maximum_step_rad: 0.00005
+  maximum_total_rad: 0.1
+  # 原0.0015 rad死区会直接留下约0.09度误差。HT反馈步距实测约为
+  # 0.000628 rad；死区略高于一个计数，避免外环在相邻反馈格点之间
+  # 持续反向修正。0.0007 rad约0.04度，仍低于0.1度关节误差目标。
+  correction_deadband_rad: 0.0005
+  delay_s: 0.0
+  # 前半段不积分；后半段也只在六轴同步轨迹进入低速区后修正。这样补偿
+  # 会在减速段提前介入，但不会把匀速跟随滞后积累成到点后的过冲。
+  start_fraction: 0.5
+  velocity_gate_rad_s: 0.05
+
+vendor_reference:
+  source: https://github.com/HighTorque-Robotics/Panthera-HT_ROS2
+  interface: pos_vel_MAXtqe
+  max_velocity_rad_s: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  max_torque_nm: [21.0, 36.0, 36.0, 21.0, 10.0, 10.0]
+  # SDK 基础示例采用 0.5 rad/s；1.0 rad/s 是公开硬件上限。
+  sdk_example_velocity_rad_s: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+

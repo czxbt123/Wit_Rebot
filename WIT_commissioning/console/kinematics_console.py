@@ -21,8 +21,11 @@ from WIT_commissioning.common.witd_launcher import (
     PROJECT_ROOT,
     active_controller,
     active_file,
+    active_payload,
     commissioning_profile,
     find_witd,
+    payload_arguments,
+    witd_environment,
 )
 
 
@@ -34,9 +37,18 @@ def load_console_config() -> dict:
     _, deployment = active_file("deployment")
     config = dict(config)
     config["deployment"] = deployment
+    runtime = deployment.get("runtime", {})
+    if not isinstance(runtime, dict):
+        raise RuntimeError("deployment.runtime 必须是映射")
     _, mit = active_controller("mit")
     config["mit"] = mit
-    config["witd"] = data.get("witd")
+    _, posvel = active_controller("posvel")
+    config["posvel"] = posvel
+    payload_path, payload = active_payload()
+    config["payload"] = payload
+    config["payload_path"] = payload_path
+    # 使DM/HT共用同一启动脚本，但不允许交叉使用编译期profile。
+    config["witd"] = runtime.get("executable", data.get("witd"))
     config["runtime_url"] = data.get("runtime_url", "http://127.0.0.1:8765")
     return config
 
@@ -119,9 +131,18 @@ def run_real(mode: str, config: dict) -> int:
     posvel_max_jerk = trajectory_six_axis(
         "max_jerk_rad_s3", [2.0, 2.0, 2.0, 4.0, 4.0, 4.0]
     )
-    cartesian_trim = defaults.get("cartesian_endpoint_trim", {})
+    posvel_config = config.get("posvel", {})
+    if not isinstance(posvel_config, dict):
+        raise ValueError("POS_VEL控制器配置必须是映射")
+    cartesian_trim = posvel_config.get(
+        "continuous_tracking_compensation",
+        posvel_config.get(
+            "cartesian_endpoint_trim",
+            defaults.get("cartesian_endpoint_trim", {}),
+        ),
+    )
     if not isinstance(cartesian_trim, dict):
-        raise ValueError("cartesian_endpoint_trim 必须是映射")
+        raise ValueError("continuous_tracking_compensation 必须是映射")
     cartesian_trim_enabled = bool(cartesian_trim.get("enabled", False))
     cartesian_trim_rate_hz = float(cartesian_trim.get("rate_hz", 10.0))
     cartesian_trim_gain = float(cartesian_trim.get("gain", 0.25))
@@ -135,6 +156,27 @@ def run_real(mode: str, config: dict) -> int:
         cartesian_trim.get("correction_deadband_rad", 0.0001)
     )
     cartesian_trim_delay = float(cartesian_trim.get("delay_s", 0.5))
+    cartesian_trim_velocity_gate = float(
+        cartesian_trim.get("velocity_gate_rad_s", 0.05)
+    )
+    cartesian_trim_start_fraction = float(
+        cartesian_trim.get("start_fraction", 0.5)
+    )
+    cartesian_trim_motors = cartesian_trim.get(
+        "motor_ids", [1, 2, 3, 4, 5, 6]
+    )
+    if (
+        not isinstance(cartesian_trim_motors, list)
+        or not cartesian_trim_motors
+        or any(
+            not isinstance(value, int) or value < 1 or value > 6
+            for value in cartesian_trim_motors
+        )
+    ):
+        raise ValueError(
+            "continuous_tracking_compensation.motor_ids "
+            "必须是J1～J6的非空列表"
+        )
     mit_config = config.get("mit", {})
     if not isinstance(mit_config, dict):
         raise ValueError("MIT控制器配置必须是映射")
@@ -201,15 +243,16 @@ def run_real(mode: str, config: dict) -> int:
     if mode == "posvel":
         if cartesian_trim_enabled:
             print(
-                "  笛卡尔到点微调："
+                "  POS_VEL连续反馈补偿："
                 f"{cartesian_trim_rate_hz:g} Hz，增益={cartesian_trim_gain:g}，"
                 f"单次<={cartesian_trim_step:g} rad，"
                 f"累计<={cartesian_trim_limit:g} rad，"
                 f"死区={cartesian_trim_deadband:g} rad，"
-                f"延迟={cartesian_trim_delay:g} s"
+                f"延迟={cartesian_trim_delay:g} s，"
+                "关节=" + ",".join(f"J{value}" for value in cartesian_trim_motors)
             )
         else:
-            print("  笛卡尔到点微调：关闭")
+            print("  POS_VEL连续反馈补偿：关闭")
     if mode == "mit":
         print(
             "  MIT Kp：" + ", ".join(
@@ -233,6 +276,12 @@ def run_real(mode: str, config: dict) -> int:
                     zip(mit_negative_bias, mit_positive_bias)
                 )
             )
+        )
+        payload = config["payload"]
+        print(
+            f"  MIT固定负载：{payload.get('payload', 'unnamed')}，"
+            f"质量={float(payload['mass_kg']):g} kg，"
+            f"挂载坐标系={payload['frame']}"
         )
     print("  关节目标可覆盖URDF范围；程序会按速度上限自动延长运动时间。")
     print("  q/z/第一次Ctrl+C会先慢速回零再失能；stop或第二次Ctrl+C立即失能。")
@@ -259,6 +308,7 @@ def run_real(mode: str, config: dict) -> int:
         ",".join(f"{value:g}" for value in joint_velocity_limits),
         "--confirm-kinematics-console",
     ]
+    command.extend(payload_arguments(config["payload"]))
     if mode == "mit":
         command.extend([
             "--mit-kp-list",
@@ -304,6 +354,12 @@ def run_real(mode: str, config: dict) -> int:
             f"{cartesian_trim_deadband:g}",
             "--posvel-cartesian-trim-delay-s",
             f"{cartesian_trim_delay:g}",
+            "--posvel-cartesian-trim-velocity-gate",
+            f"{cartesian_trim_velocity_gate:g}",
+            "--posvel-cartesian-trim-start-fraction",
+            f"{cartesian_trim_start_fraction:g}",
+            "--posvel-cartesian-trim-motors",
+            ",".join(str(value) for value in cartesian_trim_motors),
         ])
     if safe_home_on_exit:
         command.append("--safe-home-on-exit")
@@ -328,7 +384,11 @@ def run_real(mode: str, config: dict) -> int:
     # Keep Python alive while witd owns the motors. Ctrl+C is delivered to the
     # whole foreground process group, so Python must not raise
     # KeyboardInterrupt before witd finishes its controlled-exit transition.
-    process = subprocess.Popen(command, cwd=PROJECT_ROOT)
+    process = subprocess.Popen(
+        command,
+        cwd=PROJECT_ROOT,
+        env=witd_environment(),
+    )
     previous_sigint = signal.getsignal(signal.SIGINT)
     signal_count = 0
 

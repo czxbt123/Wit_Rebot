@@ -103,7 +103,7 @@ std::string WitdService::motorJson(std::uint8_t motor_id) const {
   std::ostringstream out;
   out << std::setprecision(12)
       << "{\"motor_id\":" << static_cast<int>(motor_id)
-      << ",\"feedback_id\":" << 16 + static_cast<int>(motor_id)
+      << ",\"feedback_id\":" << joint.feedback_id
       << ",\"online\":" << (sample ? "true" : "false")
       << ",\"enabled_hint\":" << (enabled ? "true" : "false")
       << ",\"control_mode\":\"" << escapeJson(session.mode) << "\""
@@ -112,14 +112,22 @@ std::string WitdService::motorJson(std::uint8_t motor_id) const {
       << ",\"joint_name\":\"" << escapeJson(joint.joint_name) << "\""
       << ",\"position_min\":" << session.software_min
       << ",\"position_max\":" << session.software_max
-      << ",\"velocity_max\":" << joint.safety_limits.hard_speed_rad_s;
+      << ",\"velocity_max\":" << joint.safety_limits.hard_speed_rad_s
+      << ",\"wire_position_max\":" << joint.wire_limits.position_max
+      << ",\"wire_velocity_max\":" << joint.wire_limits.velocity_max
+      << ",\"wire_torque_max\":" << joint.wire_limits.torque_max;
   if (sample) {
     out << ",\"status_code\":" << static_cast<int>(sample->motion.status_code)
         << ",\"position\":" << sample->motion.position
         << ",\"velocity\":" << sample->motion.velocity
-        << ",\"torque\":" << sample->motion.torque
-        << ",\"mos_temperature\":" << sample->motion.mos_temperature_c
-        << ",\"motor_temperature\":" << sample->motion.motor_temperature_c;
+        << ",\"torque\":" << sample->motion.torque;
+    if (std::isfinite(sample->motion.mos_temperature_c) &&
+        std::isfinite(sample->motion.motor_temperature_c))
+    {
+      out << ",\"mos_temperature\":" << sample->motion.mos_temperature_c
+          << ",\"motor_temperature\":"
+          << sample->motion.motor_temperature_c;
+    }
   }
   out << '}';
   return out.str();
@@ -143,6 +151,8 @@ std::string WitdService::snapshotJson(bool send_heartbeat) {
       << escapeJson(capabilities.vendor_extension)
       << "\",\"vendor_parameter_access\":"
       << (capabilities.vendor_parameter_access ? "true" : "false")
+      << ",\"temperature_feedback\":"
+      << (capabilities.temperature_feedback ? "true" : "false")
       << ",\"state\":\"" << toString(runtime_.state())
       << "\",\"fault\":\"" << escapeJson(runtime_.fault()) << "\",\"motors\":[";
   bool first = true;

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import yaml
@@ -45,10 +46,70 @@ def active_controller(name: str) -> tuple[Path, dict]:
     return path, load_yaml(path)
 
 
+def active_payload() -> tuple[Path, dict]:
+    """Load and validate the fixed payload selected by configs/active.yaml."""
+    path, payload = active_file("payload")
+    frame = payload.get("frame")
+    mass = payload.get("mass_kg")
+    center = payload.get("center_of_mass_m")
+    inertia = payload.get("inertia_kg_m2")
+    if not isinstance(frame, str) or not frame:
+        raise RuntimeError(f"{path} 的 frame 不能为空")
+    try:
+        mass_value = float(mass)
+        center_values = [float(value) for value in center]
+        inertia_rows = [
+            [float(value) for value in row]
+            for row in inertia
+        ]
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"{path} 的负载参数必须为数值") from exc
+    if mass_value < 0.0:
+        raise RuntimeError(f"{path} 的 mass_kg 不能小于零")
+    if len(center_values) != 3 or len(inertia_rows) != 3 or any(
+        len(row) != 3 for row in inertia_rows
+    ):
+        raise RuntimeError(
+            f"{path} 必须包含3维质心和3x3惯量矩阵"
+        )
+    result = dict(payload)
+    result["frame"] = frame
+    result["mass_kg"] = mass_value
+    result["center_of_mass_m"] = center_values
+    result["inertia_kg_m2"] = inertia_rows
+    return path, result
+
+
+def payload_arguments(payload: dict) -> list[str]:
+    """Convert a validated payload profile to witd command-line fields."""
+    center = payload["center_of_mass_m"]
+    inertia = [
+        value
+        for row in payload["inertia_kg_m2"]
+        for value in row
+    ]
+    return [
+        "--payload-frame", str(payload["frame"]),
+        "--payload-mass-kg", f"{float(payload['mass_kg']):.17g}",
+        "--payload-com-m",
+        ",".join(f"{float(value):.17g}" for value in center),
+        "--payload-inertia-kg-m2",
+        ",".join(f"{float(value):.17g}" for value in inertia),
+    ]
+
+
 def find_witd(configured: str | None = None) -> Path:
-    relative = configured or commissioning_profile().get(
-        "witd",
-        "build/cpp-pinocchio-fresh/WIT_runtime/witd",
+    if configured:
+        candidate = PROJECT_ROOT / str(configured)
+        if candidate.is_file():
+            return candidate
+        raise FileNotFoundError(
+            "当前deployment指定的witd不存在，禁止回退到其他机器人二进制：\n"
+            f"  - {candidate}"
+        )
+
+    relative = commissioning_profile().get(
+        "witd", "build/cpp-pinocchio-fresh/WIT_runtime/witd"
     )
     candidates = [
         PROJECT_ROOT / str(relative),
@@ -62,3 +123,43 @@ def find_witd(configured: str | None = None) -> Path:
     raise FileNotFoundError(
         "没有找到带 Pinocchio 的 witd，请先编译。检查过：\n" + rendered,
     )
+
+
+def witd_environment() -> dict[str, str]:
+    """Return an environment containing optional vendor runtime libraries.
+
+    Panthera's official Python SDK bundles ``libserialport.so.0`` beside its
+    extension module.  Development builds may link that library without
+    installing it system-wide, so all commissioning launchers expose the
+    package directory to the dynamic loader.  Existing user paths always
+    remain in place.
+    """
+    environment = os.environ.copy()
+    library_dirs: list[Path] = []
+
+    configured = environment.get("WIT_HIGH_TORQUE_LIBRARY_DIR", "").strip()
+    if configured:
+        library_dirs.append(Path(configured).expanduser())
+
+    panthera_environment = PROJECT_ROOT / "miniforge3/envs/panthera/lib"
+    library_dirs.extend(
+        sorted(
+            panthera_environment.glob(
+                "python*/site-packages/hightorque_robot"
+            )
+        )
+    )
+    valid_dirs = [
+        path.resolve()
+        for path in library_dirs
+        if (path / "libserialport.so.0").is_file()
+    ]
+    if not valid_dirs:
+        return environment
+
+    entries = [str(path) for path in valid_dirs]
+    existing = environment.get("LD_LIBRARY_PATH", "")
+    if existing:
+        entries.append(existing)
+    environment["LD_LIBRARY_PATH"] = os.pathsep.join(entries)
+    return environment

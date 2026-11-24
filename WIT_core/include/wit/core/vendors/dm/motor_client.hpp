@@ -3,6 +3,7 @@
 #include "wit/core/backend/compact_motion_client.hpp"
 #include "wit/core/backend/motor_backend.hpp"
 
+#include <map>
 #include <memory>
 
 namespace wit::core {
@@ -22,6 +23,10 @@ class DmMotorClient final : public IMotorBackend
 
   bool isOpen() const noexcept override;
   MotorBackendCapabilities capabilities() const override;
+  void configureMotor(
+      std::uint8_t motor_id,
+      std::uint16_t feedback_id,
+      const MotionLimits& limits) override;
   void enable(std::uint8_t motor_id) override;
   void disable(std::uint8_t motor_id) override;
   void clearError(std::uint8_t motor_id) override;
@@ -37,12 +42,15 @@ class DmMotorClient final : public IMotorBackend
   void sendVelocity(
       std::uint8_t motor_id,
       const JointCommand& command) override;
-  std::optional<CanFrame> receiveFrame(
+  void flushCommands() override;
+  std::optional<MotionFeedback> receiveFeedback(
       std::chrono::milliseconds timeout = std::chrono::milliseconds(0)) override;
   void close() noexcept override;
 
  private:
   CompactMotionClient motion_client_;
+  std::map<std::uint8_t, MotionLimits> motion_limits_;
+  std::map<std::uint8_t, std::uint16_t> feedback_ids_;
 };
 
 }  // namespace wit::core

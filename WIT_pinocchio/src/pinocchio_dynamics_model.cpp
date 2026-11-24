@@ -183,6 +183,31 @@ struct PinocchioDynamicsModel::Impl
     }
     return result;
   }
+
+  control::JointSpaceMatrix controlledMatrix(
+      const Eigen::MatrixXd& matrix,
+      bool mirror_upper_triangle = false) const
+  {
+    control::JointSpaceMatrix result;
+    result.dimension = controlled_axes;
+    result.values.resize(result.dimension * result.dimension);
+    for (std::size_t row = 0; row < result.dimension; ++row)
+    {
+      for (std::size_t column = 0; column < result.dimension; ++column)
+      {
+        const auto source_row = mirror_upper_triangle
+            ? std::min(row, column)
+            : row;
+        const auto source_column = mirror_upper_triangle
+            ? std::max(row, column)
+            : column;
+        result.values[row * result.dimension + column] = matrix(
+            static_cast<Eigen::Index>(source_row),
+            static_cast<Eigen::Index>(source_column));
+      }
+    }
+    return result;
+  }
 };
 
 PinocchioDynamicsModel::PinocchioDynamicsModel(
@@ -232,21 +257,54 @@ control::JointSpaceMatrix PinocchioDynamicsModel::massMatrix(
 {
   const auto q = impl_->fullPosition(position);
   const auto& matrix = ::pinocchio::crba(impl_->model, impl_->data, q);
+  // CRBA guarantees one triangle. Mirror it explicitly so callers receive a
+  // complete symmetric matrix independent of Pinocchio internals.
+  return impl_->controlledMatrix(matrix, true);
+}
 
-  control::JointSpaceMatrix result;
-  result.dimension = impl_->controlled_axes;
-  result.values.resize(result.dimension * result.dimension);
-  for (std::size_t row = 0; row < result.dimension; ++row)
+control::JointSpaceMatrix PinocchioDynamicsModel::coriolisMatrix(
+    const std::vector<double>& position,
+    const std::vector<double>& velocity)
+{
+  const auto q = impl_->fullPosition(position);
+  const auto v = impl_->fullTangent(velocity, "dynamics velocity");
+  const auto& matrix =
+      ::pinocchio::computeCoriolisMatrix(impl_->model, impl_->data, q, v);
+  return impl_->controlledMatrix(matrix);
+}
+
+std::vector<double> PinocchioDynamicsModel::coriolisVector(
+    const std::vector<double>& position,
+    const std::vector<double>& velocity)
+{
+  const auto matrix = coriolisMatrix(position, velocity);
+  std::vector<double> result(impl_->controlled_axes, 0.0);
+  for (std::size_t row = 0; row < impl_->controlled_axes; ++row)
   {
-    for (std::size_t column = 0; column < result.dimension; ++column)
+    for (std::size_t column = 0; column < impl_->controlled_axes; ++column)
     {
-      // CRBA guarantees one triangle. Mirror it explicitly so callers receive
-      // a complete symmetric matrix independent of Pinocchio internals.
-      const auto upper_row = std::min(row, column);
-      const auto upper_column = std::max(row, column);
-      result.values[row * result.dimension + column] = matrix(
-          static_cast<Eigen::Index>(upper_row),
-          static_cast<Eigen::Index>(upper_column));
+      result[row] += matrix.at(row, column) * velocity[column];
+    }
+  }
+  return result;
+}
+
+std::vector<double> PinocchioDynamicsModel::inertiaTerms(
+    const std::vector<double>& position,
+    const std::vector<double>& acceleration)
+{
+  requireFinite(acceleration, "dynamics acceleration");
+  if (acceleration.size() != impl_->controlled_axes)
+  {
+    throw std::invalid_argument("dynamics acceleration size mismatch");
+  }
+  const auto matrix = massMatrix(position);
+  std::vector<double> result(impl_->controlled_axes, 0.0);
+  for (std::size_t row = 0; row < impl_->controlled_axes; ++row)
+  {
+    for (std::size_t column = 0; column < impl_->controlled_axes; ++column)
+    {
+      result[row] += matrix.at(row, column) * acceleration[column];
     }
   }
   return result;

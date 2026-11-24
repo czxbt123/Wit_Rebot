@@ -4,10 +4,19 @@
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+
+# Deployment transports are product choices.  Keep this validation here so a
+# misspelled transport cannot silently fall back to a different hardware path.
+SUPPORTED_TRANSPORT_TYPES = {
+    "dm_usb2can_serial",
+    "high_torque_sdk_serial",
+}
 
 
 def load_yaml(path: Path) -> dict[str, Any]:
@@ -72,12 +81,25 @@ def generate(
     if not isinstance(transport, dict):
         raise ValueError("runtime.transport must be a mapping")
     transport_type = str(transport.get("type", "dm_usb2can_serial"))
-    if transport_type != "dm_usb2can_serial":
-        raise ValueError("runtime.transport.type is not supported")
+    if transport_type not in SUPPORTED_TRANSPORT_TYPES:
+        raise ValueError(
+            "runtime.transport.type is not supported: " + transport_type
+        )
+    vendor_config = str(transport.get("vendor_config", ""))
+    if transport_type == "high_torque_sdk_serial" and not vendor_config:
+        raise ValueError(
+            "high_torque_sdk_serial requires runtime.transport.vendor_config"
+        )
     control_rate = float(runtime["control_rate_hz"])
     commissioning_rate = float(runtime["commissioning_rate_hz"])
-    if baud <= 0 or control_rate <= 0 or commissioning_rate <= 0:
-        raise ValueError("deployment baud and rates must be positive")
+    feedback_timeout_ms = int(runtime.get("feedback_timeout_ms", 50))
+    if (
+        baud <= 0
+        or control_rate <= 0
+        or commissioning_rate <= 0
+        or feedback_timeout_ms <= 0
+    ):
+        raise ValueError("deployment baud, rates and feedback timeout must be positive")
 
     enable_order = robot.get("arm_enable_order")
     if not isinstance(enable_order, list) or sorted(enable_order) != [1, 2, 3, 4, 5, 6]:
@@ -110,7 +132,8 @@ def generate(
         zero_offset = float(joint_calibration["zero_offset_rad"])
         profile_lines.append(
             "      {"
-            f"{int(joint['motor_id'])}, \"{name}\", \"{joint['motor_model']}\", "
+            f"{int(joint['motor_id'])}, {int(joint['feedback_id'])}, "
+            f"\"{name}\", \"{joint['motor_model']}\", "
             f"{direction}, {number(zero_offset)}, "
             "{"
             f"{number(limits['position_abs_max'])}, "
@@ -122,14 +145,33 @@ def generate(
             "},"
         )
 
+    if gravity.get("profile") != robot.get("robot_model"):
+        raise ValueError("gravity profile does not match robot_model")
+    if safety_cfg.get("profile") != robot.get("robot_model"):
+        raise ValueError("safety profile does not match robot_model")
+
     kp = numeric_vector(gravity, "kp", 6)
     kd = numeric_vector(gravity, "kd", 6)
     scales = numeric_vector(gravity, "tau_scale", 6)
     torque_limits = numeric_vector(gravity, "torque_limit_nm", 6)
+    gravity_preload = gravity.get("preload_full_gravity", False)
+    if not isinstance(gravity_preload, bool):
+        raise ValueError("gravity preload_full_gravity must be a boolean")
+    gravity_startup_ramp_s = float(gravity.get("startup_ramp_s", 2.0))
+    if not math.isfinite(gravity_startup_ramp_s) or gravity_startup_ramp_s <= 0.0:
+        raise ValueError("gravity startup_ramp_s must be a finite positive number")
+    gravity_j4_auto_lock = gravity.get("j4_auto_lock", True)
+    if not isinstance(gravity_j4_auto_lock, bool):
+        raise ValueError("gravity j4_auto_lock must be a boolean")
     j4_index = arm_names.index("joint4")
     mit_kp = numeric_vector(mit, "kp", 6)
     mit_kd = numeric_vector(mit, "kd", 6)
     mit_scales = numeric_vector(mit, "tau_scale", 6)
+    mit_pd_execution = str(mit.get("pd_execution", "drive_side"))
+    if mit_pd_execution not in {"drive_side", "host_side"}:
+        raise ValueError(
+            "MIT pd_execution must be drive_side or host_side"
+        )
     mit_negative_bias = numeric_vector(
         mit, "negative_direction_bias_nm", 6
     )
@@ -198,6 +240,83 @@ def generate(
     posvel_fade_full = numeric_vector(
         posvel, "fade_full_abs_position_rad", 6
     )
+    gravity_position_ff = posvel.get("gravity_position_feedforward", {})
+    if not isinstance(gravity_position_ff, dict):
+        raise ValueError("POS_VEL gravity_position_feedforward must be a mapping")
+    gravity_position_ff_enabled = bool(gravity_position_ff.get("enabled", False))
+    if gravity_position_ff_enabled:
+        posvel_gravity_compliance = numeric_vector(
+            gravity_position_ff, "compliance_rad_per_nm", 6
+        )
+        posvel_gravity_limit = numeric_vector(
+            gravity_position_ff, "maximum_offset_rad", 6
+        )
+    else:
+        posvel_gravity_compliance = [0.0] * 6
+        posvel_gravity_limit = [0.0] * 6
+    quantized_endpoint = posvel.get("quantized_endpoint_selection", {})
+    if not isinstance(quantized_endpoint, dict):
+        raise ValueError("POS_VEL quantized_endpoint_selection must be a mapping")
+    quantized_endpoint_enabled = bool(quantized_endpoint.get("enabled", False))
+    if quantized_endpoint_enabled:
+        posvel_feedback_quantum = numeric_vector(
+            quantized_endpoint, "feedback_quantum_rad", 6
+        )
+        quantized_search_radius = int(
+            quantized_endpoint.get("search_radius_counts", 1)
+        )
+        quantized_max_orientation = float(
+            quantized_endpoint.get("maximum_orientation_error_rad", 0.01)
+        )
+        quantized_min_vertical = float(
+            quantized_endpoint.get("minimum_vertical_error_m", -0.00005)
+        )
+    else:
+        posvel_feedback_quantum = [0.0] * 6
+        quantized_search_radius = 1
+        quantized_max_orientation = 0.01
+        quantized_min_vertical = -0.00005
+    endpoint_vertical_guard = posvel.get("endpoint_vertical_guard", {})
+    if not isinstance(endpoint_vertical_guard, dict):
+        raise ValueError("POS_VEL endpoint_vertical_guard must be a mapping")
+    endpoint_vertical_guard_enabled = bool(
+        endpoint_vertical_guard.get("enabled", False)
+    )
+    endpoint_vertical_guard_clearance = float(
+        endpoint_vertical_guard.get("clearance_m", 0.0)
+    )
+    endpoint_vertical_guard_horizon = float(
+        endpoint_vertical_guard.get("prediction_horizon_s", 0.08)
+    )
+    endpoint_vertical_guard_landing_velocity = float(
+        endpoint_vertical_guard.get("landing_velocity_limit_rad_s", 0.05)
+    )
+    endpoint_vertical_guard_landing_acceleration = float(
+        endpoint_vertical_guard.get(
+            "landing_acceleration_limit_rad_s2", 0.10
+        )
+    )
+    endpoint_vertical_guard_landing_jerk = float(
+        endpoint_vertical_guard.get("landing_jerk_limit_rad_s3", 0.50)
+    )
+    endpoint_vertical_guard_landing_duration = float(
+        endpoint_vertical_guard.get("landing_minimum_duration_s", 0.80)
+    )
+    if (
+        endpoint_vertical_guard_clearance < 0.0
+        or endpoint_vertical_guard_clearance > 0.005
+        or endpoint_vertical_guard_horizon <= 0.0
+        or endpoint_vertical_guard_horizon > 0.5
+        or endpoint_vertical_guard_landing_velocity <= 0.0
+        or endpoint_vertical_guard_landing_velocity > 1.0
+        or endpoint_vertical_guard_landing_acceleration <= 0.0
+        or endpoint_vertical_guard_landing_acceleration > 2.0
+        or endpoint_vertical_guard_landing_jerk <= 0.0
+        or endpoint_vertical_guard_landing_jerk > 10.0
+        or endpoint_vertical_guard_landing_duration <= 0.0
+        or endpoint_vertical_guard_landing_duration > 5.0
+    ):
+        raise ValueError("POS_VEL endpoint vertical guard is invalid")
     if posvel.get("profile") != robot.get("robot_model"):
         raise ValueError("POS_VEL profile does not match robot_model")
     for bias, start, full in zip(
@@ -205,6 +324,19 @@ def generate(
     ):
         if start < 0.0 or full < 0.0 or (bias != 0.0 and full <= start):
             raise ValueError("POS_VEL compensation profile is invalid")
+    for compliance, limit in zip(
+        posvel_gravity_compliance, posvel_gravity_limit
+    ):
+        if compliance < 0.0 or limit < 0.0 or (compliance > 0.0 and limit <= 0.0):
+            raise ValueError("POS_VEL gravity position feed-forward is invalid")
+    if (
+        quantized_search_radius < 0
+        or quantized_search_radius > 2
+        or quantized_max_orientation < 0.0
+        or quantized_min_vertical > 0.0
+        or any(value < 0.0 for value in posvel_feedback_quantum)
+    ):
+        raise ValueError("POS_VEL quantized endpoint selection is invalid")
 
     return f'''// Generated by WIT_runtime/cmake/generate_wit_profile.py.
 // Source of truth: configs/robots and configs/controllers. Do not edit.
@@ -254,13 +386,17 @@ wit::control::GravityClosedLoopConfig witGravityControllerConfig() {{
   config.kd = {cpp_vector(kd)};
   config.target_scales = {cpp_vector(scales)};
   config.torque_limits = {cpp_vector(torque_limits)};
+  config.preload_target_scales = {str(gravity_preload).lower()};
+  config.scale_ramp_per_s = {number(1.0 / gravity_startup_ramp_s)};
   config.j4_index = {j4_index};
   config.target_j4_bias_nm = {number(gravity['j4_torque_bias_nm'])};
+  config.j4_auto_lock = {str(gravity_j4_auto_lock).lower()};
   return config;
 }}
 
 const MitTrajectoryProfile& witMitTrajectoryProfile() {{
   static const MitTrajectoryProfile profile{{
+      wit::control::JointPdExecution::{mit_pd_execution},
       {cpp_vector(mit_kp)},
       {cpp_vector(mit_kd)},
       {cpp_vector(mit_scales)},
@@ -285,13 +421,27 @@ const PosVelCompensationProfile& witPosVelCompensationProfile() {{
   static const PosVelCompensationProfile profile{{
       {cpp_vector(posvel_bias)},
       {cpp_vector(posvel_fade_start)},
-      {cpp_vector(posvel_fade_full)}}};
+      {cpp_vector(posvel_fade_full)},
+      {cpp_vector(posvel_gravity_compliance)},
+      {cpp_vector(posvel_gravity_limit)},
+      {str(quantized_endpoint_enabled).lower()},
+      {cpp_vector(posvel_feedback_quantum)},
+      {quantized_search_radius},
+      {number(quantized_max_orientation)},
+      {number(quantized_min_vertical)},
+      {str(endpoint_vertical_guard_enabled).lower()},
+      {number(endpoint_vertical_guard_clearance)},
+      {number(endpoint_vertical_guard_horizon)},
+      {number(endpoint_vertical_guard_landing_velocity)},
+      {number(endpoint_vertical_guard_landing_acceleration)},
+      {number(endpoint_vertical_guard_landing_jerk)},
+      {number(endpoint_vertical_guard_landing_duration)}}};
   return profile;
 }}
 
 WitDeploymentProfile witDeploymentProfile() {{
-  return {{"{transport_type}", "{device}", {baud}, {number(control_rate)},
-           {number(commissioning_rate)}, "{log_root}"}};
+  return {{"{transport_type}", "{vendor_config}", "{device}", {baud}, {number(control_rate)},
+           {number(commissioning_rate)}, {feedback_timeout_ms}, "{log_root}"}};
 }}
 
 }}  // namespace wit::runtime

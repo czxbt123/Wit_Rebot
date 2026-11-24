@@ -1,14 +1,15 @@
 schema_version: 1
-product: DM_REBOT_V1
-robot_profile: configs/robots/dm_rebot_v1.yaml
-calibration: configs/calibrations/dm_arm.yaml
-deployment: configs/deployments/development_linux.yaml
+product: PANTHERA_HT_V1
+robot_profile: configs/robots/panthera_ht_v1.yaml
+calibration: configs/calibrations/panthera_ht_arm.yaml
+deployment: configs/deployments/panthera_ht_linux.yaml
 commissioning: WIT_commissioning/config/commissioning.yaml
+payload: configs/payloads/empty_tool.yaml
 controllers:
-  gravity: configs/controllers/gravity.yaml
-  mit: configs/controllers/mit.yaml
-  posvel: configs/controllers/posvel.yaml
-  friction: configs/controllers/friction.yaml
-  safety: configs/controllers/safety.yaml
+  gravity: configs/controllers/panthera_ht/gravity.yaml
+  mit: configs/controllers/panthera_ht/mit.yaml
+  posvel: configs/controllers/panthera_ht/posvel.yaml
+  friction: configs/controllers/panthera_ht/friction.yaml
+  safety: configs/controllers/panthera_ht/safety.yaml
 
 runtime_owner: WIT_runtime/witd

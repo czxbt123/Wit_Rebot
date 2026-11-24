@@ -20,7 +20,7 @@ EXPECTED_MASS_KG = {
     "link4": 0.5200,
     "link5": 0.3830,
     "link6": 0.3663,
-    "end_link": 0.5000,
+    "tcp_link": 0.5000,
 }
 
 
@@ -29,6 +29,7 @@ def test_dm_profile_references_its_own_description():
     assert profile["description"]["urdf"] == (
         "WIT_description/urdf/ReBot_Arm_DM.urdf"
     )
+    assert profile["description"]["end_effector_frame"] == "tcp_link"
     assert profile["hardware_profile"]["motor_models"] == (
         ["J4340P"] * 3 + ["J4310"] * 4
     )
@@ -64,6 +65,8 @@ def test_dm_arm_joint_layout_matches_b601():
 
 def test_dm_visual_and_collision_geometry_load_in_pinocchio():
     model = pin.buildModelFromUrdf(str(URDF))
+    assert model.existFrame("tcp_link")
+    assert not model.existFrame("end_link")
     package_dirs = [str(URDF.parent), str(URDF.parent.parent)]
     visual = pin.buildGeomFromUrdf(
         model,

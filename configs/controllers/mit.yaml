@@ -3,6 +3,8 @@ profile: DM_REBOT_V1
 controller: mit_trajectory
 
 # DM实机参数尚未完成验证。所有厂商相关增益和前馈默认关闭，逐轴验证后再启用。
+# DM五参数模式由电机内部计算 Kp*(qd-q)+Kd*(vd-v)。
+pd_execution: drive_side
 kp: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 kd: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 tau_scale: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]

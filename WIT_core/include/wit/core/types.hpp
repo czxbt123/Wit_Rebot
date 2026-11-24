@@ -43,6 +43,8 @@ struct MotionFeedback {
   double torque{};
   double mos_temperature_c{};
   double motor_temperature_c{};
+  // Backend sample timestamp in seconds, or zero when unavailable.
+  double sample_time_s{};
 };
 
 }  // namespace wit::core

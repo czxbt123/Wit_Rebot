@@ -42,6 +42,7 @@ export function setBusy(button, busy, text = '处理中…') {
 }
 
 export function value(value, digits = 4) {
+  if (value === null || value === undefined || value === '') return '—';
   return Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : '—';
 }
 

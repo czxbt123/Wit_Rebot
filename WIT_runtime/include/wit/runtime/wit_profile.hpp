@@ -1,6 +1,7 @@
 #pragma once
 
 #include "wit/control/gravity/gravity_closed_loop.hpp"
+#include "wit/control/impedance/joint_impedance.hpp"
 #include "wit/core/types.hpp"
 #include "wit/runtime/runtime.hpp"
 
@@ -13,6 +14,7 @@ namespace wit::runtime {
 
 struct WitJointProfile {
   std::uint8_t motor_id{};
+  std::uint16_t feedback_id{};
   std::string joint_name;
   std::string motor_model;
   int direction{1};
@@ -23,14 +25,20 @@ struct WitJointProfile {
 
 struct WitDeploymentProfile {
   std::string transport_type;
+  std::string vendor_config;
   std::string device;
   int baud{};
   double control_rate_hz{};
   double commissioning_rate_hz{};
+  int feedback_timeout_ms{50};
   std::string log_root;
 };
 
 struct MitTrajectoryProfile {
+  // Select whether joint PD is evaluated by the drive or by the host.  The
+  // desired state and Pinocchio feed-forward remain common to both products.
+  wit::control::JointPdExecution pd_execution{
+      wit::control::JointPdExecution::drive_side};
   std::vector<double> kp;
   std::vector<double> kd;
   std::vector<double> tau_scale;
@@ -54,6 +62,23 @@ struct PosVelCompensationProfile {
   std::vector<double> position_bias_rad;
   std::vector<double> fade_start_abs_position_rad;
   std::vector<double> fade_full_abs_position_rad;
+  std::vector<double> gravity_compliance_rad_per_nm;
+  std::vector<double> gravity_maximum_offset_rad;
+  bool quantized_endpoint_enabled{false};
+  std::vector<double> feedback_quantum_rad;
+  int quantized_search_radius_counts{1};
+  double quantized_maximum_orientation_error_rad{0.01};
+  double quantized_minimum_vertical_error_m{-0.00005};
+  // Contact-safe endpoint landing.  The runtime predicts the measured TCP
+  // world-Z motion and freezes the slow outer-loop correction before it can
+  // cross the requested target plane.
+  bool endpoint_vertical_guard_enabled{false};
+  double endpoint_vertical_guard_clearance_m{0.0};
+  double endpoint_vertical_guard_prediction_horizon_s{0.08};
+  double endpoint_vertical_guard_landing_velocity_rad_s{0.05};
+  double endpoint_vertical_guard_landing_acceleration_rad_s2{0.10};
+  double endpoint_vertical_guard_landing_jerk_rad_s3{0.50};
+  double endpoint_vertical_guard_landing_minimum_duration_s{0.80};
 };
 
 const std::vector<WitJointProfile>& witAllJointProfiles();

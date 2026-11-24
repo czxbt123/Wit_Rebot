@@ -1,4 +1,5 @@
 from backend.runtime_registry import RuntimeRegistry, configured_endpoints
+from backend.witd_client import backend_display_name
 
 
 class _FakeClient:
@@ -37,6 +38,11 @@ def test_endpoint_configuration_defaults_to_one_local_arm():
         ("left", "127.0.0.1:9001"),
         ("right", "127.0.0.1:9002"),
     ]
+
+
+def test_high_torque_backend_has_product_label():
+    assert backend_display_name("high_torque") == "高擎 Panthera-HT"
+    assert backend_display_name("custom_backend") == "custom_backend"
 
 
 def test_registry_disconnects_previous_runtime_when_switching():

@@ -2,7 +2,7 @@ schema_version: 1
 payload: empty_tool
 
 # No inertia is appended to the URDF model.
-frame: end_link
+frame: tcp_link
 mass_kg: 0.0
 center_of_mass_m: [0.0, 0.0, 0.0]
 inertia_kg_m2:

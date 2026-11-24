@@ -85,6 +85,9 @@ int main() {
   auto fake = std::make_unique<FakeTransport>();
   auto* fake_view = fake.get();
   DmMotorClient client(std::move(fake));
+  // Feedback arbitration IDs come from the product profile rather than a
+  // backend-wide hard-coded 0x10 offset.
+  client.configureMotor(4, 0x24, MotionLimits{});
 
   JointCommand command;
   command.motor_id = 4;
@@ -115,6 +118,12 @@ int main() {
 
   client.disable(4);
   assert(fake_view->frames.back().data.back() == 0xFD);
+  fake_view->receive_frames.push_back(
+      CanFrame{0x24, feedback_bytes, false});
+  const auto decoded_feedback = client.receiveFeedback();
+  assert(decoded_feedback.has_value());
+  assert(decoded_feedback->motor_id == 4);
+  assert(decoded_feedback->status_code == 1);
   client.close();
   assert(!fake_view->open);
 

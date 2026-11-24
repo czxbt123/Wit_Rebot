@@ -164,6 +164,7 @@ async def status() -> dict:
         "runtime_name": controller.runtime_name,
         "instance_id": controller.instance_id,
         "backend": controller.backend,
+        "backend_label": controller.backend_label,
         "motion_protocol": controller.motion_protocol,
         "vendor_extension": controller.vendor_extension,
         "vendor_parameter_access": controller.vendor_parameter_access,
@@ -196,6 +197,7 @@ async def select_runtime(body: RuntimeSelectBody) -> dict:
             "instance_id": controller.instance_id,
             "channel": controller.channel,
             "backend": controller.backend,
+            "backend_label": controller.backend_label,
             "motors": controller.motors(),
         }
     except Exception as exc:
@@ -219,6 +221,7 @@ async def connect(body: ConnectBody) -> dict:
             "runtime_name": controller.runtime_name,
             "instance_id": controller.instance_id,
             "backend": controller.backend,
+            "backend_label": controller.backend_label,
             "motion_protocol": controller.motion_protocol,
             "vendor_extension": controller.vendor_extension,
             "vendor_parameter_access": controller.vendor_parameter_access,

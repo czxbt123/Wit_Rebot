@@ -12,3 +12,11 @@ position_bias_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 # |q|<=fade_start时为0，|q|>=fade_full时使用完整补偿。
 fade_start_abs_position_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 fade_full_abs_position_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+# DM当前不使用POS_VEL模型重力位置前馈。
+gravity_position_feedforward:
+  enabled: false
+
+# 反馈量化步距尚未在DM硬件上重新标定，保持关闭。
+quantized_endpoint_selection:
+  enabled: false

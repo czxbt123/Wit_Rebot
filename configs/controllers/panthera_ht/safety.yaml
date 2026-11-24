@@ -1,0 +1,21 @@
+schema_version: 1
+profile: PANTHERA_HT_V1
+validated: false
+
+# 官方 state2 反馈不含温度；backend 必须标记 unavailable，不能以0°C代替。
+temperature_feedback_available: false
+driver_temperature_limit_c: 70.0
+motor_temperature_limit_c: 60.0
+# Panthera-HT 实机保护阈值。该值只决定超速故障触发点，
+# 不限制控制指令速度；重力模式的摆动由gravity.yaml中的Kd阻尼抑制。
+hard_speed_limit_rad_s: 10.0
+# J2/J3 官方 ROS2 为容纳零位小负反馈放宽到-0.1rad；这里用容差表达，
+# 不把软件容差写成机械行程。
+position_limit_tolerance_rad: 0.10
+joint_overrides:
+  joint1: {position_limit_tolerance_rad: 0.02}
+  joint4: {position_limit_tolerance_rad: 0.02}
+  joint5: {position_limit_tolerance_rad: 0.02}
+  joint6: {position_limit_tolerance_rad: 0.02}
+  joint7: {position_limit_tolerance_rad: 0.05}
+

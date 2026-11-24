@@ -7,8 +7,12 @@
 - `deployments/`：COM/tty、波特率、频率、日志路径和本机差异。
 
 公共参数只在这里定义一次。`active.yaml` 负责选择当前机器人、
-标定、控制器、部署和 Commissioning 配置；各包不再维护重复的
+标定、控制器、固定负载、部署和 Commissioning 配置；各包不再维护重复的
 `platform/` 声明。
+
+当前产品只由 `active.yaml` 决定。切换产品时应同时选择对应的 robot、
+calibration、controllers、payload 和 deployment；
+`active.panthera_ht.example.yaml` 可作为 Panthera-HT 配置模板。
 
 各参数的生效链路、是否需要重新编译以及安全验证顺序见
 [`docs/PARAMETER_TUNING_ZH.md`](../docs/PARAMETER_TUNING_ZH.md)。

@@ -14,6 +14,9 @@ struct GravityClosedLoopConfig {
   std::vector<double> kd;
   std::vector<double> target_scales;
   std::vector<double> torque_limits;
+  // Some drives, including Panthera-HT, must receive the complete gravity
+  // term in the first command. Other products deliberately ramp it in.
+  bool preload_target_scales{false};
   std::size_t j4_index{3};
   double target_j4_bias_nm{-0.02};
   double scale_ramp_per_s{0.50};

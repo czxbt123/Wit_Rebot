@@ -11,6 +11,7 @@ export const state = {
   runtimeName: null,
   instanceId: null,
   backend: null,
+  backendLabel: null,
   motionProtocol: null,
   vendorExtension: null,
   vendorParameterAccess: false,
@@ -99,6 +100,7 @@ export function setConnection(data) {
   state.runtimeName = data.runtime_name || null;
   state.instanceId = data.instance_id || null;
   state.backend = data.backend || null;
+  state.backendLabel = data.backend_label || data.backend || null;
   state.motionProtocol = data.motion_protocol || null;
   state.vendorExtension = data.vendor_extension || null;
   state.vendorParameterAccess = Boolean(data.vendor_parameter_access);

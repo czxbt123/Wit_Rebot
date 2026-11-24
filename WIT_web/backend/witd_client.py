@@ -19,6 +19,19 @@ from wit_core.config.robot import joint_config
 PROTOCOL_NAME = "WIT_RPC/1"
 TRANSPORT_NAME = "witd"
 
+BACKEND_LABELS = {
+    "dm": "DM",
+    "high_torque": "高擎 Panthera-HT",
+    "panthera_ht": "高擎 Panthera-HT",
+}
+
+
+def backend_display_name(backend: str) -> str:
+    """Return a stable UI label without coupling Web to a vendor SDK."""
+    key = str(backend or "").strip()
+    return BACKEND_LABELS.get(key, key or "等待连接")
+
+
 class WitdClientController:
     """Expose the legacy Web controller surface without CAN ownership."""
 
@@ -34,6 +47,7 @@ class WitdClientController:
         self.motion_protocol = ""
         self.vendor_extension = ""
         self.vendor_parameter_access = False
+        self.temperature_feedback = True
         self._socket: socket.socket | None = None
         self._reader = None
         self._stream = None
@@ -46,6 +60,10 @@ class WitdClientController:
     @property
     def connected(self) -> bool:
         return self._socket is not None
+
+    @property
+    def backend_label(self) -> str:
+        return backend_display_name(self.backend)
 
     def add_listener(self, callback: Callable[[dict], None]) -> None:
         self._listeners.append(callback)
@@ -129,15 +147,32 @@ class WitdClientController:
 
     def _normalise_motor(self, raw: dict) -> dict:
         motor_id = int(raw["motor_id"])
+        # The Python package contains the default product profile, while the
+        # connected witd may own another product (for example Panthera-HT).
+        # Treat runtime metadata as authoritative so a HighTorque arm is not
+        # rendered with DM model names merely because Web was installed with
+        # the default profile.
         joint = dict(joint_config(motor_id))
+        if raw.get("joint_name"):
+            joint["joint_name"] = str(raw["joint_name"])
+            joint["name"] = str(raw["joint_name"])
+        if raw.get("motor_model"):
+            joint["motor_model"] = str(raw["motor_model"])
+            joint["model"] = str(raw["motor_model"])
         joint["position_min"] = float(raw.get("position_min", joint["position_min"]))
         joint["position_max"] = float(raw.get("position_max", joint["position_max"]))
         motor = dict(raw)
         motor["joint"] = joint
         motor["limits"] = {
-            "pmax": float(joint["wire_limits"]["position_abs_max"]),
-            "vmax": float(joint["wire_limits"]["velocity_abs_max"]),
-            "tmax": float(joint["wire_limits"]["torque_abs_max"]),
+            "pmax": float(raw.get(
+                "wire_position_max", joint["wire_limits"]["position_abs_max"]
+            )),
+            "vmax": float(raw.get(
+                "wire_velocity_max", joint["wire_limits"]["velocity_abs_max"]
+            )),
+            "tmax": float(raw.get(
+                "wire_torque_max", joint["wire_limits"]["torque_abs_max"]
+            )),
         }
         motor["last_seen"] = time.time() if motor.get("online") else 0.0
         motor["mode_verified"] = bool(motor.get("control_mode"))
@@ -161,6 +196,9 @@ class WitdClientController:
         )
         self.vendor_parameter_access = bool(
             response.get("vendor_parameter_access", self.vendor_parameter_access)
+        )
+        self.temperature_feedback = bool(
+            response.get("temperature_feedback", self.temperature_feedback)
         )
 
     def _apply_snapshot(self, response: dict) -> list[dict]:

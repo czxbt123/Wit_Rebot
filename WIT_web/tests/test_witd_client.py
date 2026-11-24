@@ -5,7 +5,15 @@ import threading
 from backend.witd_client import WitdClientController
 
 
-def _motor(motor_id=4, *, enabled=False, mode="", position=0.1):
+def _motor(
+    motor_id=4,
+    *,
+    enabled=False,
+    mode="",
+    position=0.1,
+    joint_name=None,
+    motor_model=None,
+):
     return {
         "motor_id": motor_id,
         "feedback_id": 16 + motor_id,
@@ -19,6 +27,8 @@ def _motor(motor_id=4, *, enabled=False, mode="", position=0.1):
         "status_code": 1 if enabled else 0,
         "position_min": -1.571,
         "position_max": 1.571,
+        **({"joint_name": joint_name} if joint_name else {}),
+        **({"motor_model": motor_model} if motor_model else {}),
     }
 
 
@@ -88,6 +98,16 @@ def test_client_refuses_remote_runtime_endpoint():
         assert "本机" in str(exc)
     else:
         raise AssertionError("remote hardware-owner endpoint must be rejected")
+
+
+def test_runtime_product_metadata_overrides_default_dm_profile():
+    controller = WitdClientController()
+    motor = controller._normalise_motor(
+        _motor(joint_name="panthera_joint4", motor_model="5047_36")
+    )
+    assert motor["joint"]["joint_name"] == "panthera_joint4"
+    assert motor["joint"]["name"] == "panthera_joint4"
+    assert motor["joint"]["model"] == "5047_36"
 
 
 def test_client_validates_exit_policy_before_rpc():

@@ -14,15 +14,20 @@ console:
       settle_timeout_s: 3.0
       safe_home_on_exit: true
       safe_home_velocity_limit_rad_s: 0.5
-      joint_velocity_limits_rad_s: [0.5, 0.5, 0.5, 1.0, 1.0, 1.0]
+      # POS_VEL第二参数是驱动器内部追赶目标时的最大速度，不是轨迹期望
+      # 速度。J4轨迹峰值约0.16 rad/s，限制为0.30可抑制其追赶误差时的
+      # 瞬时高速摆动；其它关节沿用厂家示例的0.50 rad/s。
+      joint_velocity_limits_rad_s: [0.5, 0.5, 0.5, 0.3, 0.5, 0.5]
       posvel_trajectory:
         type: ruckig
         minimum_duration_s: 0.5
-        max_velocity_rad_s: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
-        max_acceleration_rad_s2: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
-        max_jerk_rad_s3: [2.0, 2.0, 2.0, 2.0, 2.0, 2.0]
+        max_velocity_rad_s: [0.5, 0.5, 0.5, 0.3, 0.5, 0.5]
+        max_acceleration_rad_s2: [0.5, 0.5, 0.5, 0.3, 0.5, 0.5]
+        max_jerk_rad_s3: [2.0, 2.0, 2.0, 1.0, 2.0, 2.0]
       cartesian_endpoint_trim:
+        # 默认关闭；具体机器人可在其controllers/*/posvel.yaml中开启。
         enabled: false
+        motor_ids: [1, 2, 3, 4, 5, 6]
         rate_hz: 15.0
         gain: 0.25
         maximum_step_rad: 0.002

@@ -6,7 +6,7 @@ import os
 import threading
 from typing import Callable
 
-from backend.witd_client import WitdClientController
+from backend.witd_client import WitdClientController, backend_display_name
 
 
 DEFAULT_ENDPOINTS = (
@@ -153,7 +153,7 @@ class RuntimeRegistry:
                 "channel": channel,
                 "description": (
                     f"{self._names[channel]} · "
-                    f"{client.backend or '等待连接'} · 本机 C++ witd"
+                    f"{backend_display_name(client.backend)} · 本机 C++ witd"
                 ),
                 "recommended": channel == DEFAULT_ENDPOINTS[0][1],
                 "connected": client.connected,
@@ -174,9 +174,13 @@ class RuntimeRegistry:
                 "connected": client.connected,
                 "current": channel == active_channel,
                 "backend": client.backend,
+                "backend_label": backend_display_name(client.backend),
                 "motion_protocol": client.motion_protocol,
                 "vendor_extension": client.vendor_extension,
                 "vendor_parameter_access": client.vendor_parameter_access,
+                "temperature_feedback": getattr(
+                    client, "temperature_feedback", True
+                ),
             }
             for channel, client in items
         ]

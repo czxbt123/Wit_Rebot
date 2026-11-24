@@ -4,6 +4,7 @@
 #include "wit/pinocchio/kinematics_model.hpp"
 #include "wit/control/kinematics/cartesian_endpoint_trim.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <stdexcept>
@@ -18,7 +19,7 @@ int main() {
   for (const auto value : gravity) assert(std::isfinite(value));
 
   wit::pinocchio::PinocchioKinematicsModel kinematics(
-      WIT_TEST_URDF_PATH, "end_link", 6);
+      WIT_TEST_URDF_PATH, "tcp_link", 6);
   const std::vector<double> seed{0.0, -0.5, -1.0, 0.0, 0.0, 0.0};
   const auto start_pose = kinematics.forward(seed);
   const auto jacobian = kinematics.jacobian(seed);
@@ -125,8 +126,42 @@ int main() {
     }
   }
 
+  const std::vector<double> test_velocity{
+      0.10, -0.15, 0.20, -0.05, 0.08, -0.12};
+  const std::vector<double> test_acceleration{
+      0.30, -0.20, 0.10, 0.05, -0.08, 0.12};
+  const auto coriolis_matrix =
+      dynamics.coriolisMatrix(seed, test_velocity);
+  const auto coriolis_vector =
+      dynamics.coriolisVector(seed, test_velocity);
+  const auto inertia_terms =
+      dynamics.inertiaTerms(seed, test_acceleration);
+  const auto moving_nonlinear =
+      dynamics.nonlinearEffects(seed, test_velocity);
+  const auto moving_inverse = dynamics.inverseDynamics(
+      seed, test_velocity, test_acceleration);
+  assert(coriolis_matrix.dimension == 6);
+  assert(coriolis_matrix.values.size() == 36);
+  assert(coriolis_vector.size() == 6);
+  assert(inertia_terms.size() == 6);
+  for (std::size_t row = 0; row < 6; ++row) {
+    double matrix_vector = 0.0;
+    for (std::size_t column = 0; column < 6; ++column) {
+      assert(std::isfinite(coriolis_matrix.at(row, column)));
+      matrix_vector +=
+          coriolis_matrix.at(row, column) * test_velocity[column];
+    }
+    assert(std::abs(matrix_vector - coriolis_vector[row]) < 1e-10);
+    assert(std::abs(
+        moving_nonlinear[row] -
+        dynamics_gravity[row] - coriolis_vector[row]) < 1e-9);
+    assert(std::abs(
+        moving_inverse[row] -
+        moving_nonlinear[row] - inertia_terms[row]) < 1e-9);
+  }
+
   wit::control::PayloadInertia payload;
-  payload.frame = "end_link";
+  payload.frame = "tcp_link";
   payload.mass_kg = 0.5;
   payload.center_of_mass_m = {0.05, 0.0, 0.0};
   payload.inertia_kg_m2 = {
@@ -141,5 +176,21 @@ int main() {
     payload_delta += std::abs(loaded_gravity[index] - dynamics_gravity[index]);
   }
   assert(payload_delta > 1e-4);
+
+  // The lightweight gravity adapter used by witd must apply the identical
+  // payload, not only the full dynamics API used by offline checks.
+  wit::pinocchio::PinocchioGravityModel loaded_gravity_model(
+      WIT_TEST_URDF_PATH, payload);
+  std::vector<double> full_seed(
+      loaded_gravity_model.degreesOfFreedom(), 0.0);
+  std::copy(seed.begin(), seed.end(), full_seed.begin());
+  const auto unloaded_gravity = model.gravity(full_seed);
+  const auto loaded_gravity_only = loaded_gravity_model.gravity(full_seed);
+  double gravity_adapter_delta = 0.0;
+  for (std::size_t index = 0; index < 6; ++index) {
+    gravity_adapter_delta +=
+        std::abs(loaded_gravity_only[index] - unloaded_gravity[index]);
+  }
+  assert(gravity_adapter_delta > 1e-4);
   return 0;
 }

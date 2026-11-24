@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""显示 base_link、J1～J6 与 end_link 的 MeshCat 坐标轴。
+"""显示 base_link、J1～J6 与 tcp_link 的 MeshCat 坐标轴。
 
 红色 = +X，绿色 = +Y，蓝色 = +Z。程序只加载 URDF 并做正运动学，
 不会访问串口、CAN 或使能电机。
@@ -29,7 +29,7 @@ from wit_visualization.meshcat.visualizer import Visualizer  # noqa: E402
 
 
 ARM_JOINT_FRAMES = tuple(f"joint{index}" for index in range(1, 7))
-DEFAULT_FRAMES = ("base_link", *ARM_JOINT_FRAMES, "end_link")
+DEFAULT_FRAMES = ("base_link", *ARM_JOINT_FRAMES, "tcp_link")
 GRIPPER_FRAMES = ("finger_left", "finger_right")
 should_exit = False
 
@@ -91,7 +91,7 @@ def show_frame_axes(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="在 MeshCat 中显示 base_link、J1～J6、end_link 坐标轴"
+        description="在 MeshCat 中显示 base_link、J1～J6、tcp_link 坐标轴"
     )
     parser.add_argument(
         "--axis-length",
@@ -123,7 +123,7 @@ def main() -> None:
     show_frame_axes(viz, q, frame_names, axis_length=args.axis_length)
 
     print("坐标轴颜色: 红色=+X，绿色=+Y，蓝色=+Z")
-    print("显示坐标系: base_link、joint1～joint6、end_link")
+    print("显示坐标系: base_link、joint1～joint6、tcp_link")
     if args.include_gripper:
         print("夹爪坐标系: finger_left、finger_right")
     print(

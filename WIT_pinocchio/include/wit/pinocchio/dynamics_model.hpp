@@ -32,6 +32,15 @@ class PinocchioDynamicsModel final : public control::IDynamicsModel
       const std::vector<double>& position) override;
   control::JointSpaceMatrix massMatrix(
       const std::vector<double>& position) override;
+  control::JointSpaceMatrix coriolisMatrix(
+      const std::vector<double>& position,
+      const std::vector<double>& velocity) override;
+  std::vector<double> coriolisVector(
+      const std::vector<double>& position,
+      const std::vector<double>& velocity) override;
+  std::vector<double> inertiaTerms(
+      const std::vector<double>& position,
+      const std::vector<double>& acceleration) override;
   std::vector<double> nonlinearEffects(
       const std::vector<double>& position,
       const std::vector<double>& velocity) override;

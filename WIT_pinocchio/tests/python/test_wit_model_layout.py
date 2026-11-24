@@ -18,7 +18,7 @@ class DmModelLayoutTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.model = load_robot_model(str(URDF))
-        cls.frame_id = cls.model.getFrameId("end_link")
+        cls.frame_id = cls.model.getFrameId("tcp_link")
 
     def test_model_has_six_arm_variables_and_two_finger_variables(self):
         self.assertEqual((self.model.nq, self.model.nv), (8, 8))

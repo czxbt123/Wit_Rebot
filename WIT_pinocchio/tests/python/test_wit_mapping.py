@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 import yaml
 
-from wit_pinocchio.kinematics import get_robot_profile, load_robot_model
+from wit_pinocchio.kinematics import load_robot_model
 from wit_pinocchio.mapping import (
     gripper_motor_to_model_positions,
     model_gripper_to_motor_angle,
@@ -21,18 +21,22 @@ DEPLOYMENT = ROOT.parent / "configs/deployments/development_linux.yaml"
 class DmJointMappingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.model = load_robot_model(
-            str(URDF)
-        )
+        cls.model = load_robot_model(str(URDF))
+        with (ROOT.parent / "configs/robots/dm_rebot_v1.yaml").open(
+            encoding="utf-8"
+        ) as stream:
+            cls.config = yaml.safe_load(stream)
 
     def test_six_arm_angles_leave_gripper_closed(self):
         values = np.array([.1, -.2, -.3, .4, -.5, .6])
-        q = motor_positions_to_model_q(values, model=self.model)
+        q = motor_positions_to_model_q(
+            values, model=self.model, config=self.config
+        )
         np.testing.assert_allclose(q[:6], values)
         np.testing.assert_array_equal(q[6:], [0., 0.])
 
     def test_canonical_robot_profile_has_dm_product_identity(self):
-        profile = get_robot_profile()
+        profile = self.config
         joints = profile["joints"]
         self.assertEqual([joint["motor_model"] for joint in joints],
                          ["J4340P"] * 3 + ["J4310"] * 4)
@@ -56,14 +60,15 @@ class DmJointMappingTests(unittest.TestCase):
                 q = motor_positions_to_model_q(
                     [0., 0., 0., 0., 0., 0., motor_angle],
                     model=self.model,
+                    config=self.config,
                 )
                 np.testing.assert_allclose(q[6:], [left, -left])
                 self.assertAlmostEqual(
-                    model_gripper_to_motor_angle(left), motor_angle
+                    model_gripper_to_motor_angle(left, self.config), motor_angle
                 )
 
     def test_named_gripper_mapping_matches_q_order(self):
-        positions = gripper_motor_to_model_positions(2.5)
+        positions = gripper_motor_to_model_positions(2.5, self.config)
         self.assertEqual(set(positions), {"finger_left", "finger_right"})
         self.assertAlmostEqual(positions["finger_left"], .01425)
         self.assertAlmostEqual(positions["finger_right"], -.01425)
@@ -76,7 +81,9 @@ class DmJointMappingTests(unittest.TestCase):
         )
         for values in invalid:
             with self.subTest(values=values), self.assertRaises(ValueError):
-                motor_positions_to_model_q(values, model=self.model)
+                motor_positions_to_model_q(
+                    values, model=self.model, config=self.config
+                )
 
     def test_rejects_arm_and_gripper_limit_violations(self):
         invalid = (
@@ -87,12 +94,14 @@ class DmJointMappingTests(unittest.TestCase):
         )
         for values in invalid:
             with self.subTest(values=values), self.assertRaises(ValueError):
-                motor_positions_to_model_q(values, model=self.model)
+                motor_positions_to_model_q(
+                    values, model=self.model, config=self.config
+                )
 
     def test_rejects_left_finger_limit_violations(self):
         for position in (-.001, .029, np.nan):
             with self.subTest(position=position), self.assertRaises(ValueError):
-                model_gripper_to_motor_angle(position)
+                model_gripper_to_motor_angle(position, self.config)
 
 if __name__ == "__main__":
     unittest.main()

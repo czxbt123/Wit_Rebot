@@ -32,11 +32,12 @@ wit::core::CanFrame feedbackFrame(
     std::uint8_t motor_id, std::uint8_t status, double position,
     const wit::core::MotionLimits& limits,
     std::uint8_t mos_temperature = 35,
-    std::uint8_t motor_temperature = 33) {
+    std::uint8_t motor_temperature = 33,
+    double velocity = 0.0) {
   const auto p = floatToUInt(
       position, -limits.position_max, limits.position_max, 16);
   const auto v = floatToUInt(
-      0.0, -limits.velocity_max, limits.velocity_max, 12);
+      velocity, -limits.velocity_max, limits.velocity_max, 12);
   const auto t = floatToUInt(
       0.0, -limits.torque_max, limits.torque_max, 12);
   return wit::core::CanFrame{
@@ -87,12 +88,18 @@ class FakeTransport final : public wit::core::ICanTransport {
     }
     const auto limits = motion_limits.find(motor_id);
     if (limits != motion_limits.end()) {
+      auto velocity = velocities[motor_id];
+      auto& sequence = velocity_sequences[motor_id];
+      if (!sequence.empty()) {
+        velocity = sequence.front();
+        sequence.pop_front();
+      }
       replies.push_back(feedbackFrame(
           motor_id,
           forced_status.count(motor_id) ? forced_status[motor_id]
                                         : (enabled[motor_id] ? 1 : 0),
           positions[motor_id], limits->second, mos_temperature,
-          motor_temperature));
+          motor_temperature, velocity));
     }
   }
   std::optional<wit::core::CanFrame> receive(
@@ -129,6 +136,8 @@ class FakeTransport final : public wit::core::ICanTransport {
   std::map<std::uint8_t, bool> enabled;
   std::map<std::uint8_t, std::uint8_t> forced_status;
   std::map<std::uint8_t, double> positions;
+  std::map<std::uint8_t, double> velocities;
+  std::map<std::uint8_t, std::deque<double>> velocity_sequences;
   std::map<std::uint8_t, wit::core::MotionLimits> motion_limits;
 };
 
@@ -157,36 +166,72 @@ int main() {
 
   const auto profiles = runtime::witAllJointProfiles();
   assert(profiles.size() == 7);
-  assert(profiles[0].motor_model == "J4340P");
-  assert(profiles[2].motor_model == "J4340P");
-  assert(profiles[3].motor_model == "J4310");
-  assert(profiles[6].motor_model == "J4310");
   assert(profiles[3].direction == 1);
   assert(std::abs(profiles[0].zero_offset_rad) < 1e-12);
   assert(std::abs(profiles[3].zero_offset_rad) < 1e-12);
   assert(std::abs(profiles[4].zero_offset_rad) < 1e-12);
   assert(std::abs(profiles[5].zero_offset_rad) < 1e-12);
   const auto deployment = runtime::witDeploymentProfile();
-  assert(deployment.transport_type == "dm_usb2can_serial");
-  assert(deployment.device == "/dev/ttyACM0");
-  assert(deployment.baud == 921600);
-  // 生产闭环使用已完成实机验证的200Hz配置。
-  assert(deployment.control_rate_hz == 200.0);
   assert(deployment.commissioning_rate_hz == 25.0);
-  assert(std::abs(profiles[0].wire_limits.torque_max - 28.0) < 1e-12);
-  assert(std::abs(profiles[3].wire_limits.torque_max - 10.0) < 1e-12);
+  const bool dm_profile = deployment.transport_type == "dm_usb2can_serial";
+  if (dm_profile)
+  {
+    assert(profiles[0].motor_model == "J4340P");
+    assert(profiles[2].motor_model == "J4340P");
+    assert(profiles[3].motor_model == "J4310");
+    assert(profiles[6].motor_model == "J4310");
+    assert(deployment.vendor_config.empty());
+    assert(deployment.device == "/dev/ttyACM0");
+    assert(deployment.baud == 921600);
+    assert(deployment.control_rate_hz == 200.0);
+    assert(deployment.feedback_timeout_ms == 50);
+    assert(std::abs(profiles[0].wire_limits.torque_max - 28.0) < 1e-12);
+    assert(std::abs(profiles[3].wire_limits.torque_max - 10.0) < 1e-12);
+  }
+  else
+  {
+    assert(deployment.transport_type == "high_torque_sdk_serial");
+    assert(!deployment.vendor_config.empty());
+    assert(deployment.device == "/dev/ttyACM");
+    assert(deployment.baud == 4000000);
+    assert(deployment.control_rate_hz == 200.0);
+    assert(deployment.feedback_timeout_ms == 300);
+    assert(profiles[0].motor_model == "5047_36_2");
+    assert(profiles[1].motor_model == "6056_36");
+    assert(profiles[6].motor_model == "3536_32");
+    assert(profiles[0].feedback_id == 1);
+    assert(profiles[6].feedback_id == 7);
+  }
   const auto production_gravity = runtime::witGravityControllerConfig();
   assert(production_gravity.target_scales ==
-         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
+         (dm_profile
+              ? std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0})
+              : std::vector<double>({1.0, 1.0, 1.0, 1.0, 1.0, 1.0})));
+  assert(production_gravity.kd ==
+         (dm_profile
+              ? std::vector<double>({1.0, 1.0, 1.0, 1.0, 1.0, 1.0})
+              : std::vector<double>({0.5, 1.0, 1.0, 0.4, 0.4, 0.2})));
   assert(production_gravity.torque_limits ==
-         std::vector<double>({27.0, 27.0, 27.0, 7.0, 7.0, 7.0}));
+         (dm_profile
+              ? std::vector<double>({27.0, 27.0, 27.0, 7.0, 7.0, 7.0})
+              : std::vector<double>({10.0, 10.0, 10.0, 10.0, 10.0, 3.7})));
+  assert(production_gravity.preload_target_scales == !dm_profile);
+  assert(production_gravity.j4_auto_lock == dm_profile);
   const auto& production_mit = runtime::witMitTrajectoryProfile();
+  assert(production_mit.pd_execution ==
+         control::JointPdExecution::drive_side);
   assert(production_mit.kp ==
-         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
+         (dm_profile
+              ? std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0})
+              : std::vector<double>({12.0, 30.0, 30.0, 6.0, 6.0, 3.0})));
   assert(production_mit.kd ==
-         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
+         (dm_profile
+              ? std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0})
+              : std::vector<double>({1.5, 2.4, 2.4, 0.6, 0.6, 0.3})));
   assert(production_mit.tau_scale ==
-         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
+         (dm_profile
+              ? std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0})
+              : std::vector<double>({1.0, 1.0, 1.0, 1.0, 1.0, 1.0})));
   assert(production_mit.negative_direction_bias_nm ==
          std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_mit.positive_direction_bias_nm ==
@@ -231,8 +276,8 @@ int main() {
   const core::MotionLimits limits{12.5, 30.0, 10.0};
   const runtime::JointSafetyLimit generic_safety{
       -3.0, 3.0, 3.0, 70.0, 60.0, 0.02};
-  active.configureJoint(3, limits, generic_safety);
-  active.configureJoint(4, limits, generic_safety);
+  active.configureJoint(3, 0x13, limits, generic_safety);
+  active.configureJoint(4, 0x14, limits, generic_safety);
 
   bool missing_preload_rejected = false;
   try {
@@ -270,7 +315,7 @@ int main() {
        std::chrono::milliseconds(30), std::chrono::milliseconds(30), 64},
       std::move(pos_vel_client));
   pos_vel_runtime.configureJoint(
-      4, limits, {-1.571, 1.571, 3.0, 70.0, 60.0, 0.02});
+      4, 0x14, limits, {-1.571, 1.571, 3.0, 70.0, 60.0, 0.02});
   pos_vel_runtime.configurePositionVelocityCompensation(
       4, {-0.01, 0.02, 0.05});
   pos_vel_runtime.start();
@@ -326,7 +371,7 @@ int main() {
        std::chrono::milliseconds(30), std::chrono::milliseconds(30), 64},
       std::move(calibrated_client));
   calibrated_runtime.configureJoint(
-      4, limits, {-1.0, 1.0, 3.0, 70.0, 60.0, 0.02},
+      4, 0x14, limits, {-1.0, 1.0, 3.0, 70.0, 60.0, 0.02},
       {-1, 0.20});
   calibrated_runtime.start();
   const auto calibrated_probe =
@@ -364,7 +409,7 @@ int main() {
        std::chrono::milliseconds(30), std::chrono::milliseconds(30), 64},
       std::move(service_client));
   service_runtime.configureJoint(
-      4, limits, {-1.571, 1.571, 3.0, 70.0, 60.0, 0.02});
+      4, 0x14, limits, {-1.571, 1.571, 3.0, 70.0, 60.0, 0.02});
   service_runtime.start();
   runtime::WitdService service(service_runtime);
   assert(service.handle(1, "SCAN 4 4 100").find("\"ok\":true") !=
@@ -392,7 +437,7 @@ int main() {
       {true, std::chrono::milliseconds(20), 200.0},
       std::move(watchdog_client));
   watched.start();
-  watched.configureJoint(4, limits, generic_safety);
+  watched.configureJoint(4, 0x14, limits, generic_safety);
   watched.sendMit(4, mitCommand(4, 0.1), limits);
   watched.activate({4});
   watched.beginControlledTransition();
@@ -427,6 +472,11 @@ int main() {
     closed_view->positions[motor_id] =
         motor_id == 2 || motor_id == 3 ? -0.5 : 0.0;
   }
+  const core::MotionLimits gripper_limits{12.5, 10.0, 5.0};
+  const runtime::JointSafetyLimit gripper_safety{
+      0.0, 2.0, 3.0, 70.0, 60.0, 0.02};
+  closed_view->motion_limits[7] = gripper_limits;
+  closed_view->positions[7] = 0.4;
   auto closed_client =
       std::make_unique<core::DmMotorClient>(std::move(closed_fake));
   runtime::RuntimeCore closed_runtime(
@@ -435,8 +485,10 @@ int main() {
       std::move(closed_client));
   for (std::uint8_t motor_id = 1; motor_id <= 6; ++motor_id) {
     closed_runtime.configureJoint(
-        motor_id, wire_limits[motor_id - 1], joint_safety[motor_id - 1]);
+        motor_id, static_cast<std::uint16_t>(0x10U + motor_id),
+        wire_limits[motor_id - 1], joint_safety[motor_id - 1]);
   }
+  closed_runtime.configureJoint(7, 0x17, gripper_limits, gripper_safety);
   control::GravityClosedLoopConfig gravity_config;
   gravity_config.kp = std::vector<double>(6, 2.0);
   gravity_config.kd = std::vector<double>(6, 1.0);
@@ -447,13 +499,15 @@ int main() {
           gravity_config, std::make_unique<ConstantGravity>()),
       {1, 2, 3, 4, 5, 6});
   closed_runtime.start();
-  const auto prepared = closed_runtime.prepareGravityControl();
-  assert(prepared.size() == 6);
+  const auto prepared = closed_runtime.prepareGravityControl(
+      std::chrono::milliseconds(250), {7});
+  assert(prepared.size() == 7);
+  assert(std::abs(prepared.at(7).motion.position - 0.4) < 0.002);
   for (const auto& [motor_id, sample] : prepared) {
     (void)motor_id;
     assert(sample.motion.status_code == 0);
   }
-  closed_runtime.activate({3, 4, 5, 6, 2, 1});
+  closed_runtime.activate({3, 4, 5, 6, 2, 1, 7});
   const auto closed_deadline = std::chrono::steady_clock::now() +
                                std::chrono::milliseconds(60);
   while (std::chrono::steady_clock::now() < closed_deadline) {
@@ -461,11 +515,12 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   assert(closed_runtime.state() == runtime::RuntimeState::active);
-  assert(closed_runtime.feedbackSnapshot().size() == 6);
+  assert(closed_runtime.feedbackSnapshot().size() == 7);
   closed_runtime.beginControlledTransition();
   assert(closed_runtime.state() == runtime::RuntimeState::transitioning);
-  for (std::uint8_t motor_id = 1; motor_id <= 6; ++motor_id) {
-    closed_runtime.sendPositionVelocity(motor_id, 0.0, 0.2);
+  for (std::uint8_t motor_id = 1; motor_id <= 7; ++motor_id) {
+    closed_runtime.sendPositionVelocity(
+        motor_id, motor_id == 7 ? 0.4 : 0.0, 0.2);
   }
   const auto transition_deadline = std::chrono::steady_clock::now() +
                                    std::chrono::milliseconds(30);
@@ -495,7 +550,7 @@ int main() {
       {true, std::chrono::milliseconds(100), 200.0,
        std::chrono::milliseconds(20), std::chrono::milliseconds(20), 64},
       std::move(stale_client));
-  stale_runtime.configureJoint(4, wire_limits[3], joint_safety[3]);
+  stale_runtime.configureJoint(4, 0x14, wire_limits[3], joint_safety[3]);
   stale_runtime.start();
   const auto stale_prepared = stale_runtime.probeDisabledFeedback({4});
   assert(stale_prepared.at(4).motion.status_code == 0);
@@ -525,6 +580,105 @@ int main() {
   assert(stale_frames.back().data.back() == 0xFD);
   stale_runtime.shutdown();
 
+  // The vendor velocity estimator may emit one isolated quantized spike.
+  // It must not stop an otherwise stationary arm, while three consecutive
+  // reported overspeed samples still fail closed. A large position-derived
+  // overspeed remains immediate in RuntimeCore.
+  auto speed_fake = std::make_unique<FakeTransport>(true);
+  auto* speed_view = speed_fake.get();
+  speed_view->motion_limits[4] = wire_limits[3];
+  speed_view->positions[4] = 0.0;
+  auto speed_client =
+      std::make_unique<core::DmMotorClient>(std::move(speed_fake));
+  runtime::RuntimeCore speed_runtime(
+      {true, std::chrono::milliseconds(100), 100.0,
+       std::chrono::milliseconds(40), std::chrono::milliseconds(20), 64, 3},
+      std::move(speed_client));
+  speed_runtime.configureJoint(
+      4, 0x14, wire_limits[3], {-1.0, 1.0, 0.15, 70.0, 60.0, 0.02});
+  speed_runtime.start();
+  const auto speed_prepared = speed_runtime.probeDisabledFeedback({4});
+  assert(speed_prepared.at(4).motion.status_code == 0);
+  speed_view->velocity_sequences[4] = {0.30, 0.0};
+  speed_runtime.sendMit(4, mitCommand(4, 0.0), wire_limits[3]);
+  speed_runtime.activate({4});
+  const auto isolated_spike_deadline = std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(80);
+  while (std::chrono::steady_clock::now() < isolated_spike_deadline) {
+    speed_runtime.heartbeat();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  assert(speed_runtime.state() == runtime::RuntimeState::active);
+  speed_view->velocities[4] = 0.30;
+  const auto confirmed_speed_deadline = std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(250);
+  while (speed_runtime.state() != runtime::RuntimeState::fault &&
+         std::chrono::steady_clock::now() < confirmed_speed_deadline) {
+    speed_runtime.heartbeat();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  assert(speed_runtime.state() == runtime::RuntimeState::fault);
+  assert(speed_runtime.fault().find("hard-speed") != std::string::npos);
+  assert(speed_runtime.fault().find("reported_count=3/3") !=
+         std::string::npos);
+  speed_runtime.shutdown();
+
+  // A large encoder displacement above twice the limit is not debounced.
+  auto derived_speed_fake = std::make_unique<FakeTransport>(true);
+  auto* derived_speed_view = derived_speed_fake.get();
+  derived_speed_view->motion_limits[4] = wire_limits[3];
+  derived_speed_view->positions[4] = 0.0;
+  auto derived_speed_client =
+      std::make_unique<core::DmMotorClient>(std::move(derived_speed_fake));
+  runtime::RuntimeCore derived_speed_runtime(
+      {true, std::chrono::milliseconds(100), 200.0,
+       std::chrono::milliseconds(40), std::chrono::milliseconds(20), 64, 3},
+      std::move(derived_speed_client));
+  derived_speed_runtime.configureJoint(
+      4, 0x14, wire_limits[3], {-1.0, 1.0, 0.15, 70.0, 60.0, 0.02});
+  derived_speed_runtime.start();
+  const auto derived_prepared =
+      derived_speed_runtime.probeDisabledFeedback({4});
+  assert(derived_prepared.at(4).motion.status_code == 0);
+  derived_speed_runtime.sendMit(4, mitCommand(4, 0.0), wire_limits[3]);
+  derived_speed_runtime.activate({4});
+  const auto first_active_feedback_deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  while ((derived_speed_runtime.feedbackSnapshot().count(4) == 0 ||
+          derived_speed_runtime.feedbackSnapshot().at(4).motion.status_code != 1) &&
+         std::chrono::steady_clock::now() < first_active_feedback_deadline) {
+    derived_speed_runtime.heartbeat();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  assert(derived_speed_runtime.state() == runtime::RuntimeState::active);
+
+  // At 200 Hz a single encoder quantum can produce a near-threshold position
+  // derivative. It must be rejected as quantisation noise when it is not
+  // persistent and is less than twice the configured hard-speed limit.
+  derived_speed_view->positions[4] = 0.0008;
+  const auto quantised_step_deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
+  while (std::chrono::steady_clock::now() < quantised_step_deadline) {
+    derived_speed_runtime.heartbeat();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  assert(derived_speed_runtime.state() == runtime::RuntimeState::active);
+
+  derived_speed_view->positions[4] = 0.01;
+  const auto derived_speed_deadline = std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(100);
+  while (derived_speed_runtime.state() != runtime::RuntimeState::fault &&
+         std::chrono::steady_clock::now() < derived_speed_deadline) {
+    derived_speed_runtime.heartbeat();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  assert(derived_speed_runtime.state() == runtime::RuntimeState::fault);
+  assert(derived_speed_runtime.fault().find("hard-speed") !=
+         std::string::npos);
+  assert(derived_speed_runtime.fault().find("reported_count=0/3") !=
+         std::string::npos);
+  derived_speed_runtime.shutdown();
+
   auto hot_fake = std::make_unique<FakeTransport>(true);
   auto* hot_view = hot_fake.get();
   hot_view->motion_limits[4] = wire_limits[3];
@@ -535,7 +689,7 @@ int main() {
       {true, std::chrono::milliseconds(100), 200.0,
        std::chrono::milliseconds(30), std::chrono::milliseconds(30), 64},
       std::move(hot_client));
-  hot_runtime.configureJoint(4, wire_limits[3], joint_safety[3]);
+  hot_runtime.configureJoint(4, 0x14, wire_limits[3], joint_safety[3]);
   hot_runtime.start();
   const auto hot_prepared = hot_runtime.probeDisabledFeedback({4});
   assert(hot_prepared.at(4).motion.status_code == 0);

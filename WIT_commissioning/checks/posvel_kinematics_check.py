@@ -43,7 +43,7 @@ from wit_pinocchio.kinematics.inverse_kinematics import (  # noqa: E402
 
 
 ARM_AXES = 6
-END_FRAME = "end_link"
+END_FRAME = "tcp_link"
 DEFAULT_START = np.array([0.0, -0.5, -1.0, 0.0, 0.0, 0.0])
 
 

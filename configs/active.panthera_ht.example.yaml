@@ -1,0 +1,19 @@
+schema_version: 1
+product: PANTHERA_HT_V1
+robot_profile: configs/robots/panthera_ht_v1.yaml
+calibration: configs/calibrations/panthera_ht_arm.yaml
+deployment: configs/deployments/panthera_ht_linux.yaml
+commissioning: WIT_commissioning/config/commissioning.yaml
+payload: configs/payloads/empty_tool.yaml
+controllers:
+  gravity: configs/controllers/panthera_ht/gravity.yaml
+  mit: configs/controllers/panthera_ht/mit.yaml
+  posvel: configs/controllers/panthera_ht/posvel.yaml
+  friction: configs/controllers/panthera_ht/friction.yaml
+  safety: configs/controllers/panthera_ht/safety.yaml
+
+# 官方MIT增益和重力比例已经写入对应controller profile；这里仍不自动替换
+# configs/active.yaml，因为本机零位、方向、限位和退出策略需要独立实机验收。
+validated: false
+runtime_owner: WIT_runtime/witd
+

@@ -39,7 +39,7 @@ function updateTransport({preferredChannel=null,preferredBaud=null}={}){
 }
 function setBadge(){
   $('connectionBadge').className=`badge ${state.connected?'online':'offline'}`;
-  $('connectionBadge').textContent=state.connected?`已连接 ${state.runtimeName||state.instanceId||state.channel} · ${state.backend||'runtime'}`:'未连接';
+  $('connectionBadge').textContent=state.connected?`已连接 ${state.runtimeName||state.instanceId||state.channel} · ${state.backendLabel||state.backend||'runtime'}`:'未连接';
   $('connectBtn').textContent='连接/切换';
   $('disconnectBtn').disabled=!state.connected;
   ['interfaceSelect','bitrateInput'].forEach((id)=>{$(id).disabled=state.connected;});
@@ -87,7 +87,9 @@ async function scan(){
   const button=$('scanBtn');
   try{
     setBusy(button,true,'扫描中…');showAction('正在扫描电机…','busy');
-    const data=await postJson('/api/scan',{start_id:parseNumber($('startId').value),end_id:parseNumber($('endId').value),feedback_offset:parseNumber($('feedbackOffset').value),timeout_ms:Number($('scanTimeout').value)});
+    // feedback_offset is retained only for compatibility with the old Web API.
+    // The selected runtime now owns each vendor's feedback-ID mapping.
+    const data=await postJson('/api/scan',{start_id:parseNumber($('startId').value),end_id:parseNumber($('endId').value),feedback_offset:0,timeout_ms:Number($('scanTimeout').value)});
     replaceMotors(data.motors);showAction(`扫描完成：找到 ${data.motors.length} 台电机`,data.motors.length?'ok':'error');log(`扫描完成，找到 ${data.motors.length} 台电机`,data.motors.length?'ok':'warning');
   }catch(error){showAction(`扫描失败：${error.message}`,'error');log(error.message,'error');}
   finally{setBusy(button,false);}

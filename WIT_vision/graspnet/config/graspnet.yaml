@@ -50,7 +50,7 @@ support_surface:
   clearance_comparison_epsilon_m: 0.000001
   tcp_mesh:
     enabled: true
-    # end_link/TCP is the centre of the two sharp fingertips (mesh local X=0).
+    # tcp_link is the centre of the two sharp fingertips (mesh local X=0).
     # GraspNet depth is reduced when its requested insertion would push the
     # physical WIT gripper through the fitted support surface.
     left_finger: ../../WIT_description/meshes/visual/colored_left_finger_finger_black.stl

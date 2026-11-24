@@ -2,6 +2,7 @@
 #include "wit/control/dynamics/friction_compensation.hpp"
 #include "wit/control/gravity/gravity_feedforward.hpp"
 #include "wit/control/gravity/gravity_closed_loop.hpp"
+#include "wit/control/impedance/joint_impedance.hpp"
 #include "wit/control/interfaces/gravity_model.hpp"
 #include "wit/control/transition/minimum_jerk.hpp"
 
@@ -56,6 +57,17 @@ int main() {
   assert(closed_output.j4_hold_active);
   assert(closed_output.kp[3] > 2.0);
   assert(closed_output.kd[3] > 1.0);
+
+  auto preload_config = closed_config;
+  preload_config.preload_target_scales = true;
+  preload_config.j4_auto_lock = false;
+  GravityClosedLoopController preloaded(
+      preload_config, std::make_unique<ConstantGravity>());
+  preloaded.reset(closed_position);
+  const auto preload_output = preloaded.update(
+      closed_position, closed_velocity, 0.0, 0.0);
+  assert(preload_output.applied_scales == preload_config.target_scales);
+  assert(std::abs(preload_output.torque_ff[1] + 9.0) < 1e-12);
 
   const auto transition_duration = MinimumJerkTransition::requiredDuration(
       {0.0, -0.4}, {1.0, 0.0}, {0.5, 0.2}, 1.0);
@@ -149,6 +161,44 @@ int main() {
   const auto friction_limited = friction.compute({100.0, -100.0});
   assert(std::abs(friction_limited[0] - 0.30) < 1e-12);
   assert(std::abs(friction_limited[1] + 0.20) < 1e-12);
+
+  // HT's two published impedance formulas differ only in where PD is
+  // evaluated. The estimated physical torque must remain identical.
+  const JointImpedanceInput impedance_input{
+      {0.10, -0.20},
+      {0.05, -0.10},
+      {0.20, -0.10},
+      {0.00, 0.05},
+      {1.00, -2.00},
+      {0.20, -0.10}};
+  JointImpedanceController drive_side(JointImpedanceConfig{
+      JointPdExecution::drive_side,
+      {4.0, 10.0},
+      {0.5, 0.8},
+      {10.0, 20.0}});
+  JointImpedanceController host_side(JointImpedanceConfig{
+      JointPdExecution::host_side,
+      {4.0, 10.0},
+      {0.5, 0.8},
+      {10.0, 20.0}});
+  const auto drive_output = drive_side.compute(impedance_input);
+  const auto host_output = host_side.compute(impedance_input);
+  assert(drive_output.kp == std::vector<double>({4.0, 10.0}));
+  assert(drive_output.kd == std::vector<double>({0.5, 0.8}));
+  assert(host_output.kp == std::vector<double>({0.0, 0.0}));
+  assert(host_output.kd == std::vector<double>({0.0, 0.0}));
+  for (std::size_t index = 0; index < 2; ++index) {
+    assert(std::abs(
+        drive_output.estimated_total_torque_nm[index] -
+        host_output.estimated_total_torque_nm[index]) < 1e-12);
+    assert(std::abs(
+        host_output.torque_ff_nm[index] -
+        host_output.estimated_total_torque_nm[index]) < 1e-12);
+    assert(std::abs(
+        drive_output.torque_ff_nm[index] -
+        impedance_input.model_feedforward_nm[index] -
+        impedance_input.auxiliary_feedforward_nm[index]) < 1e-12);
+  }
 
   return 0;
 }
