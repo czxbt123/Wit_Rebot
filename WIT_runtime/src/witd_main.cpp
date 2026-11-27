@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cctype>
 #include <cmath>
+#include <cerrno>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -50,6 +51,8 @@
 #ifdef _WIN32
 #include <conio.h>
 #else
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/select.h>
 #include <unistd.h>
 #endif
@@ -73,6 +76,7 @@ enum class Mode {
   kinematics_test,
   kinematics_console,
   serve,
+  monitor_disabled,
   version
 };
 
@@ -145,6 +149,8 @@ struct Options {
   double gravity_lock_external_acceleration_filter_tau_s{0.04};
   double gravity_lock_external_bias_adaptation_tau_s{2.0};
   bool read_only_rpc{false};
+  bool console_verbose{false};
+  std::optional<std::vector<double>> console_two_point_target;
   ExitPolicy exit_policy{ExitPolicy::disable};
   bool confirm_supported{false};
   KinematicsControlMode kinematics_control_mode{
@@ -277,6 +283,7 @@ void usage(std::ostream& output) {
       << "       [--vendor-config configs/vendors/high_torque/"
          "panthera_ht_follower_sdk.yaml]\n"
       << "  witd --probe-disabled [--device /dev/ttyACM0] [--baud 921600]\n"
+      << "  witd --monitor-disabled [--rpc-port 8765] (Panthera-HT/Linux)\n"
       << "  witd --gravity-test --confirm-supported --motors 4 "
          "[--rate-hz 25] [--duration-s 10] [--csv]\n"
       << "       [--gravity-mode free|damped|velocity_lock]\n"
@@ -315,7 +322,8 @@ void usage(std::ostream& output) {
          "--payload-inertia-kg-m2 'i00,...,i22']\n"
       << "       [--exit-policy disable|home "
          "--safe-home-velocity-limit 0.5]\n"
-      << "       [--read-only-rpc --rpc-host 127.0.0.1 --rpc-port 8765]\n"
+      << "       [--read-only-rpc --rpc-host 127.0.0.1 --rpc-port 8765] "
+         "[--console-verbose]\n"
       << "  witd --fk-preview --joints '0,-0.5,-1,0,0,0'\n"
       << "  witd --kinematics-test [--control-mode posvel|mit] "
          "[--dx 0.005 --dy 0 --dz 0]\n"
@@ -353,9 +361,11 @@ void usage(std::ostream& output) {
          "--joint-velocity-limits '0.5,0.5,0.5,1,1,1']\n"
       << "       [--console-settle-timeout-s 8] "
       << "[--safe-home-on-exit --safe-home-velocity-limit 0.5]\n"
-      << "       [--read-only-rpc --rpc-host 127.0.0.1 --rpc-port 8765]\n"
+      << "       [--read-only-rpc --rpc-host 127.0.0.1 --rpc-port 8765] "
+         "[--console-verbose]\n"
       << "       [--max-joint-step 0.08 --mit-kp 2 --mit-kd 1] "
          "[--confirm-kinematics-console]\n"
+      << "       [--console-two-point-target 'j1,...,j6']\n"
       << "       [--movel-linear-speed 0.05 "
          "--movel-angular-speed 0.5]\n"
       << "       [--mit-kp-list '40,60,100,30,10,10']\n"
@@ -458,6 +468,8 @@ Options parseOptions(int argc, char** argv) {
       options.mode = Mode::self_test;
     } else if (argument == "--probe-disabled") {
       options.mode = Mode::probe_disabled;
+    } else if (argument == "--monitor-disabled") {
+      options.mode = Mode::monitor_disabled;
     } else if (argument == "--gravity-test") {
       options.mode = Mode::gravity_test;
     } else if (argument == "--fk-preview") {
@@ -646,6 +658,11 @@ Options parseOptions(int argc, char** argv) {
           std::stod(requireValue(argc, argv, index));
     } else if (argument == "--read-only-rpc") {
       options.read_only_rpc = true;
+    } else if (argument == "--console-verbose") {
+      options.console_verbose = true;
+    } else if (argument == "--console-two-point-target") {
+      options.console_two_point_target = parseDoubleList(
+          requireValue(argc, argv, index), 6, "console-two-point-target");
     } else if (argument == "--exit-policy") {
       const auto value = requireValue(argc, argv, index);
       if (value == "disable") {
@@ -1463,6 +1480,13 @@ Options parseOptions(int argc, char** argv) {
     throw std::invalid_argument(
         "kinematics-console receives targets from stdin, not command options");
   }
+  if (options.console_two_point_target &&
+      (options.mode != Mode::kinematics_console ||
+       options.kinematics_control_mode !=
+           KinematicsControlMode::position_velocity)) {
+    throw std::invalid_argument(
+        "console-two-point-target requires the POS_VEL kinematics console");
+  }
   return options;
 }
 
@@ -1495,16 +1519,258 @@ std::unique_ptr<wit::core::IMotorBackend> openHardware(
 
 void configureProfiles(wit::runtime::RuntimeCore& runtime, bool include_j7);
 
-int runRpcServer(const Options& options) {
+#ifdef WIT_WITH_PINOCCHIO
+std::unique_ptr<wit::pinocchio::PinocchioGravityModel> makeGravityModel(
+    const Options& options);
+
+// Stateful streamed POS_VEL filter shared by every external adapter.  It uses
+// the generated Panthera profile and the same WIT_control building blocks as
+// the commissioning console, so ROS2 does not carry a second set of gains.
+class StreamedPosVelController final {
+ public:
+  explicit StreamedPosVelController(const Options& options)
+      : profile_(wit::runtime::witPosVelCompensationProfile()),
+        gravity_model_(makeGravityModel(options)),
+        gravity_feedforward_(
+            {profile_.gravity_compliance_rad_per_nm,
+             profile_.gravity_maximum_offset_rad}),
+        tracking_(trackingConfig(profile_)),
+        started_(Clock::now()),
+        next_tracking_update_(started_) {
+    const auto joints = wit::runtime::witArmJointProfiles();
+    for (const auto& joint : joints) {
+      lower_limits_.push_back(joint.safety_limits.position_min);
+      upper_limits_.push_back(joint.safety_limits.position_max);
+    }
+    tracking_.reset(6);
+  }
+
+  std::vector<double> update(
+      const std::vector<double>& nominal,
+      const std::vector<double>& velocity_limits,
+      const std::vector<double>& actual,
+      const std::vector<double>& actual_velocity) {
+    if (nominal.size() != 6 || velocity_limits.size() != 6 ||
+        actual.size() != 6 || actual_velocity.size() != 6) {
+      throw std::invalid_argument("streamed POS_VEL axis layout is invalid");
+    }
+    const auto now = Clock::now();
+    const auto dt = last_update_.has_value()
+        ? std::chrono::duration<double>(now - *last_update_).count()
+        : 0.0;
+
+    std::vector<double> model_position(
+        gravity_model_->degreesOfFreedom(), 0.0);
+    std::copy(nominal.begin(), nominal.end(), model_position.begin());
+    const auto full_gravity = gravity_model_->gravity(model_position);
+    std::vector<double> arm_gravity(full_gravity.begin(), full_gravity.begin() + 6);
+    auto gravity_offset = gravity_feedforward_.compute(arm_gravity);
+    const auto startup_ramp = std::clamp(
+        std::chrono::duration<double>(now - started_).count(), 0.0, 1.0);
+    for (std::size_t index = 0; index < gravity_offset.size(); ++index) {
+      const auto start = profile_.fade_start_abs_position_rad[index];
+      const auto full = profile_.fade_full_abs_position_rad[index];
+      double blend = 1.0;
+      if (full > start) {
+        const auto u = std::clamp(
+            (std::abs(nominal[index]) - start) / (full - start), 0.0, 1.0);
+        const auto u2 = u * u;
+        const auto u3 = u2 * u;
+        blend = 10.0 * u3 - 15.0 * u3 * u + 6.0 * u3 * u2;
+      }
+      gravity_offset[index] *= blend * startup_ramp;
+    }
+
+    std::vector<double> base_command(6, 0.0);
+    for (std::size_t index = 0; index < 6; ++index) {
+      base_command[index] = nominal[index] + gravity_offset[index];
+    }
+
+    double maximum_target_speed = 0.0;
+    bool handoff = false;
+    if (last_nominal_.size() == 6 && dt > 0.0) {
+      for (std::size_t index = 0; index < 6; ++index) {
+        const auto delta = nominal[index] - last_nominal_[index];
+        maximum_target_speed = std::max(
+            maximum_target_speed, std::abs(delta) / dt);
+        // JointTrajectoryController initializes a new goal from encoder
+        // feedback. Under load that can differ from the previous wire hold.
+        // Preserve the composite wire command across that discontinuity.
+        const auto expected_step = std::max(
+            0.005, 2.0 * velocity_limits[index] * dt);
+        handoff = handoff || std::abs(delta) > expected_step;
+      }
+    }
+    if (handoff && last_command_.size() == 6) {
+      std::vector<double> carry(6, 0.0);
+      for (std::size_t index = 0; index < 6; ++index) {
+        carry[index] = last_command_[index] - base_command[index];
+      }
+      tracking_.reset(6);
+      tracking_.applySelectedDelta(
+          nominal, carry, lower_limits_, upper_limits_);
+    }
+
+    const auto maximum_feedback_speed = *std::max_element(
+        actual_velocity.begin(), actual_velocity.end(),
+        [](double left, double right) {
+          return std::abs(left) < std::abs(right);
+        });
+    if (profile_.continuous_tracking_enabled &&
+        maximum_target_speed <=
+            profile_.continuous_tracking_velocity_gate_rad_s &&
+        std::abs(maximum_feedback_speed) <=
+            profile_.continuous_tracking_velocity_gate_rad_s &&
+        now >= next_tracking_update_) {
+      tracking_.updateJointTracking(
+          nominal, actual, lower_limits_, upper_limits_);
+      const auto period = std::chrono::duration<double>(
+          1.0 / profile_.continuous_tracking_rate_hz);
+      next_tracking_update_ = now +
+          std::chrono::duration_cast<Clock::duration>(period);
+    }
+
+    auto command = base_command;
+    const auto& trim = tracking_.trim();
+    for (std::size_t index = 0; index < command.size(); ++index) {
+      command[index] = std::clamp(
+          command[index] + trim[index],
+          lower_limits_[index], upper_limits_[index]);
+    }
+    last_nominal_ = nominal;
+    last_command_ = command;
+    last_update_ = now;
+    return command;
+  }
+
+ private:
+  using Clock = std::chrono::steady_clock;
+
+  static wit::control::CartesianEndpointTrimConfig trackingConfig(
+      const wit::runtime::PosVelCompensationProfile& profile) {
+    std::vector<bool> enabled(6, false);
+    for (const auto motor_id : profile.continuous_tracking_motor_ids) {
+      enabled.at(static_cast<std::size_t>(motor_id - 1)) = true;
+    }
+    return {profile.continuous_tracking_gain,
+            profile.continuous_tracking_maximum_step_rad,
+            profile.continuous_tracking_maximum_total_rad,
+            0.0,
+            enabled,
+            profile.continuous_tracking_deadbands_rad};
+  }
+
+  const wit::runtime::PosVelCompensationProfile& profile_;
+  std::unique_ptr<wit::pinocchio::PinocchioGravityModel> gravity_model_;
+  wit::control::PosVelGravityFeedforward gravity_feedforward_;
+  wit::control::CartesianEndpointTrim tracking_;
+  std::vector<double> lower_limits_;
+  std::vector<double> upper_limits_;
+  std::vector<double> last_nominal_;
+  std::vector<double> last_command_;
+  Clock::time_point started_;
+  Clock::time_point next_tracking_update_;
+  std::optional<Clock::time_point> last_update_;
+};
+#endif
+
+#ifndef _WIN32
+class HardwareSessionLock final {
+ public:
+  explicit HardwareSessionLock(const char* kind) {
+    const auto path = std::filesystem::path("/tmp") /
+        ("witd-" + std::to_string(::getuid()) + "-" + kind + ".lock");
+    fd_ = ::open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd_ < 0) throw std::runtime_error("cannot open witd session lock");
+  }
+
+  ~HardwareSessionLock() { ::close(fd_); }
+  HardwareSessionLock(const HardwareSessionLock&) = delete;
+  HardwareSessionLock& operator=(const HardwareSessionLock&) = delete;
+
+  bool tryLock(int operation) {
+    if (::flock(fd_, operation | LOCK_NB) == 0) return true;
+    if (errno == EWOULDBLOCK || errno == EINTR) return false;
+    throw std::runtime_error("cannot acquire witd session lock");
+  }
+
+  void unlock() noexcept { (void)::flock(fd_, LOCK_UN); }
+
+ private:
+  int fd_{-1};
+};
+
+// The HT SDK scans the entire ACM prefix on startup and initializes the
+// board. Check visible owners before the SDK opens any of these ports.
+void checkHighTorqueSerialAvailability(const std::string& device_prefix) {
+  const auto is_board_port = [&device_prefix](const std::string& name) {
+    return name == device_prefix ||
+        (name.rfind(device_prefix, 0) == 0 &&
+         std::all_of(name.begin() + device_prefix.size(), name.end(),
+                     [](unsigned char ch) { return std::isdigit(ch); }));
+  };
+  const auto flags = std::filesystem::directory_options::skip_permission_denied;
+  bool found_port = false;
+  for (const auto& node : std::filesystem::directory_iterator("/dev", flags)) {
+    if (is_board_port(node.path().string())) {
+      found_port = true;
+      break;
+    }
+  }
+  if (!found_port) throw std::runtime_error("未找到 HT 通信板");
+  for (const auto& process : std::filesystem::directory_iterator("/proc", flags)) {
+    const auto pid = process.path().filename().string();
+    if (pid.empty() || !std::isdigit(static_cast<unsigned char>(pid.front()))) {
+      continue;
+    }
+    std::error_code error;
+    auto fd = std::filesystem::directory_iterator(
+        process.path() / "fd", flags, error);
+    const auto end = std::filesystem::directory_iterator{};
+    for (; !error && fd != end; fd.increment(error)) {
+      std::error_code read_error;
+      const auto target = std::filesystem::read_symlink(fd->path(), read_error);
+      if (!read_error && is_board_port(target.string())) {
+        throw std::runtime_error(
+            "HT 串口 " + target.string() + " 正被其他程序占用（PID " +
+            pid + "）。请先结束占用串口的控制会话");
+      }
+    }
+  }
+}
+#endif
+
+int runRpcServer(const Options& options,
+                 const std::function<bool()>& should_yield = {}) {
   if (options.rpc_port < 1 || options.rpc_port > 65535) {
     throw std::invalid_argument("rpc-port must be in range 1..65535");
   }
   const auto deployment = wit::runtime::witDeploymentProfile();
+  const bool observer = options.mode == Mode::monitor_disabled;
+  auto config = hardwareRuntimeConfig(deployment.control_rate_hz);
+  if (options.backend == "high_torque") {
+    config.idle_feedback_interval = std::chrono::milliseconds(100);
+  }
   wit::runtime::RuntimeCore runtime(
-      hardwareRuntimeConfig(deployment.control_rate_hz), openHardware(options));
+      config, openHardware(options));
   configureProfiles(runtime, true);
   runtime.start();
+#ifdef WIT_WITH_PINOCCHIO
+  std::optional<StreamedPosVelController> posvel_controller;
+  if (!observer) posvel_controller.emplace(options);
+  wit::runtime::WitdService service(
+      runtime, options.instance_id,
+      [&posvel_controller](
+          const std::vector<double>& nominal,
+          const std::vector<double>& velocity_limits,
+          const std::vector<double>& actual,
+          const std::vector<double>& actual_velocity) {
+        return posvel_controller->update(
+            nominal, velocity_limits, actual, actual_velocity);
+      });
+#else
   wit::runtime::WitdService service(runtime, options.instance_id);
+#endif
   wit::runtime::LocalRpcServer server(
       options.rpc_host, static_cast<std::uint16_t>(options.rpc_port));
   std::cout << "witd[" << options.instance_id << "] backend="
@@ -1513,12 +1779,16 @@ int runRpcServer(const Options& options) {
             << deployment.control_rate_hz << " Hz; RPC listening on "
             << options.rpc_host << ':' << options.rpc_port << "\n";
   server.serve(
-      [&service](std::uint64_t client_id, const std::string& request) {
+      [&service, observer](std::uint64_t client_id, const std::string& request) {
+        if (observer && request != "HELLO" && request != "TELEMETRY") {
+          return std::string(
+              "{\"ok\":false,\"error\":\"idle monitor only permits HELLO and TELEMETRY\"}");
+        }
         return service.handle(client_id, request);
       },
       [&service](std::uint64_t client_id) {
         service.clientDisconnected(client_id);
-      }, interrupted);
+      }, interrupted, should_yield);
   runtime.shutdown();
   return 0;
 }
@@ -1883,6 +2153,7 @@ bool runGravitySafeHome(
   exit_options.update_rate_hz = options.rate_hz;
   exit_options.disable_after = true;
   wit::runtime::ControlledExitExecutor executor(runtime);
+  std::cout << "正在保护回零，完成后失能。\n" << std::flush;
   const auto result = executor.returnHome(
       exit_options,
       [] { return termination_signals.load() >= 2; },
@@ -2069,8 +2340,10 @@ int runGravityTest(const Options& options) {
   const auto prepared = runtime.prepareGravityControl(
       std::chrono::milliseconds(options.probe_timeout_ms),
       auxiliary_motor_ids);
-  std::cout << "Pre-enable disabled feedback verified:\n";
-  printFeedback(prepared);
+  if (options.console_verbose) {
+    std::cout << "Pre-enable disabled feedback verified:\n";
+    printFeedback(prepared);
+  }
 
   std::ofstream log;
   std::optional<std::filesystem::path> log_path;
@@ -2088,10 +2361,9 @@ int runGravityTest(const Options& options) {
     read_only_server = std::make_unique<wit::runtime::LocalRpcServer>(
         options.rpc_host, static_cast<std::uint16_t>(options.rpc_port));
   }
-  std::cout << "Enabling selected motors at " << options.rate_hz << " Hz; "
-            << (log_path ? "CSV: " + log_path->string()
-                         : "CSV recording disabled")
-            << '\n';
+  if (log_path) {
+    std::cout << "CSV 记录文件：" << *log_path << '\n';
+  }
   auto enabled_motor_ids = options.motors;
   enabled_motor_ids.insert(
       enabled_motor_ids.end(), auxiliary_motor_ids.begin(),
@@ -2106,35 +2378,37 @@ int runGravityTest(const Options& options) {
   std::signal(SIGHUP, onSignal);
 #endif
   std::exception_ptr read_only_rpc_error;
+  std::atomic_bool stop_read_only_rpc{false};
   std::thread read_only_rpc_thread;
   if (read_only_server) {
     read_only_rpc_thread = std::thread([&] {
       try {
         read_only_server->serve(
             [&](std::uint64_t client_id, const std::string& request) {
-              if (request != "HELLO" && request != "SNAPSHOT") {
+              if (request != "HELLO" && request != "SNAPSHOT" &&
+                  request != "TELEMETRY") {
                 return std::string(
                     "{\"ok\":false,\"error\":"
-                    "\"gravity RPC permits only HELLO and SNAPSHOT\"}");
+                    "\"gravity RPC permits only HELLO, SNAPSHOT and TELEMETRY\"}");
               }
               return read_only_service->handle(client_id, request);
             },
             [&](std::uint64_t client_id) {
               read_only_service->clientDisconnected(client_id);
             },
-            interrupted);
+            stop_read_only_rpc);
       } catch (...) {
         read_only_rpc_error = std::current_exception();
         interrupted.store(true);
       }
     });
-    std::cout << "Gravity read-only RPC listening on "
-              << options.rpc_host << ':' << options.rpc_port
-              << " (HELLO/SNAPSHOT only).\n";
+    if (options.console_verbose) {
+      std::cout << "Gravity read-only RPC listening on "
+                << options.rpc_host << ':' << options.rpc_port << '\n';
+    }
   }
   const auto started = std::chrono::steady_clock::now();
-  std::cout << "Gravity control active; periodic terminal telemetry is "
-               "disabled. Enter q or press Ctrl+C for controlled exit.\n";
+  std::cout << "重力补偿运行中。输入 q 回车或按 Ctrl+C 退出。\n" << std::flush;
   auto next_log_flush = started + std::chrono::seconds(1);
   std::exception_ptr control_error;
   std::map<std::uint8_t, wit::runtime::RuntimeFeedback> last_feedback;
@@ -2186,9 +2460,6 @@ int runGravityTest(const Options& options) {
     control_error = std::current_exception();
   }
   interrupted.store(true);
-  if (read_only_rpc_thread.joinable()) {
-    read_only_rpc_thread.join();
-  }
   if (!control_error &&
       options.exit_policy == ExitPolicy::return_home &&
       runtime.state() == wit::runtime::RuntimeState::active &&
@@ -2207,6 +2478,8 @@ int runGravityTest(const Options& options) {
     }
   }
   runtime.shutdown();
+  stop_read_only_rpc.store(true);
+  if (read_only_rpc_thread.joinable()) read_only_rpc_thread.join();
   if (log_path) {
     log.flush();
   }
@@ -3796,6 +4069,18 @@ ConsoleMotionRequest consoleTargetRequest(
   target.target_rpy.reset();
   target.relative_xyz_explicit = false;
 
+  if (base.console_two_point_target) {
+    if (line == "1") {
+      target.joint_target = std::vector<double>(6, 0.0);
+    } else if (line == "2") {
+      target.joint_target = *base.console_two_point_target;
+    } else {
+      throw std::invalid_argument("请输入 1（原点）或 2（示教点）。");
+    }
+    request.options = std::move(target);
+    return request;
+  }
+
   std::istringstream input(line);
   std::string command;
   input >> command;
@@ -3904,35 +4189,45 @@ ConsoleMotionRequest consoleTargetRequest(
   return request;
 }
 
-void printKinematicsConsoleHelp() {
+void printKinematicsConsoleHelp(const Options& options) {
+  if (options.console_two_point_target) {
+    std::cout
+        << "\nPOS_VEL 两点测试\n"
+        << "  1      运动到关节原点并保持\n"
+        << "  2      运动到示教点并保持\n"
+        << "  state  查看当前关节和 TCP\n"
+        << "  q      "
+        << (options.safe_home_on_console_exit ? "回零后失能" : "失能")
+        << "并退出\n"
+        << "  stop   立即失能并退出\n\n";
+    return;
+  }
   std::cout
-      << "\nWIT interactive FK/IK commands:\n"
-      << "  state                         current joints and FK\n"
-      << "  j J1 J2 J3 J4 J5 J6          absolute joints [degrees]\n"
-      << "  movej J1 J2 J3 J4 J5 J6      explicit MoveJ [degrees]\n"
-      << "  J1 J2 J3 J4 J5 J6            same; bare 6 values are joints\n"
-      << "  jr J1 J2 J3 J4 J5 J6         absolute joints [radians]\n"
-      << "  x y z                         IK position [metres], keep orientation\n"
-      << "  p x y z                       IK position, keep orientation\n"
-      << "  p x y z roll pitch yaw        IK pose [metres, degrees]\n"
-      << "  d dx dy dz                    relative XYZ step [metres]\n"
-      << "  movel x y z [r p y]           straight TCP path [m, deg]\n"
-      << "  jog x|y|z DISTANCE            straight base-frame step [m]\n"
-      << "  g POSITION                    J7 gripper motor target [rad]\n"
-      << "  grasp                         J7 close toward 0 rad until contact\n"
-      << "  home                          slow minimum-jerk return to zero; keep enabled\n"
-      << "  help                          show this help\n"
-      << "  z                             safe-home, disable, return to upper menu\n"
-      << "  q                             safe-home, disable, exit the program\n"
-      << "  stop                          immediate disable and exit without motion\n"
-      << "  Ctrl+C                        first: safe-home and disable; second: immediate disable\n"
-      << "Each accepted target is previewed first. Type y before it moves.\n"
-      << "Absolute joint and IK targets may span the configured URDF range; "
-         "motion time is automatically extended to respect the joint "
-         "velocity limits.\n"
-      << "p/pose and d keep the compatible joint-space IK path. movel and "
-         "jog use prevalidated continuous IK on a straight Cartesian path; "
-         "jog steps remain <=20 mm.\n\n";
+      << "\n运动命令（输入后校验并执行）\n"
+      << "  movej J1 J2 J3 J4 J5 J6     关节目标（°），也可直接输入六个数\n"
+      << "  jr J1 J2 J3 J4 J5 J6        关节目标（rad）\n"
+      << "  p x y z [roll pitch yaw]    IK 点到点（m、°），省略姿态则保持当前姿态\n"
+      << "  movel x y z [roll pitch yaw] TCP 直线（m、°）\n"
+      << "  jog x|y|z 距离 / d dx dy dz 基座坐标点动 / 相对 IK（m，每步 ≤20 mm）\n"
+      << "  g 位置 / grasp              J7 夹爪位置（rad）/ 自动闭合\n"
+      << "  state / help                查看当前关节和 TCP / 显示帮助\n"
+      << "  home / z / q                 回零保持 / 返回上层 / 退出\n"
+      << "  stop                        立即失能并退出\n\n";
+}
+
+void printConsolePose(const char* label, const KinematicsPlan& plan) {
+  constexpr double degrees_per_radian = 180.0 / 3.14159265358979323846;
+  const auto rpy = rotationRpy(plan.target_pose.rotation);
+  std::cout << std::fixed << std::setprecision(2) << label << " J1–J6 [°]:";
+  for (const auto angle : plan.target) {
+    std::cout << ' ' << angle * degrees_per_radian;
+  }
+  const auto& xyz = plan.target_pose.translation;
+  std::cout << "\n  TCP XYZ [m]: " << std::setprecision(4) << xyz[0] << ' '
+            << xyz[1] << ' ' << xyz[2] << " | RPY [°]: "
+            << std::setprecision(2) << rpy[0] * degrees_per_radian << ' '
+            << rpy[1] * degrees_per_radian << ' '
+            << rpy[2] * degrees_per_radian << '\n';
 }
 
 int runKinematicsConsole(const Options& options) {
@@ -3944,6 +4239,7 @@ int runKinematicsConsole(const Options& options) {
   std::unique_ptr<wit::runtime::LocalRpcServer> read_only_server;
   std::exception_ptr read_only_rpc_error;
   std::atomic_bool read_only_rpc_failed{false};
+  std::atomic_bool stop_read_only_rpc{false};
   std::thread read_only_rpc_thread;
   // The arm trajectory still controls J1--J6 only, but J7 is configured and
   // probed here so a grasp workflow can command the gripper through the same
@@ -3960,14 +4256,16 @@ int runKinematicsConsole(const Options& options) {
     wit::pinocchio::PinocchioKinematicsModel kinematics(
         options.urdf_path, "tcp_link", 6);
     const auto initial_pose = kinematics.forward(initial);
-    std::cout << std::fixed << std::setprecision(6)
-              << "WIT interactive kinematics console\n"
-              << "  mode=" << kinematicsModeName(options.kinematics_control_mode)
-              << " rate=" << options.rate_hz << " Hz\n"
-              << "  current XYZ [m]=[" << initial_pose.translation[0] << ", "
-              << initial_pose.translation[1] << ", "
-              << initial_pose.translation[2] << "]\n";
-    if (options.posvel_cartesian_trim)
+    if (options.console_verbose) {
+      std::cout << std::fixed << std::setprecision(6)
+                << "WIT interactive kinematics console\n"
+                << "  mode=" << kinematicsModeName(options.kinematics_control_mode)
+                << " rate=" << options.rate_hz << " Hz\n"
+                << "  current XYZ [m]=[" << initial_pose.translation[0] << ", "
+                << initial_pose.translation[1] << ", "
+                << initial_pose.translation[2] << "]\n";
+    }
+    if (options.console_verbose && options.posvel_cartesian_trim)
     {
       std::cout
           << "  POS_VEL continuous tracking compensation: "
@@ -4041,10 +4339,12 @@ int runKinematicsConsole(const Options& options) {
               wit::control::PosVelGravityFeedforwardConfig{
                   posvel_profile.gravity_compliance_rad_per_nm,
                   posvel_profile.gravity_maximum_offset_rad});
-      std::cout
-          << "  POS_VEL Pinocchio gravity position feed-forward enabled\n";
+      if (options.console_verbose) {
+        std::cout
+            << "  POS_VEL Pinocchio gravity position feed-forward enabled\n";
+      }
     }
-    if (options.kinematics_control_mode ==
+    if (options.console_verbose && options.kinematics_control_mode ==
             KinematicsControlMode::position_velocity &&
         posvel_profile.endpoint_vertical_guard_enabled)
     {
@@ -4097,26 +4397,28 @@ int runKinematicsConsole(const Options& options) {
         try {
           read_only_server->serve(
               [&](std::uint64_t client_id, const std::string& request) {
-                if (request != "HELLO" && request != "SNAPSHOT") {
+                if (request != "HELLO" && request != "SNAPSHOT" &&
+                    request != "TELEMETRY") {
                   return std::string(
                       "{\"ok\":false,\"error\":"
-                      "\"kinematics RPC permits only HELLO and SNAPSHOT\"}");
+                      "\"kinematics RPC permits only HELLO, SNAPSHOT and TELEMETRY\"}");
                 }
                 return read_only_service->handle(client_id, request);
               },
               [&](std::uint64_t client_id) {
                 read_only_service->clientDisconnected(client_id);
               },
-              interrupted);
+              stop_read_only_rpc);
         } catch (...) {
           read_only_rpc_error = std::current_exception();
           read_only_rpc_failed.store(true);
           interrupted.store(true);
         }
       });
-      std::cout << "Kinematics read-only RPC listening on "
-                << options.rpc_host << ':' << options.rpc_port
-                << " (HELLO/SNAPSHOT only).\n";
+      if (options.console_verbose) {
+        std::cout << "Kinematics read-only RPC listening on "
+                  << options.rpc_host << ':' << options.rpc_port << '\n';
+      }
     }
     keep_heartbeat.store(true);
     heartbeat_thread = std::thread([&]()
@@ -4140,7 +4442,7 @@ int runKinematicsConsole(const Options& options) {
     runtime.activate(filteredEnableOrder(wit::runtime::witArmMotorIds()));
     const auto execution_started = std::chrono::steady_clock::now();
     const auto period = std::chrono::duration<double>(1.0 / options.rate_hz);
-    auto next_report = execution_started;
+    auto next_log_flush = execution_started;
     std::vector<int> last_mit_direction(6, 0);
     std::vector<double> applied_mit_direction_bias_nm(6, 0.0);
     std::vector<double> mit_hold_integral_nm(6, 0.0);
@@ -4435,20 +4737,22 @@ int runKinematicsConsole(const Options& options) {
               target_velocity = landing_sample.velocity;
               trajectory_complete = false;
             }
-            std::cout
-                << "POS_VEL endpoint vertical guard engaged: measured_z="
-                << std::fixed << std::setprecision(6)
-                << actual_pose.translation[2]
-                << " m, predicted_z=" << predicted_vertical_position
-                << " m, floor_z=" << endpoint_floor
-                << " m; constrained landing enabled";
-            if (vertical_guard_landing_transition.has_value())
-            {
-              std::cout << " (Ruckig " << std::setprecision(3)
-                        << vertical_guard_landing_transition->duration()
-                        << " s)";
+            if (options.console_verbose) {
+              std::cout
+                  << "POS_VEL endpoint vertical guard engaged: measured_z="
+                  << std::fixed << std::setprecision(6)
+                  << actual_pose.translation[2]
+                  << " m, predicted_z=" << predicted_vertical_position
+                  << " m, floor_z=" << endpoint_floor
+                  << " m; constrained landing enabled";
+              if (vertical_guard_landing_transition.has_value())
+              {
+                std::cout << " (Ruckig " << std::setprecision(3)
+                          << vertical_guard_landing_transition->duration()
+                          << " s)";
+              }
+              std::cout << ".\n";
             }
-            std::cout << ".\n";
           }
         }
         if (settle_pose != nullptr &&
@@ -4485,12 +4789,14 @@ int runKinematicsConsole(const Options& options) {
                 to, selected_delta,
                 lower_position_limits, upper_position_limits);
             stable_cycles = 0;
-            std::cout
-                << "Quantized TCP endpoint selected: predicted_position_error="
-                << std::fixed << std::setprecision(3)
-                << selection.position_error_m * 1000.0
-                << " mm, predicted_orientation_error="
-                << selection.orientation_error_rad << " rad\n";
+            if (options.console_verbose) {
+              std::cout
+                  << "Quantized TCP endpoint selected: predicted_position_error="
+                  << std::fixed << std::setprecision(3)
+                  << selection.position_error_m * 1000.0
+                  << " mm, predicted_orientation_error="
+                  << selection.orientation_error_rad << " rad\n";
+            }
           }
           else if (endpoint_tcp_error <= kEndpointPositionToleranceM)
           {
@@ -4702,25 +5008,9 @@ int runKinematicsConsole(const Options& options) {
             model_gravity, pre_integral_ff, mit_hold_integral_nm,
             command_torque_ff,
             gravity_config.torque_limits);
-        if (now >= next_report) {
-          std::cout << "t=" << std::fixed << std::setprecision(2)
-                    << execution_elapsed << "s " << phase
-                    << " max|qerr|=" << std::setprecision(4)
-                    << maximumPositionError(target, actual)
-                    << " rad XYZ=[" << actual_pose.translation[0] << ","
-                    << actual_pose.translation[1] << ","
-                    << actual_pose.translation[2] << "]";
-          if (tracking_compensation_active)
-          {
-            std::cout << " max|trim|="
-                      << maximumPositionError(
-                             std::vector<double>(6, 0.0),
-                             tracking_compensation.trim())
-                      << " rad";
-          }
-          std::cout << '\n';
+        if (now >= next_log_flush) {
           log.flush();
-          next_report = now + std::chrono::milliseconds(500);
+          next_log_flush = now + std::chrono::milliseconds(500);
         }
         if (settle_pose != nullptr) {
           const auto joint_error = maximumPositionError(to, actual);
@@ -4749,12 +5039,6 @@ int runKinematicsConsole(const Options& options) {
               endpoint_position_reached && maximum_speed <= 0.02;
           stable_cycles = settled ? stable_cycles + 1 : 0;
           if (stable_cycles >= required_stable_cycles) {
-            std::cout << "Target settled after " << std::fixed
-                      << std::setprecision(3) << phase_elapsed
-                      << " s: max|qerr|=" << joint_error
-                      << " rad, position_error=" << position_error * 1000.0
-                      << " mm, orientation_error=" << orientation_error
-                      << " rad\n";
             return true;
           }
         }
@@ -4832,7 +5116,8 @@ int runKinematicsConsole(const Options& options) {
     // POS_VEL and must explicitly recycle J7 enable once so the motor accepts
     // the mode change instead of continuing the old MIT contact hold.
     bool gripper_mit_hold = false;
-    printKinematicsConsoleHelp();
+    std::cout << "CSV 记录文件：" << log_path << '\n';
+    printKinematicsConsoleHelp(options);
     std::size_t command_index = 0;
     bool back_to_menu = false;
     bool normal_exit_requested = false;
@@ -4859,7 +5144,12 @@ int runKinematicsConsole(const Options& options) {
         break;
       }
       if (line == "help" || line == "h" || line == "?") {
-        printKinematicsConsoleHelp();
+        printKinematicsConsoleHelp(options);
+        continue;
+      }
+      if (options.console_two_point_target &&
+          line != "1" && line != "2" && line != "state" && line != "fk") {
+        std::cout << "请输入 1、2、state、help、q 或 stop。\n";
         continue;
       }
       if (line == "home") {
@@ -4891,7 +5181,7 @@ int runKinematicsConsole(const Options& options) {
         state_options.joint_target = joints;
         const auto state_plan = makeKinematicsPlan(
             state_options, kinematics, joints);
-        printKinematicsPlan(state_options, state_plan);
+        printConsolePose("当前", state_plan);
         const auto gripper_feedback = feedback.find(7);
         if (gripper_feedback != feedback.end()) {
           std::cout << "J7 gripper q="
@@ -5204,8 +5494,12 @@ int runKinematicsConsole(const Options& options) {
         {
           plan = makeKinematicsPlan(command_options, kinematics, start);
         }
-        printKinematicsPlan(command_options, plan);
-        if (sampled_joint_transition.has_value())
+        if (options.console_verbose) {
+          printKinematicsPlan(command_options, plan);
+        } else {
+          printConsolePose("目标", plan);
+        }
+        if (options.console_verbose && sampled_joint_transition.has_value())
         {
           const wit::control::CartesianLinearTransition cartesian_summary(
               kinematics.forward(commanded_hold), plan.requested_pose,
@@ -5220,23 +5514,16 @@ int runKinematicsConsole(const Options& options) {
                     << "  validated IK samples: "
                     << sampled_joint_transition->sampleCount() << '\n';
         }
-        else
+        else if (options.console_verbose)
         {
           std::cout << "  path: joint-space point-to-point (MoveJ)\n";
         }
-        std::cout << "  automatic move duration: " << std::fixed
-                  << std::setprecision(3) << command_duration << " s\n";
-        std::cout << "Execute this target? [y/N] " << std::flush;
-        std::string answer;
-        if (!waitConsoleLine(answer)) {
-          normal_exit_requested = !interrupted.load();
-          break;
-        }
-        if (answer != "y" && answer != "Y" && answer != "yes" &&
-            answer != "YES") {
-          std::cout << "Target cancelled; current hold remains active.\n";
-          continue;
-        }
+        std::cout << "  "
+                  << (sampled_joint_transition ? "MoveL 直线" : "MoveJ 点到点")
+                  << "，预计运动 " << std::fixed
+                  << std::setprecision(3) << command_duration << " s\n"
+                  << std::flush;
+        if (interrupted.load()) break;
 
         ++command_index;
         const auto prefix = "command_" + std::to_string(command_index);
@@ -5278,16 +5565,11 @@ int runKinematicsConsole(const Options& options) {
             nullptr,
             &command_vertical_guard_engaged);
         if (complete) commanded_hold = plan.target;
-        if (complete) {
+        if (complete && options.console_verbose) {
           const auto accuracy = measureEndpoint(
               kinematics, plan.target, plan.target_pose,
               runtime.feedbackSnapshot());
-          printEndpointAccuracy("Target acceptance", accuracy);
-          if (!endpointPassed(accuracy)) {
-            std::cout
-                << "Target did not meet precision acceptance; it remains "
-                   "held. Inspect the mechanism before another command.\n";
-          }
+          printEndpointAccuracy("到位结果", accuracy);
         }
       } catch (const std::exception& error) {
         std::cout << "Target rejected: " << error.what()
@@ -5320,6 +5602,7 @@ int runKinematicsConsole(const Options& options) {
     }
 
     interrupted.store(true);
+    stop_read_only_rpc.store(true);
     if (read_only_rpc_thread.joinable()) read_only_rpc_thread.join();
     keep_heartbeat.store(false);
     if (heartbeat_thread.joinable()) heartbeat_thread.join();
@@ -5336,6 +5619,7 @@ int runKinematicsConsole(const Options& options) {
     return back_to_menu ? 10 : 0;
   } catch (...) {
     interrupted.store(true);
+    stop_read_only_rpc.store(true);
     if (read_only_rpc_thread.joinable()) read_only_rpc_thread.join();
     keep_heartbeat.store(false);
     if (heartbeat_thread.joinable()) heartbeat_thread.join();
@@ -5375,14 +5659,62 @@ int main(int argc, char** argv) {
     if (options.mode == Mode::status || options.mode == Mode::self_test) {
       return runOffline(options);
     }
+    if (options.mode == Mode::fk_preview) {
+      return runFkPreview(options);
+    }
+#ifndef _WIN32
+    // Control sessions share these locks so existing multi-arm deployments
+    // can run in parallel. A standalone observer runs only while none own a
+    // bus, and releases it as soon as a control session requests ownership.
+    HardwareSessionLock priority("control-intent");
+    HardwareSessionLock hardware("hardware-session");
+    if (options.mode == Mode::monitor_disabled) {
+      if (options.backend != "high_torque") {
+        throw std::runtime_error("失能监测目前只支持 HT 的只读状态查询");
+      }
+      const auto deployment = wit::runtime::witDeploymentProfile();
+      if (options.device != deployment.device ||
+          options.vendor_config != deployment.vendor_config) {
+        throw std::runtime_error("失能监测须使用当前构建的 HT 通信配置");
+      }
+      const auto control_pending = [&priority] {
+        if (!priority.tryLock(LOCK_EX)) return true;
+        priority.unlock();
+        return false;
+      };
+      if (control_pending() || !hardware.tryLock(LOCK_EX) || control_pending()) {
+        return 2;
+      }
+      checkHighTorqueSerialAvailability(options.device);
+      if (control_pending()) return 2;
+      std::signal(SIGINT, onSignal);
+      std::signal(SIGTERM, onSignal);
+      return runRpcServer(options, control_pending);
+    }
+
+    const auto handoff_deadline = std::chrono::steady_clock::now() +
+                                  std::chrono::seconds(8);
+    while (true) {
+      if (priority.tryLock(LOCK_SH) && hardware.tryLock(LOCK_SH)) break;
+      if (std::chrono::steady_clock::now() >= handoff_deadline) {
+        throw std::runtime_error("等待失能监测释放串口超时");
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (options.backend == "high_torque") {
+      // 检查在失能监测完成交接之后运行，避免把正常交接误报为串口冲突。
+      checkHighTorqueSerialAvailability(options.device);
+    }
+#else
+    if (options.mode == Mode::monitor_disabled) {
+      throw std::runtime_error("失能监测需要 Linux");
+    }
+#endif
     if (options.mode == Mode::probe_disabled) {
       return runDisabledProbe(options);
     }
     if (options.mode == Mode::serve) {
       return runRpcServer(options);
-    }
-    if (options.mode == Mode::fk_preview) {
-      return runFkPreview(options);
     }
     if (options.mode == Mode::kinematics_test) {
       return runKinematicsTest(options);

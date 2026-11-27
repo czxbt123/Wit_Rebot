@@ -10,14 +10,23 @@
 
 namespace wit::pinocchio {
 
+// Select whether the first constructor argument is a path or an in-memory
+// robot_description document.  The latter lets ROS2/MoveIt reuse this exact
+// solver without copying the URDF to a temporary file.
+enum class UrdfSource {
+  file,
+  xml,
+};
+
 // Pinocchio FK/IK adapter. It contains no transport, motor, runtime or ROS
 // dependency and can therefore be reused by witd, ROS2 and offline tools.
 class PinocchioKinematicsModel final : public control::IKinematicsModel {
  public:
   PinocchioKinematicsModel(
-      const std::string& urdf_path,
+      const std::string& urdf,
       const std::string& end_frame,
-      std::size_t controlled_axes);
+      std::size_t controlled_axes,
+      UrdfSource source = UrdfSource::file);
   ~PinocchioKinematicsModel() override;
 
   PinocchioKinematicsModel(const PinocchioKinematicsModel&) = delete;

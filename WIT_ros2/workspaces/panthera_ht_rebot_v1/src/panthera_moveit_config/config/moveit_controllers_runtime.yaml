@@ -1,6 +1,8 @@
 trajectory_execution:
   allowed_execution_duration_scaling: 1.2
-  allowed_goal_duration_margin: 0.5
+  # 与 joint_trajectory_controller 的 goal_time=10 s 对齐，允许终点保持和
+  # 有界外层补偿完成收敛，避免 MoveIt 在控制器仍正常修正时提前取消轨迹。
+  allowed_goal_duration_margin: 12.0
   allowed_start_tolerance: 0.05
   execution_duration_monitoring: true
 

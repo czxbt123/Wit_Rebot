@@ -9,9 +9,6 @@ ROS_PYTHON="/usr/bin/python3"
 PRODUCT_ID="panthera_ht_rebot_v1"
 COMMANDER_PACKAGE="panthera_moveit_commander"
 EXAMPLE_NAMES=(
-  01_status_monitor
-  02_status_forward_kinematics
-  03_status_record_joint_trajectory
   04_run_move_home
   05_run_inverse_kinematics
   06_run_joint_position_velocity
@@ -20,12 +17,10 @@ EXAMPLE_NAMES=(
   09_run_quintic_zero_velocity_interpolation
   10_run_joint_sine_trajectory
   11_run_cartesian_sine_trajectory
-  12_run_gravity_friction_impedance_observer
   13_run_draw_circle
   14_run_draw_heart
   15_run_draw_text
   16_run_pick_red_cube
-  17_run_replay_joint_trajectory
 )
 
 usage() {
@@ -39,14 +34,19 @@ usage() {
   display   启动关节滑块和 RViz 模型显示
   moveit    启动 MockSystem、MoveIt 和 RViz（仿真规划执行）
   runtime   启动真实机械臂 MoveIt（需要先启动 witd --serve）
-  examples  列出整理后的可运行 C++ 示例
-  example   运行一个示例：example <名称> [ROS参数]
+  gravity   启动重力补偿菜单：gravity [free|damped|velocity_lock]
+  mit       启动现有 MIT 运动学控制台（Pinocchio FK/IK）
+  posvel    启动现有 POS_VEL 运动学控制台（Pinocchio FK/IK）
+  examples  列出可通过 ROS2 运行的应用 Demo
+  example   运行一个 Demo：example <名称> [ROS参数]
   help      显示本帮助
 
 示例：
   ./WIT_ros2/scripts/panthera_ht.sh build
   ./WIT_ros2/scripts/panthera_ht.sh moveit
-  ./WIT_ros2/scripts/panthera_ht.sh example 02_status_forward_kinematics
+  ./WIT_ros2/scripts/panthera_ht.sh gravity damped
+  ./WIT_ros2/scripts/panthera_ht.sh mit
+  ./WIT_ros2/scripts/panthera_ht.sh example 05_run_inverse_kinematics
 EOF
 }
 
@@ -62,6 +62,12 @@ setup_environment() {
   source "${ROS_SETUP}"
   set -u
   export PYTHONPATH="${REPOSITORY_ROOT}/WIT_ros2${PYTHONPATH:+:${PYTHONPATH}}"
+  export WIT_REBOT_ROOT="${REPOSITORY_ROOT}"
+  export WIT_EXPECTED_PRODUCT="PANTHERA_HT_V1"
+  if [[ -z "${WIT_PYTHON_EXECUTABLE:-}" &&
+    -x "${REPOSITORY_ROOT}/miniforge3/envs/wit-rebot/bin/python" ]]; then
+    export WIT_PYTHON_EXECUTABLE="${REPOSITORY_ROOT}/miniforge3/envs/wit-rebot/bin/python"
+  fi
   cd "${REPOSITORY_ROOT}"
 }
 
@@ -85,8 +91,7 @@ run_cli() {
   "${ROS_PYTHON}" -m wit_ros2 "$@"
 }
 
-run_entrypoint() {
-  local entrypoint="$1"
+acquire_product_lock() {
   local lock_root="${XDG_RUNTIME_DIR:-/tmp}"
   local lock_file="${lock_root}/wit_ros2_${PRODUCT_ID}.lock"
 
@@ -95,7 +100,11 @@ run_entrypoint() {
   if ! flock -n 9; then
     die "${PRODUCT_ID} 已有启动实例；请先在旧终端按 Ctrl+C"
   fi
+}
 
+run_entrypoint() {
+  local entrypoint="$1"
+  acquire_product_lock
   exec "${ROS_PYTHON}" -m wit_ros2 run \
     --product "${PRODUCT_ID}" \
     --entrypoint "${entrypoint}"
@@ -103,12 +112,7 @@ run_entrypoint() {
 
 list_examples() {
   cat <<'EOF'
-查看状态脚本（不主动执行机械臂轨迹）：
-  01_status_monitor
-  02_status_forward_kinematics
-  03_status_record_joint_trajectory
-
-运行脚本（会规划、执行或回放运动）：
+ROS2 应用 Demo（会规划并执行运动）：
   04_run_move_home
   05_run_inverse_kinematics
   06_run_joint_position_velocity
@@ -117,15 +121,12 @@ list_examples() {
   09_run_quintic_zero_velocity_interpolation
   10_run_joint_sine_trajectory
   11_run_cartesian_sine_trajectory
-  12_run_gravity_friction_impedance_observer
   13_run_draw_circle
   14_run_draw_heart
   15_run_draw_text
   16_run_pick_red_cube
-  17_run_replay_joint_trajectory
 
 运行前请在另一终端执行：panthera_ht.sh moveit
-查看状态：panthera_ht.sh example 01_status_monitor
 执行运动：panthera_ht.sh example 04_run_move_home
 EOF
 }
@@ -177,6 +178,21 @@ main() {
     display|moveit|runtime)
       setup_environment
       run_entrypoint "${command_name}"
+      ;;
+    gravity)
+      setup_workspace_environment
+      acquire_product_lock
+      local gravity_mode="${2:-menu}"
+      [[ "${gravity_mode}" == "menu" || "${gravity_mode}" == "free" ||
+        "${gravity_mode}" == "damped" ||
+        "${gravity_mode}" == "velocity_lock" ]] ||
+        die "重力模式必须是 menu、free、damped 或 velocity_lock"
+      exec ros2 launch wit_runtime_ros2_control gravity.launch.py mode:="${gravity_mode}"
+      ;;
+    mit|posvel)
+      setup_workspace_environment
+      acquire_product_lock
+      exec ros2 launch wit_runtime_ros2_control kinematics.launch.py mode:="${command_name}"
       ;;
     fake)
       setup_environment

@@ -10,10 +10,14 @@ import yaml
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY_ROOT = PACKAGE_ROOT.parent
 CONFIG_ROOT = PACKAGE_ROOT / "config"
+ACTIVE_CONFIG = REPOSITORY_ROOT / "configs" / "active.yaml"
 COMMON_WORKSPACE = PACKAGE_ROOT / "workspaces" / "common"
 COMMON_PACKAGES = (
     "wit_description_ros",
+    "wit_moveit_humble_compat",
+    "wit_pinocchio_moveit_plugin",
     "wit_runtime_ros2_control",
 )
 PREFERRED_PRODUCTS = ("panthera_ht_rebot_v1", "dm_rebot_v1")
@@ -27,6 +31,7 @@ class ProductSpec:
     robot_platform: str
     motor_variant: str
     motor_vendor: str
+    config_product: str
     ros_distro: str
     workspace: Path
     package_roles: dict[str, tuple[str, ...]]
@@ -44,6 +49,27 @@ def available_products() -> tuple[str, ...]:
     return tuple(preferred + sorted(discovered - set(preferred)))
 
 
+def active_product_id() -> str:
+    """Resolve the ROS product from the repository's single active profile."""
+    if not ACTIVE_CONFIG.is_file():
+        raise FileNotFoundError(f"找不到活动产品配置：{ACTIVE_CONFIG}")
+    raw = yaml.safe_load(ACTIVE_CONFIG.read_text(encoding="utf-8")) or {}
+    config_product = str(raw.get("product") or "").strip()
+    if not config_product:
+        raise ValueError(f"{ACTIVE_CONFIG} 缺少 product")
+    matches = [
+        product_id
+        for product_id in available_products()
+        if load_product(product_id).config_product == config_product
+    ]
+    if len(matches) != 1:
+        choices = ", ".join(matches) or "无"
+        raise ValueError(
+            f"活动产品 {config_product!r} 对应的ROS产品数量不是1：{choices}"
+        )
+    return matches[0]
+
+
 def load_product(product_id: str) -> ProductSpec:
     config_path = CONFIG_ROOT / f"{product_id}.yaml"
     if not config_path.is_file():
@@ -58,6 +84,7 @@ def load_product(product_id: str) -> ProductSpec:
         robot_platform=raw["robot_platform"],
         motor_variant=raw["motor_variant"],
         motor_vendor=raw["motor_vendor"],
+        config_product=raw["config_product"],
         ros_distro=raw["ros_distro"],
         workspace=PACKAGE_ROOT / raw["workspace"],
         package_roles={
@@ -92,6 +119,7 @@ def validate_product(product: ProductSpec) -> tuple[str, ...]:
     if not product.workspace.is_dir():
         return (f"工作区不存在：{product.workspace}",)
     discovered = discover_packages(product.workspace)
+    common_discovered = discover_packages(COMMON_WORKSPACE)
     expected = set(product.packages)
     actual = set(discovered)
     for name in sorted(expected - actual):
@@ -103,12 +131,14 @@ def validate_product(product: ProductSpec) -> tuple[str, ...]:
     for entrypoint, command in product.entrypoints.items():
         if len(command) < 4 or command[:2] != ("ros2", "launch"):
             errors.append(f"入口 {entrypoint} 不是标准 ros2 launch 命令")
-        elif command[2] not in expected:
+        elif command[2] not in expected and command[2] not in COMMON_PACKAGES:
             errors.append(f"入口 {entrypoint} 引用了未登记包：{command[2]}")
-        elif command[2] not in discovered:
+        elif command[2] not in discovered and command[2] not in common_discovered:
             errors.append(f"入口 {entrypoint} 对应的ROS包不存在：{command[2]}")
         else:
-            launch_file = discovered[command[2]] / "launch" / command[3]
+            package_root = discovered.get(command[2], common_discovered.get(command[2]))
+            assert package_root is not None
+            launch_file = package_root / "launch" / command[3]
             if not launch_file.is_file():
                 errors.append(f"入口 {entrypoint} 的Launch文件不存在：{launch_file}")
     return tuple(errors)

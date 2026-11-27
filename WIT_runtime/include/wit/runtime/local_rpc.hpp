@@ -18,7 +18,8 @@ class LocalRpcServer final {
   LocalRpcServer(std::string host, std::uint16_t port);
   void serve(const Handler& handler,
              const DisconnectHandler& on_disconnect,
-             const std::atomic_bool& stop_requested);
+             const std::atomic_bool& stop_requested,
+             const std::function<bool()>& should_yield = {});
 
  private:
   std::string host_;

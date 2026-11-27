@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cmath>
 #include <cstring>
@@ -66,6 +67,11 @@ hardware_interface::CallbackReturn RuntimeSystem::on_init(
     if (gripper_velocity != info_.hardware_parameters.end()) {
       gripper_velocity_limit_ = std::stod(gripper_velocity->second);
     }
+    const auto safe_home_velocity =
+      info_.hardware_parameters.find("safe_home_velocity_limit");
+    if (safe_home_velocity != info_.hardware_parameters.end()) {
+      safe_home_velocity_limit_ = std::stod(safe_home_velocity->second);
+    }
   } catch (const std::exception & error) {
     RCLCPP_ERROR(rclcpp::get_logger(kLogger), "Invalid runtime parameters: %s", error.what());
     return hardware_interface::CallbackReturn::ERROR;
@@ -75,6 +81,8 @@ hardware_interface::CallbackReturn RuntimeSystem::on_init(
     port_ <= 0 || port_ > 65535 ||
     !std::isfinite(velocity_limit_) || velocity_limit_ <= 0.0 ||
     !std::isfinite(gripper_velocity_limit_) || gripper_velocity_limit_ <= 0.0 ||
+    !std::isfinite(safe_home_velocity_limit_) || safe_home_velocity_limit_ < 0.05 ||
+    safe_home_velocity_limit_ > 1.0 ||
     info_.joints.empty() || info_.joints.size() > 7)
   {
     RCLCPP_ERROR(
@@ -199,9 +207,30 @@ hardware_interface::CallbackReturn RuntimeSystem::on_deactivate(
   const rclcpp_lifecycle::State &)
 {
   std::string response;
-  request("EXIT disable", response, false);
+  // A normal controller-manager shutdown must never drop an elevated arm.
+  // witd keeps ownership while it executes a synchronized minimum-jerk
+  // return, verifies the final feedback, and only then disables J1..J7.
+  // The normal 1 s RPC timeout remains in force for the realtime read/write
+  // path.  Only the deliberate blocking home transition gets a longer wait.
+  timeval home_timeout{};
+  home_timeout.tv_sec = 45;
+  ::setsockopt(
+    socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &home_timeout, sizeof(home_timeout));
+  std::ostringstream command;
+  command << std::setprecision(12) << "EXIT home " << safe_home_velocity_limit_;
+  const bool homed = request(command.str(), response, true);
+  if (!homed) {
+    RCLCPP_ERROR(
+      rclcpp::get_logger(kLogger),
+      "Safe-home failed during ros2_control shutdown; witd disconnect safety will disable motors");
+  } else {
+    RCLCPP_INFO(
+      rclcpp::get_logger(kLogger),
+      "Safe-home completed; witd disabled the arm after verified return");
+  }
   close_runtime();
-  return hardware_interface::CallbackReturn::SUCCESS;
+  return homed ? hardware_interface::CallbackReturn::SUCCESS :
+         hardware_interface::CallbackReturn::ERROR;
 }
 
 hardware_interface::return_type RuntimeSystem::read(
@@ -222,9 +251,34 @@ hardware_interface::return_type RuntimeSystem::write(
     if (!std::isfinite(command_positions_[index])) {
       command_positions_[index] = state_positions_[index];
     }
+  }
+
+  // J1..J6 are sent as one atomic streamed sample. witd owns the shared,
+  // profile-generated gravity feed-forward and tracking compensation; ROS2
+  // contributes only the nominal MoveIt trajectory.
+  if (info_.joints.size() >= 6 &&
+      std::equal(motor_ids_.begin(), motor_ids_.begin() + 6,
+        std::array<int, 6>{1, 2, 3, 4, 5, 6}.begin())) {
+    if (!send_arm_positions()) {
+      close_runtime();
+      return hardware_interface::return_type::ERROR;
+    }
+    for (std::size_t index = 0; index < 6; ++index) {
+      last_sent_positions_[index] = command_positions_[index];
+    }
+  } else {
+    RCLCPP_ERROR(
+      rclcpp::get_logger(kLogger),
+      "RuntimeSystem requires J1..J6 in canonical motor order");
+    close_runtime();
+    return hardware_interface::return_type::ERROR;
+  }
+
+  // J7 remains an independent gripper command and is not part of arm gravity
+  // or tracking compensation.
+  for (std::size_t index = 6; index < info_.joints.size(); ++index) {
     if (!std::isfinite(last_sent_positions_[index]) ||
-      std::abs(command_positions_[index] - last_sent_positions_[index]) > 1e-9)
-    {
+      std::abs(command_positions_[index] - last_sent_positions_[index]) > 1e-9) {
       if (!send_position(index, command_positions_[index])) {
         close_runtime();
         return hardware_interface::return_type::ERROR;
@@ -369,6 +423,22 @@ bool RuntimeSystem::send_position(std::size_t joint_index, double position)
   command << std::setprecision(17)
           << "MOVE " << motor_ids_[joint_index] << " pos_vel " << motor_position
           << " 0 " << joint_velocity_limits_[joint_index] << " 0 0 0";
+  std::string response;
+  return request(command.str(), response);
+}
+
+bool RuntimeSystem::send_arm_positions()
+{
+  std::ostringstream command;
+  command << std::setprecision(17) << "MOVE_ARM_POSVEL";
+  for (std::size_t index = 0; index < 6; ++index) {
+    const double motor_position =
+      command_positions_[index] / position_scales_[index] + position_offsets_[index];
+    command << ' ' << motor_position;
+  }
+  for (std::size_t index = 0; index < 6; ++index) {
+    command << ' ' << joint_velocity_limits_[index];
+  }
   std::string response;
   return request(command.str(), response);
 }

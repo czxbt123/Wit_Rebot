@@ -17,7 +17,7 @@ console:
       settle_s: 1
       settle_timeout_s: 3.0
       safe_home_on_exit: true
-      safe_home_velocity_limit_rad_s: 0.5
+      safe_home_velocity_limit_rad_s: 1.0
       # POS_VEL第二参数是驱动器内部追赶目标时的最大速度。快速档采用
       # HT公开的1.0 rad/s整机上限；轨迹本身仍由Ruckig限制加速度和jerk。
       joint_velocity_limits_rad_s: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]

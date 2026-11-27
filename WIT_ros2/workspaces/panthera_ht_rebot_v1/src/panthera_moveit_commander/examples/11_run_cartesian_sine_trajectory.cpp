@@ -12,12 +12,34 @@
 #include <rclcpp/executors.hpp>
 #include <cmath>
 #include <chrono>
+#include <csignal>
+#include <cstdint>
 #include <thread>
 #include <vector>
 
+namespace
+{
+
+volatile std::sig_atomic_t stop_requested = 0;
+
+void requestStop(int)
+{
+  stop_requested = 1;
+}
+
+bool stopRequested()
+{
+  return stop_requested != 0;
+}
+
+}  // namespace
+
 int main(int argc, char ** argv)
 {
-  rclcpp::init(argc, argv);
+  rclcpp::init(
+    argc, argv, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
+  const auto old_sigint = std::signal(SIGINT, requestStop);
+  const auto old_sigterm = std::signal(SIGTERM, requestStop);
 
   rclcpp::NodeOptions node_options;
   node_options.automatically_declare_parameters_from_overrides(true);
@@ -29,6 +51,17 @@ int main(int argc, char ** argv)
 
   std::thread executor_thread([&executor]() {executor.spin();});
 
+  auto finish = [&](int result) {
+      executor.cancel();
+      if (executor_thread.joinable()) {
+        executor_thread.join();
+      }
+      rclcpp::shutdown();
+      std::signal(SIGINT, old_sigint);
+      std::signal(SIGTERM, old_sigterm);
+      return result;
+    };
+
   RCLCPP_INFO(node->get_logger(), "Waiting for MoveIt connections...");
   rclcpp::sleep_for(std::chrono::seconds(3));
 
@@ -37,10 +70,20 @@ int main(int argc, char ** argv)
   arm.setMaxAccelerationScalingFactor(0.3);
 
   // ========== 正弦轨迹参数 ==========
-  const double amplitude = 0.03;        // 振幅：3cm
-  const int num_cycles = 100;           // 循环次数
-  const int num_points = 30;            // 每个周期的点数
-  const double wave_length = 0.08;      // 波长：8cm
+  double amplitude = 0.03;              // 振幅：3cm
+  std::int64_t num_cycles = 2;           // 默认只执行一个往返
+  std::int64_t num_points = 30;          // 每个周期的点数
+  double wave_length = 0.08;             // 波长：8cm
+  node->get_parameter_or("amplitude", amplitude, amplitude);
+  node->get_parameter_or("cycles", num_cycles, num_cycles);
+  node->get_parameter_or("points_per_cycle", num_points, num_points);
+  node->get_parameter_or("wave_length", wave_length, wave_length);
+  if (amplitude <= 0.0 || amplitude > 0.10 || num_cycles < 1 || num_cycles > 100 ||
+    num_points < 5 || num_points > 500 || wave_length <= 0.0 || wave_length > 0.30)
+  {
+    RCLCPP_ERROR(node->get_logger(), "Invalid Cartesian sine trajectory parameters");
+    return finish(1);
+  }
 
   // 定义斜线方向（单位向量）
   const double direction_angle = M_PI / 6.0;    // 30度
@@ -56,7 +99,8 @@ int main(int argc, char ** argv)
   RCLCPP_INFO(node->get_logger(), "========== 笛卡尔空间正弦轨迹 ==========");
   RCLCPP_INFO(node->get_logger(), "振幅: %.3f m", amplitude);
   RCLCPP_INFO(node->get_logger(), "波长: %.3f m", wave_length);
-  RCLCPP_INFO(node->get_logger(), "循环次数: %d", num_cycles);
+  RCLCPP_INFO(
+    node->get_logger(), "循环次数: %ld", static_cast<long>(num_cycles));
   RCLCPP_INFO(node->get_logger(), "方向: 斜向（角度=%.1f度）", direction_angle * 180.0 / M_PI);
   RCLCPP_INFO(node->get_logger(), "模式: 往复运动（画过去再画回来）");
   RCLCPP_INFO(node->get_logger(), "========================================");
@@ -68,13 +112,15 @@ int main(int argc, char ** argv)
 
   moveit::planning_interface::MoveGroupInterface::Plan plan;
   if (arm.plan(plan) == moveit::core::MoveItErrorCode::SUCCESS) {
-    arm.execute(plan);
+    if (arm.execute(plan) != moveit::core::MoveItErrorCode::SUCCESS) {
+      RCLCPP_ERROR(node->get_logger(), "Failed to execute the initial-position plan");
+      return finish(1);
+    }
     RCLCPP_INFO(node->get_logger(), "到达初始位置");
     rclcpp::sleep_for(std::chrono::seconds(1));
   } else {
     RCLCPP_ERROR(node->get_logger(), "Failed to plan to initial position");
-    rclcpp::shutdown();
-    return 1;
+    return finish(1);
   }
 
   // Step 2: 获取并保存起始状态
@@ -86,14 +132,12 @@ int main(int argc, char ** argv)
   const moveit::core::JointModelGroup * joint_model_group = robot_model->getJointModelGroup("arm");
   if (!joint_model_group) {
     RCLCPP_ERROR(node->get_logger(), "Failed to get joint model group 'arm'");
-    rclcpp::shutdown();
-    return 1;
+    return finish(1);
   }
 
   if (!robot_state.setToDefaultValues(joint_model_group, "pose1")) {
     RCLCPP_ERROR(node->get_logger(), "Failed to set robot state to pose1");
-    rclcpp::shutdown();
-    return 1;
+    return finish(1);
   }
 
   const std::string & end_effector_link = arm.getEndEffectorLink();
@@ -125,7 +169,7 @@ int main(int argc, char ** argv)
   int wave_count = 0;
   bool forward = true;
 
-  while (rclcpp::ok() && wave_count < num_cycles) {
+  while (!stopRequested() && wave_count < num_cycles) {
     wave_count++;
     RCLCPP_INFO(
       node->get_logger(), "========== 绘制正弦波 #%d (%s) ==========",
@@ -140,7 +184,10 @@ int main(int argc, char ** argv)
 
       moveit::planning_interface::MoveGroupInterface::Plan return_plan;
       if (arm.plan(return_plan) == moveit::core::MoveItErrorCode::SUCCESS) {
-        arm.execute(return_plan);
+        if (arm.execute(return_plan) != moveit::core::MoveItErrorCode::SUCCESS) {
+          RCLCPP_ERROR(node->get_logger(), "Failed to execute the return-to-start plan");
+          break;
+        }
         RCLCPP_INFO(node->get_logger(), "已返回起点");
         rclcpp::sleep_for(std::chrono::milliseconds(200));
       } else {
@@ -153,7 +200,7 @@ int main(int argc, char ** argv)
     // 生成正弦曲线路点
     std::vector<geometry_msgs::msg::Pose> waypoints;
 
-    for (int i = 0; i <= num_points; ++i) {
+    for (std::int64_t i = 0; i <= num_points; ++i) {
       double t = static_cast<double>(i) / num_points;        // 0到1
       double distance = t * wave_length;        // 沿方向移动的距离
 
@@ -233,10 +280,24 @@ int main(int argc, char ** argv)
   }
 
   RCLCPP_INFO(node->get_logger(), "停止绘制正弦曲线。总共绘制了 %d 个波形", wave_count);
-
-  executor.cancel();
-  executor_thread.join();
-
-  rclcpp::shutdown();
-  return 0;
+  int result = 0;
+  if (stopRequested()) {
+    // Finish the current blocking segment, return through MoveIt, and leave
+    // final safe-home/disable ownership to WIT_runtime when the stack stops.
+    RCLCPP_WARN(node->get_logger(), "Interrupt requested; returning to home before exit");
+    arm.stop();
+    arm.setStartStateToCurrentState();
+    arm.setNamedTarget("home");
+    moveit::planning_interface::MoveGroupInterface::Plan home_plan;
+    if (arm.plan(home_plan) != moveit::core::MoveItErrorCode::SUCCESS ||
+      arm.execute(home_plan) != moveit::core::MoveItErrorCode::SUCCESS)
+    {
+      RCLCPP_ERROR(node->get_logger(), "Failed to return home after interrupt");
+      result = 1;
+    } else {
+      RCLCPP_INFO(node->get_logger(), "Arm returned home after interrupt");
+      result = 130;
+    }
+  }
+  return finish(result);
 }

@@ -40,9 +40,9 @@ pick_place:
     pick_tcp_rpy: [0.0, 0.7854, 0.0]
     place_tcp_rpy: [0.0, 0.7854, 0.0]
     object_dimensions: [0.03, 0.03, 0.06]
-    attached_link_name: gripper_tcp
+    attached_link_name: tcp_link
     touch_links:
-      - end_link
-      - gripper_tcp
+      - link6
+      - tcp_link
       - finger_left_link
       - finger_right_link

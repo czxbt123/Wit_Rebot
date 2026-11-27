@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <vector>
 
@@ -20,8 +22,20 @@ int main() {
 
   wit::pinocchio::PinocchioKinematicsModel kinematics(
       WIT_TEST_URDF_PATH, "tcp_link", 6);
+  std::ifstream urdf_stream(WIT_TEST_URDF_PATH);
+  assert(urdf_stream.good());
+  const std::string urdf_xml{
+      std::istreambuf_iterator<char>(urdf_stream),
+      std::istreambuf_iterator<char>()};
+  wit::pinocchio::PinocchioKinematicsModel xml_kinematics(
+      urdf_xml, "tcp_link", 6, wit::pinocchio::UrdfSource::xml);
   const std::vector<double> seed{0.0, -0.5, -1.0, 0.0, 0.0, 0.0};
   const auto start_pose = kinematics.forward(seed);
+  const auto xml_start_pose = xml_kinematics.forward(seed);
+  for (std::size_t index = 0; index < 3; ++index) {
+    assert(std::abs(start_pose.translation[index] -
+                    xml_start_pose.translation[index]) < 1e-12);
+  }
   const auto jacobian = kinematics.jacobian(seed);
   assert(jacobian.columns == 6);
   assert(jacobian.values.size() == 36);

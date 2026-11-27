@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:macro name="panthera_runtime_ros2_control"
-    params="name host:=127.0.0.1 port:=8765 velocity_limit:=0.5 gripper_velocity_limit:=1.0 gripper_joint_closed:=0.0 gripper_joint_open:=0.04">
+    params="name host:=127.0.0.1 port:=8765 velocity_limit:=0.5 gripper_velocity_limit:=1.0 safe_home_velocity_limit:=0.3 gripper_joint_closed:=0.0 gripper_joint_open:=0.04">
     <ros2_control name="${name}" type="system">
       <hardware>
         <plugin>wit_runtime_ros2_control/RuntimeSystem</plugin>
@@ -9,6 +9,7 @@
         <param name="port">${port}</param>
         <param name="velocity_limit">${velocity_limit}</param>
         <param name="gripper_velocity_limit">${gripper_velocity_limit}</param>
+        <param name="safe_home_velocity_limit">${safe_home_velocity_limit}</param>
       </hardware>
       <xacro:macro name="runtime_arm_joint" params="joint_name motor_id">
         <joint name="${joint_name}">

@@ -40,6 +40,7 @@ private:
   bool request(const std::string & command, std::string & response, bool log_error = true);
   bool validate_handshake();
   bool update_state(const std::string & response);
+  bool send_arm_positions();
   bool send_position(std::size_t joint_index, double position);
   static bool response_ok(const std::string & response);
   static bool parse_string(
@@ -52,6 +53,7 @@ private:
   int socket_fd_{-1};
   double velocity_limit_{0.5};
   double gripper_velocity_limit_{1.0};
+  double safe_home_velocity_limit_{0.3};
   std::string receive_buffer_;
 
   std::vector<int> motor_ids_;
@@ -64,6 +66,7 @@ private:
   std::vector<double> state_positions_;
   std::vector<double> state_velocities_;
   std::vector<double> state_efforts_;
+
 };
 
 }  // namespace wit_runtime_ros2_control

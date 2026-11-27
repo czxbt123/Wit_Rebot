@@ -50,6 +50,7 @@ void RuntimeCore::start() {
       throw std::runtime_error("hardware mode requires an open motor backend");
     }
     state_ = RuntimeState::ready;
+    next_idle_feedback_request_ = Clock::time_point{};
     fault_.clear();
   }
   try {
@@ -616,7 +617,24 @@ void RuntimeCore::tickLocked(Clock::time_point now) noexcept {
 void RuntimeCore::runControlCycle(Clock::time_point now) noexcept {
   std::lock_guard<std::mutex> lock(mutex_);
   tickLocked(now);
-  if (!isCommandingState(state_) || !hardware_) {
+  if (!hardware_) {
+    return;
+  }
+  if (!isCommandingState(state_)) {
+    if (state_ == RuntimeState::ready && config_.idle_feedback_interval.count() > 0 &&
+        hardware_->isOpen()) {
+      try {
+        if (now >= next_idle_feedback_request_) {
+          next_idle_feedback_request_ = now + config_.idle_feedback_interval;
+          hardware_->requestFeedback();
+        }
+        drainFeedbackLocked(now);
+      } catch (const std::exception& error) {
+        enterFaultLocked(std::string("idle feedback failed: ") + error.what());
+      } catch (...) {
+        enterFaultLocked("idle feedback failed");
+      }
+    }
     return;
   }
   try {

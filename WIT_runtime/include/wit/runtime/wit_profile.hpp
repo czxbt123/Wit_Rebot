@@ -64,6 +64,18 @@ struct PosVelCompensationProfile {
   std::vector<double> fade_full_abs_position_rad;
   std::vector<double> gravity_compliance_rad_per_nm;
   std::vector<double> gravity_maximum_offset_rad;
+  // Shared streaming outer loop. Commissioning and ROS2 both consume these
+  // generated values so there is only one tuned POS_VEL parameter source.
+  bool continuous_tracking_enabled{false};
+  std::vector<std::uint8_t> continuous_tracking_motor_ids;
+  double continuous_tracking_rate_hz{200.0};
+  double continuous_tracking_gain{0.01};
+  double continuous_tracking_maximum_step_rad{0.0001};
+  double continuous_tracking_maximum_total_rad{0.1};
+  std::vector<double> continuous_tracking_deadbands_rad;
+  double continuous_tracking_delay_s{0.0};
+  double continuous_tracking_start_fraction{0.0};
+  double continuous_tracking_velocity_gate_rad_s{0.05};
   bool quantized_endpoint_enabled{false};
   std::vector<double> feedback_quantum_rad;
   int quantized_search_radius_counts{1};

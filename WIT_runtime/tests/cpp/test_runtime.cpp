@@ -254,6 +254,19 @@ int main() {
          std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_posvel.fade_full_abs_position_rad ==
          std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
+  assert(production_posvel.continuous_tracking_enabled == !dm_profile);
+  if (!dm_profile) {
+    assert(production_posvel.continuous_tracking_motor_ids ==
+           std::vector<std::uint8_t>({1, 2, 3, 4, 5, 6}));
+    assert(production_posvel.continuous_tracking_rate_hz == 200.0);
+    assert(production_posvel.continuous_tracking_gain == 0.01);
+    assert(production_posvel.continuous_tracking_maximum_step_rad == 0.0001);
+    assert(production_posvel.continuous_tracking_maximum_total_rad == 0.1);
+    assert(production_posvel.continuous_tracking_deadbands_rad ==
+           std::vector<double>({0.0007, 0.0005, 0.0007,
+                                0.0007, 0.0005, 0.0007}));
+    assert(production_posvel.continuous_tracking_velocity_gate_rad_s == 0.05);
+  }
 
   runtime::RuntimeCore gated({false, std::chrono::milliseconds(150), 200.0});
   gated.start();
@@ -421,6 +434,9 @@ int main() {
   assert(service_runtime.state() == runtime::RuntimeState::active);
   assert(service.handle(2, "MOVE 4 pos_vel 0.2 0 0.2 0 0 0")
              .find("another local client") != std::string::npos);
+  const auto reported = service.handle(2, "TELEMETRY");
+  assert(reported.find("\"motor_id\":4") != std::string::npos);
+  assert(reported.find("\"feedback_age_ms\":") != std::string::npos);
   service.clientDisconnected(2);
   assert(service_runtime.state() == runtime::RuntimeState::active);
   assert(service.handle(1, "EXIT disable").find("\"ok\":true") !=
@@ -428,6 +444,33 @@ int main() {
   assert(service_runtime.state() == runtime::RuntimeState::ready);
   service.clientDisconnected(1);
   service_runtime.shutdown();
+
+  // A disabled session accepts passive feedback and never sends motion.
+  auto idle_fake = std::make_unique<FakeTransport>();
+  auto* idle_view = idle_fake.get();
+  idle_view->replies.push_back(feedbackFrame(4, 0, 0.2, limits));
+  runtime::RuntimeConfig idle_config;
+  idle_config.hardware_enabled = true;
+  idle_config.idle_feedback_interval = std::chrono::milliseconds(100);
+  runtime::RuntimeCore idle_runtime(
+      idle_config, std::make_unique<core::DmMotorClient>(std::move(idle_fake)));
+  idle_runtime.configureJoint(4, 0x14, limits, generic_safety);
+  idle_runtime.start();
+  const auto idle_deadline = std::chrono::steady_clock::now() +
+                             std::chrono::milliseconds(250);
+  while (idle_runtime.feedbackSnapshot().empty() &&
+         std::chrono::steady_clock::now() < idle_deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  runtime::WitdService idle_service(idle_runtime);
+  const auto idle_snapshot = idle_service.handle(2, "TELEMETRY");
+  if (idle_snapshot.find("\"state\":\"ready\"") == std::string::npos ||
+      idle_snapshot.find("\"status_code\":0") == std::string::npos ||
+      idle_snapshot.find("\"enabled_hint\":true") != std::string::npos ||
+      !idle_view->snapshot().empty()) {
+    throw std::runtime_error("idle monitoring must read without enabling or sending motion");
+  }
+  idle_runtime.shutdown();
 
   auto watchdog_fake = std::make_unique<FakeTransport>();
   auto* watchdog_view = watchdog_fake.get();
@@ -444,12 +487,19 @@ int main() {
   assert(watched.state() == runtime::RuntimeState::transitioning);
   const auto deadline = std::chrono::steady_clock::now() +
                         std::chrono::milliseconds(250);
+  runtime::WitdService watch_view(watched);
   while (watched.state() != runtime::RuntimeState::fault &&
          std::chrono::steady_clock::now() < deadline) {
+    if (watch_view.handle(2, "TELEMETRY").find("\"ok\":true") ==
+        std::string::npos) {
+      throw std::runtime_error("passive telemetry request failed");
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
-  assert(watched.state() == runtime::RuntimeState::fault);
-  assert(watched.fault() == "command watchdog expired");
+  if (watched.state() != runtime::RuntimeState::fault ||
+      watched.fault() != "command watchdog expired") {
+    throw std::runtime_error("telemetry must not prevent watchdog expiry");
+  }
   const auto watchdog_frames = watchdog_view->snapshot();
   assert(watchdog_frames[watchdog_frames.size() - 1].arbitration_id == 4);
   watched.shutdown();

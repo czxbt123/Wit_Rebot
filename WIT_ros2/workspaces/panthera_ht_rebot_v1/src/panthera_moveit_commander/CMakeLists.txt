@@ -15,8 +15,6 @@ find_package(Freetype REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
 find_package(moveit_ros_planning_interface REQUIRED)
-find_package(example_interfaces REQUIRED)
-find_package(panthera_interfaces REQUIRED)
 find_package(control_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -27,7 +25,7 @@ add_executable(11_run_cartesian_sine_trajectory examples/11_run_cartesian_sine_t
 target_link_libraries(11_run_cartesian_sine_trajectory PRIVATE ${rclcpp_TARGETS} ${moveit_ros_planning_interface_TARGETS})
 
 add_executable(13_run_draw_circle examples/13_run_draw_circle.cpp)
-target_link_libraries(13_run_draw_circle PRIVATE ${rclcpp_TARGETS} ${moveit_ros_planning_interface_TARGETS} ${example_interfaces_TARGETS})
+target_link_libraries(13_run_draw_circle PRIVATE ${rclcpp_TARGETS} ${moveit_ros_planning_interface_TARGETS})
 
 add_executable(16_run_pick_red_cube examples/16_run_pick_red_cube.cpp)
 target_link_libraries(16_run_pick_red_cube PRIVATE
@@ -66,18 +64,13 @@ ament_target_dependencies(panthera_example_support
   trajectory_msgs)
 
 set(PANTHERA_CONTROL_EXAMPLES
-  01_status_monitor
-  02_status_forward_kinematics
-  03_status_record_joint_trajectory
   04_run_move_home
   05_run_inverse_kinematics
   06_run_joint_position_velocity
   07_run_synchronized_joint_arrival
   08_run_cartesian_position_velocity
   09_run_quintic_zero_velocity_interpolation
-  10_run_joint_sine_trajectory
-  12_run_gravity_friction_impedance_observer
-  17_run_replay_joint_trajectory)
+  10_run_joint_sine_trajectory)
 
 foreach(example_target IN LISTS PANTHERA_CONTROL_EXAMPLES)
   add_executable(${example_target}

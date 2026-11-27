@@ -1,0 +1,10 @@
+<library path="wit_pinocchio_moveit_plugin">
+  <class
+    name="wit_pinocchio_moveit_plugin/WitPinocchioKinematicsPlugin"
+    type="wit_pinocchio_moveit_plugin::WitPinocchioKinematicsPlugin"
+    base_class_type="kinematics::KinematicsBase">
+    <description>
+      MoveIt adapter which reuses the tuned WIT Pinocchio FK/IK implementation.
+    </description>
+  </class>
+</library>

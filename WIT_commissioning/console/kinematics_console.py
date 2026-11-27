@@ -7,6 +7,7 @@ The selected child program stays interactive and receives targets from stdin.
 
 from __future__ import annotations
 
+import argparse
 import os
 import signal
 import subprocess
@@ -24,8 +25,8 @@ from WIT_commissioning.common.witd_launcher import (
     active_file,
     active_payload,
     commissioning_profile,
-    find_witd,
     payload_arguments,
+    verify_witd,
     witd_environment,
 )
 
@@ -80,8 +81,13 @@ def run_python(relative_path: str) -> int:
     ).returncode
 
 
-def run_real(mode: str, config: dict) -> int:
-    witd = find_witd(config.get("witd"))
+def run_real(
+    mode: str,
+    config: dict,
+    *,
+    two_point_target_rad: tuple[float, ...] | None = None,
+) -> int:
+    witd = verify_witd(config.get("witd"))
     defaults = config.get("real_arm_defaults", {})
     runtime = config.get("deployment", {}).get("runtime", {})
     device = str(runtime.get("device", "/dev/ttyACM0"))
@@ -263,113 +269,120 @@ def run_real(mode: str, config: dict) -> int:
     mit_negative_bias = six_axis("negative_direction_bias_nm")
     mit_positive_bias = six_axis("positive_direction_bias_nm")
 
-    print("\n即将进入 WIT 实机交互控制：")
-    print(f"  模式：{mode.upper()}，设备：{device}，控制频率：{rate_hz:g} Hz")
-    if mode == "posvel" and posvel_trajectory_type == "ruckig":
+    verbose = os.environ.get("WIT_CONSOLE_VERBOSE") == "1"
+    if verbose:
+        print("\n即将进入 WIT 实机交互控制：")
+        print(f"  模式：{mode.upper()}，设备：{device}，控制频率：{rate_hz:g} Hz")
+        if mode == "posvel" and posvel_trajectory_type == "ruckig":
+            print(
+                "  轨迹规划：Ruckig jerk限幅S曲线，"
+                f"最短时间={posvel_minimum_duration:g} s"
+            )
+            print(
+                "  六轴轨迹速度上限："
+                + ", ".join(
+                    f"J{i + 1}={value:g}"
+                    for i, value in enumerate(posvel_max_velocity)
+                )
+                + " rad/s"
+            )
+            print(
+                "  六轴加速度上限："
+                + ", ".join(
+                    f"J{i + 1}={value:g}"
+                    for i, value in enumerate(posvel_max_acceleration)
+                )
+                + " rad/s²"
+            )
+            print(
+                "  六轴jerk上限："
+                + ", ".join(
+                    f"J{i + 1}={value:g}"
+                    for i, value in enumerate(posvel_max_jerk)
+                )
+                + " rad/s³"
+            )
+        else:
+            print(f"  最短运动时间：{move_duration_s:g} s")
+        print(f"  到位验收最长等待：{settle_timeout_s:g} s（达标会提前结束）")
         print(
-            "  轨迹规划：Ruckig jerk限幅S曲线，"
-            f"最短时间={posvel_minimum_duration:g} s"
+            "  正常退出保护："
+            + (
+                f"最小jerk回零（<={safe_home_velocity_limit:g} rad/s）后失能"
+                if safe_home_on_exit
+                else "关闭；退出时直接失能"
+            )
         )
         print(
-            "  六轴轨迹速度上限："
-            + ", ".join(
-                f"J{i + 1}={value:g}"
-                for i, value in enumerate(posvel_max_velocity)
-            )
+            "  六轴速度上限："
+            + ", ".join(f"J{i + 1}={value:g}" for i, value in enumerate(joint_velocity_limits))
             + " rad/s"
         )
         print(
-            "  六轴加速度上限："
-            + ", ".join(
-                f"J{i + 1}={value:g}"
-                for i, value in enumerate(posvel_max_acceleration)
-            )
-            + " rad/s²"
+            "  MoveL TCP限制："
+            f"平移<={movel_linear_speed:g} m/s，"
+            f"旋转<={movel_angular_speed:g} rad/s"
         )
-        print(
-            "  六轴jerk上限："
-            + ", ".join(
-                f"J{i + 1}={value:g}"
-                for i, value in enumerate(posvel_max_jerk)
-            )
-            + " rad/s³"
-        )
-    else:
-        print(f"  最短运动时间：{move_duration_s:g} s")
-    print(f"  到位验收最长等待：{settle_timeout_s:g} s（达标会提前结束）")
-    print(
-        "  正常退出保护："
-        + (
-            f"最小jerk回零（<={safe_home_velocity_limit:g} rad/s）后失能"
-            if safe_home_on_exit
-            else "关闭；退出时直接失能"
-        )
-    )
-    print(
-        "  六轴速度上限："
-        + ", ".join(f"J{i + 1}={value:g}" for i, value in enumerate(joint_velocity_limits))
-        + " rad/s"
-    )
-    print(
-        "  MoveL TCP限制："
-        f"平移<={movel_linear_speed:g} m/s，"
-        f"旋转<={movel_angular_speed:g} rad/s"
-    )
-    if mode == "posvel":
-        if cartesian_trim_enabled:
-            print(
-                "  POS_VEL连续反馈补偿："
-                f"{cartesian_trim_rate_hz:g} Hz，增益={cartesian_trim_gain:g}，"
-                f"单次<={cartesian_trim_step:g} rad，"
-                f"累计<={cartesian_trim_limit:g} rad，"
-                f"死区={cartesian_trim_deadband:g} rad，"
-                f"延迟={cartesian_trim_delay:g} s，"
-                "关节=" + ",".join(f"J{value}" for value in cartesian_trim_motors)
-            )
-            if cartesian_trim_deadbands is not None:
+        if mode == "posvel":
+            if cartesian_trim_enabled:
                 print(
-                    "  POS_VEL六轴补偿死区："
-                    + ", ".join(
-                        f"J{i + 1}={value:g}"
-                        for i, value in enumerate(cartesian_trim_deadbands)
+                    "  POS_VEL连续反馈补偿："
+                    f"{cartesian_trim_rate_hz:g} Hz，增益={cartesian_trim_gain:g}，"
+                    f"单次<={cartesian_trim_step:g} rad，"
+                    f"累计<={cartesian_trim_limit:g} rad，"
+                    f"死区={cartesian_trim_deadband:g} rad，"
+                    f"延迟={cartesian_trim_delay:g} s，"
+                    "关节=" + ",".join(f"J{value}" for value in cartesian_trim_motors)
+                )
+                if cartesian_trim_deadbands is not None:
+                    print(
+                        "  POS_VEL六轴补偿死区："
+                        + ", ".join(
+                            f"J{i + 1}={value:g}"
+                            for i, value in enumerate(cartesian_trim_deadbands)
+                        )
+                        + " rad"
                     )
-                    + " rad"
-                )
-        else:
-            print("  POS_VEL连续反馈补偿：关闭")
-    if mode == "mit":
-        print(
-            "  MIT Kp：" + ", ".join(
-                f"J{i + 1}={value:g}" for i, value in enumerate(mit_kp)
-            )
-        )
-        print(
-            "  MIT Kd：" + ", ".join(
-                f"J{i + 1}={value:g}" for i, value in enumerate(mit_kd)
-            )
-        )
-        print(
-            "  MIT重力前馈比例：" + ", ".join(
-                f"J{i + 1}={value:g}" for i, value in enumerate(mit_tau_scale)
-            )
-        )
-        print(
-            "  MIT方向补偿(负向/正向)：" + ", ".join(
-                f"J{i + 1}={negative:g}/{positive:g} N·m"
-                for i, (negative, positive) in enumerate(
-                    zip(mit_negative_bias, mit_positive_bias)
+            else:
+                print("  POS_VEL连续反馈补偿：关闭")
+        if mode == "mit":
+            print(
+                "  MIT Kp：" + ", ".join(
+                    f"J{i + 1}={value:g}" for i, value in enumerate(mit_kp)
                 )
             )
-        )
-        payload = config["payload"]
-        print(
-            f"  MIT固定负载：{payload.get('payload', 'unnamed')}，"
-            f"质量={float(payload['mass_kg']):g} kg，"
-            f"挂载坐标系={payload['frame']}"
-        )
-    print("  关节目标可覆盖URDF范围；程序会按速度上限自动延长运动时间。")
-    print("  q/z/第一次Ctrl+C会先慢速回零再失能；stop或第二次Ctrl+C立即失能。")
-    print("  当前没有碰撞检测，启动前必须托住机械臂并清空工作区。")
+            print(
+                "  MIT Kd：" + ", ".join(
+                    f"J{i + 1}={value:g}" for i, value in enumerate(mit_kd)
+                )
+            )
+            print(
+                "  MIT重力前馈比例：" + ", ".join(
+                    f"J{i + 1}={value:g}" for i, value in enumerate(mit_tau_scale)
+                )
+            )
+            print(
+                "  MIT方向补偿(负向/正向)：" + ", ".join(
+                    f"J{i + 1}={negative:g}/{positive:g} N·m"
+                    for i, (negative, positive) in enumerate(
+                        zip(mit_negative_bias, mit_positive_bias)
+                    )
+                )
+            )
+            payload = config["payload"]
+            print(
+                f"  MIT固定负载：{payload.get('payload', 'unnamed')}，"
+                f"质量={float(payload['mass_kg']):g} kg，"
+                f"挂载坐标系={payload['frame']}"
+            )
+        print("  关节目标可覆盖URDF范围；程序会按速度上限自动延长运动时间。")
+        print("  q/z/第一次Ctrl+C会先慢速回零再失能；stop或第二次Ctrl+C立即失能。")
+        print("  当前没有碰撞检测，启动前必须托住机械臂并清空工作区。")
+    else:
+        print(f"\n实机运动学 {mode.upper()} · {rate_hz:g} Hz")
+        exit_action = "回零后失能" if safe_home_on_exit else "直接失能"
+        print(f"  q / z / 首次 Ctrl+C：{exit_action}；stop / 再次 Ctrl+C：立即失能")
+        print("  启动前托住机械臂、清空工作区并准备断电。当前无碰撞检测。")
 
     command = [
         str(witd),
@@ -397,6 +410,11 @@ def run_real(mode: str, config: dict) -> int:
         "--confirm-kinematics-console",
     ]
     command.extend(payload_arguments(config["payload"]))
+    if two_point_target_rad is not None:
+        command.extend([
+            "--console-two-point-target",
+            ",".join(f"{value:g}" for value in two_point_target_rad),
+        ])
     if mode == "mit":
         command.extend([
             "--mit-kp-list",
@@ -456,6 +474,8 @@ def run_real(mode: str, config: dict) -> int:
             ])
     if safe_home_on_exit:
         command.append("--safe-home-on-exit")
+    if verbose:
+        command.append("--console-verbose")
     if bool(defaults.get("read_only_rpc", False)):
         endpoint = urlsplit(str(config["runtime_url"]))
         if endpoint.hostname not in {"127.0.0.1", "localhost"}:
@@ -467,12 +487,16 @@ def run_real(mode: str, config: dict) -> int:
                 "--rpc-port", str(endpoint.port or 8765),
             ]
         )
-    confirmation = input(
-        "确认已托住机械臂、清空工作区并准备断电，按回车启动"
-        "（输入 q 取消）> "
-    ).strip().lower()
-    if confirmation in {"q", "quit", "exit"}:
-        print("已取消实机控制，电机未使能。")
+    try:
+        confirmation = input(
+            "确认已托住机械臂、清空工作区并准备断电，按回车启动"
+            "（输入 q 取消）> "
+        ).strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        print("\n已取消，未访问硬件。")
+        return 0
+    if confirmation:
+        print("已取消实机控制；仅空回车确认启动。")
         return 0
     # Keep Python alive while witd owns the motors. Ctrl+C is delivered to the
     # whole foreground process group, so Python must not raise
@@ -480,7 +504,7 @@ def run_real(mode: str, config: dict) -> int:
     process = subprocess.Popen(
         command,
         cwd=PROJECT_ROOT,
-        env=witd_environment(),
+        env=witd_environment(witd),
     )
     previous_sigint = signal.getsignal(signal.SIGINT)
     signal_count = 0
@@ -519,8 +543,32 @@ def print_menu() -> None:
     print("  q  退出")
 
 
+def parse_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "启动现有 Pinocchio/C++ 运动学任务；ROS2 入口只负责选择任务"
+        )
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("menu", "fk", "ik", "posvel", "mit"),
+        default="menu",
+        help="跳过主菜单；默认 menu 保持原交互方式",
+    )
+    return parser.parse_args()
+
+
 def main() -> int:
+    arguments = parse_arguments()
     config = load_console_config()
+    if arguments.mode == "fk":
+        return run_python("WIT_visualization/wit_visualization/meshcat/fk_viewer.py")
+    if arguments.mode == "ik":
+        print("提示：RPY 单位为弧度；只输入 XYZ 时仅约束位置。")
+        return run_python("WIT_visualization/wit_visualization/meshcat/ik_viewer.py")
+    if arguments.mode in {"posvel", "mit"}:
+        return run_real(arguments.mode, config)
+
     while True:
         print_menu()
         try:

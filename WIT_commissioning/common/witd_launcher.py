@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import subprocess
 
 import yaml
 
@@ -20,7 +21,18 @@ def load_yaml(path: Path) -> dict:
 
 
 def active_profile() -> dict:
-    return load_yaml(ACTIVE_PATH)
+    profile = load_yaml(ACTIVE_PATH)
+    expected = os.environ.get("WIT_EXPECTED_PRODUCT", "").strip()
+    actual = str(profile.get("product", "")).strip()
+    if expected and actual != expected:
+        raise RuntimeError(
+            "ROS2选择的产品与configs/active.yaml不一致，已拒绝启动硬件任务：\n"
+            f"  ROS2产品：{expected}\n"
+            f"  active.yaml：{actual or '未配置'}\n"
+            "请先完整切换active.yaml中的robot、calibration、deployment、"
+            "payload和controllers，不能只切换ROS2工作区。"
+        )
+    return profile
 
 
 def commissioning_profile() -> dict:
@@ -125,17 +137,42 @@ def find_witd(configured: str | None = None) -> Path:
     )
 
 
-def witd_environment() -> dict[str, str]:
-    """Return an environment containing optional vendor runtime libraries.
+def _compiled_pinocchio_library_dir(executable: Path | None) -> Path | None:
+    """Read the exact Pinocchio library prefix used by this CMake build."""
+    if executable is None:
+        return None
+    build_root = executable.resolve().parents[1]
+    cache = build_root / "CMakeCache.txt"
+    if not cache.is_file():
+        return None
+    for line in cache.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not line.startswith("pinocchio_DIR:") or "=" not in line:
+            continue
+        cmake_dir = Path(line.split("=", 1)[1]).expanduser()
+        # <prefix>/lib/cmake/pinocchio -> <prefix>/lib
+        if len(cmake_dir.parents) >= 2:
+            library_dir = cmake_dir.parents[1]
+            if (library_dir / "libpinocchio_default.so").is_file():
+                return library_dir.resolve()
+    return None
+
+
+def witd_environment(executable: Path | None = None) -> dict[str, str]:
+    """Return an isolated environment for the non-ROS hardware runtime.
 
     Panthera's official Python SDK bundles ``libserialport.so.0`` beside its
     extension module.  Development builds may link that library without
-    installing it system-wide, so all commissioning launchers expose the
-    package directory to the dynamic loader.  Existing user paths always
-    remain in place.
+    installing it system-wide. ROS2 also exports its own Pinocchio, Coal,
+    Boost and URDF libraries. Mixing those with the CMake build's cmeel stack
+    can load two incompatible ABIs and crash at process exit, so witd does not
+    inherit the caller's ROS ``LD_LIBRARY_PATH``.
     """
     environment = os.environ.copy()
     library_dirs: list[Path] = []
+
+    compiled_pinocchio = _compiled_pinocchio_library_dir(executable)
+    if compiled_pinocchio is not None:
+        library_dirs.append(compiled_pinocchio)
 
     configured = environment.get("WIT_HIGH_TORQUE_LIBRARY_DIR", "").strip()
     if configured:
@@ -149,17 +186,41 @@ def witd_environment() -> dict[str, str]:
             )
         )
     )
-    valid_dirs = [
-        path.resolve()
-        for path in library_dirs
-        if (path / "libserialport.so.0").is_file()
-    ]
-    if not valid_dirs:
-        return environment
-
-    entries = [str(path) for path in valid_dirs]
-    existing = environment.get("LD_LIBRARY_PATH", "")
-    if existing:
-        entries.append(existing)
-    environment["LD_LIBRARY_PATH"] = os.pathsep.join(entries)
+    valid_dirs = []
+    for path in library_dirs:
+        resolved = path.resolve()
+        if resolved.is_dir() and resolved not in valid_dirs:
+            valid_dirs.append(resolved)
+    if valid_dirs:
+        environment["LD_LIBRARY_PATH"] = os.pathsep.join(
+            str(path) for path in valid_dirs
+        )
+    else:
+        environment.pop("LD_LIBRARY_PATH", None)
     return environment
+
+
+def verify_witd(configured: str | None = None) -> Path:
+    """Check that witd and its current shared libraries can start safely.
+
+    ``--version`` never opens a motor transport. Running it before an
+    interactive confirmation catches stale executables and loader/ABI errors
+    before the operator prepares the real arm for motion.
+    """
+    executable = find_witd(configured)
+    result = subprocess.run(
+        [str(executable), "--version"],
+        cwd=PROJECT_ROOT,
+        env=witd_environment(executable),
+        text=True,
+        capture_output=True,
+        timeout=10.0,
+        check=False,
+    )
+    if result.returncode != 0:
+        details = (result.stderr or result.stdout).strip() or "无错误输出"
+        raise RuntimeError(
+            "witd启动前动态链接检查失败；请重新构建当前deployment对应的"
+            f"C++目标：\n  {executable}\n{details}"
+        )
+    return executable

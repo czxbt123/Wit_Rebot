@@ -38,10 +38,14 @@ struct PinocchioKinematicsModel::Impl {
   std::size_t controlled_axes{};
   Eigen::VectorXd neutral;
 
-  Impl(const std::string& urdf_path, const std::string& end_frame,
-       std::size_t requested_axes)
+  Impl(const std::string& urdf, const std::string& end_frame,
+       std::size_t requested_axes, UrdfSource source)
       : data(model) {
-    ::pinocchio::urdf::buildModel(urdf_path, model);
+    if (source == UrdfSource::xml) {
+      ::pinocchio::urdf::buildModelFromXML(urdf, model);
+    } else {
+      ::pinocchio::urdf::buildModel(urdf, model);
+    }
     data = ::pinocchio::Data(model);
     if (!model.existFrame(end_frame)) {
       throw std::invalid_argument("URDF has no end frame named " + end_frame);
@@ -154,9 +158,10 @@ struct PinocchioKinematicsModel::Impl {
 };
 
 PinocchioKinematicsModel::PinocchioKinematicsModel(
-    const std::string& urdf_path, const std::string& end_frame,
-    std::size_t controlled_axes)
-    : impl_(std::make_unique<Impl>(urdf_path, end_frame, controlled_axes)) {}
+    const std::string& urdf, const std::string& end_frame,
+    std::size_t controlled_axes, UrdfSource source)
+    : impl_(std::make_unique<Impl>(
+          urdf, end_frame, controlled_axes, source)) {}
 
 PinocchioKinematicsModel::~PinocchioKinematicsModel() = default;
 

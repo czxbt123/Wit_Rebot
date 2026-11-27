@@ -8,6 +8,105 @@ from xml.etree import ElementTree as ET
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_moveit_configuration_stays_in_ros2_not_camera_or_vision() -> None:
+    moveit_config = REPOSITORY_ROOT / (
+        "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/panthera_moveit_config"
+    )
+    assert (moveit_config / "config/panthera_ht_ros_description.srdf").is_file()
+    assert (moveit_config / "config/kinematics.yaml").is_file()
+
+    vision_root = REPOSITORY_ROOT / "WIT_vision"
+    forbidden = [
+        path for path in vision_root.rglob("*")
+        if path.name.endswith("_moveit_config") or path.suffix == ".srdf"
+    ]
+    assert not forbidden
+
+
+def test_both_moveit_products_reuse_canonical_pinocchio_solver() -> None:
+    configs = (
+        REPOSITORY_ROOT / (
+            "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
+            "panthera_moveit_config/config/kinematics.yaml"
+        ),
+        REPOSITORY_ROOT / (
+            "WIT_ros2/workspaces/dm_rebot_v1/src/"
+            "rebotarm_moveit_config/config/kinematics.yaml"
+        ),
+    )
+    for config in configs:
+        source = config.read_text(encoding="utf-8")
+        assert (
+            "wit_pinocchio_moveit_plugin/WitPinocchioKinematicsPlugin"
+            in source
+        )
+        assert "KDLKinematicsPlugin" not in source
+
+    dm_srdf = ET.parse(
+        REPOSITORY_ROOT
+        / "WIT_ros2/workspaces/dm_rebot_v1/src/"
+        / "rebotarm_moveit_config/config/rebotarm.srdf"
+    ).getroot()
+    dm_chain = dm_srdf.find("./group[@name='arm']/chain")
+    assert dm_chain is not None
+    assert dm_chain.get("tip_link") == "tcp_link"
+
+
+def test_moveit_launches_use_the_humble_shutdown_compatibility_wrapper() -> None:
+    launches = (
+        REPOSITORY_ROOT
+        / "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
+        / "panthera_moveit_config/launch/demo.launch.py",
+        REPOSITORY_ROOT
+        / "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
+        / "panthera_moveit_config/launch/witd_moveit.launch.py",
+        REPOSITORY_ROOT
+        / "WIT_ros2/workspaces/dm_rebot_v1/src/"
+        / "rebotarm_moveit_config/launch/demo.launch.py",
+        REPOSITORY_ROOT
+        / "WIT_ros2/workspaces/dm_rebot_v1/src/"
+        / "rebotarm_moveit_config/launch/witd_moveit.launch.py",
+    )
+    for launch in launches:
+        source = launch.read_text(encoding="utf-8")
+        assert 'package="wit_moveit_humble_compat"' in source
+        assert 'executable="move_group_humble_safe"' in source
+
+    supervisor = (
+        REPOSITORY_ROOT
+        / "WIT_ros2/workspaces/common/src/wit_moveit_humble_compat/"
+        / "scripts/move_group_humble_safe"
+    ).read_text(encoding="utf-8")
+    assert "start_new_session=True" in supervisor
+    assert "os.killpg(child.pid, signal.SIGKILL)" in supervisor
+
+
+def test_ros_gravity_entry_defaults_to_the_interactive_mode_menu() -> None:
+    launch = (
+        REPOSITORY_ROOT
+        / "WIT_ros2/workspaces/common/src/wit_runtime_ros2_control/"
+        / "launch/gravity.launch.py"
+    ).read_text(encoding="utf-8")
+    script = (
+        REPOSITORY_ROOT / "WIT_ros2/scripts/panthera_ht.sh"
+    ).read_text(encoding="utf-8")
+
+    assert '"mode", default_value="menu"' in launch
+    assert 'local gravity_mode="${2:-menu}"' in script
+
+
+def test_interactive_ros_entries_bind_prompts_directly_to_the_terminal() -> None:
+    launch_root = (
+        REPOSITORY_ROOT
+        / "WIT_ros2/workspaces/common/src/wit_runtime_ros2_control/launch"
+    )
+    for name in ("gravity.launch.py", "kinematics.launch.py"):
+        source = (launch_root / name).read_text(encoding="utf-8")
+        assert "terminal = os.ctermid()" in source
+        assert "2>&1; exec" in source
+        assert "emulate_tty=True" not in source
+
+
 def test_high_torque_obj_assets_have_one_canonical_source() -> None:
     canonical = REPOSITORY_ROOT / "WIT_description/meshes/panthera_ht_rebot_v1"
     visual = {path.name for path in (canonical / "visual").glob("*.obj")}
@@ -72,6 +171,77 @@ def test_ros_description_references_common_canonical_mesh_package() -> None:
     ).read_text(encoding="utf-8")
     assert "package://panthera_ht_description/meshes/" not in visual_compat
     assert "package://wit_description_ros/meshes/panthera_ht_rebot_v1/visual/" in visual_compat
+
+
+def test_panthera_physical_links_keep_collision_geometry_and_tcp_is_a_frame() -> None:
+    """MoveIt owns planning, but its geometry must come from the canonical model."""
+    description = REPOSITORY_ROOT / "WIT_description/urdf/ReBot_Arm_Panthera_HT.xacro"
+    root = ET.parse(description).getroot()
+    links = {link.get("name"): link for link in root.findall("link")}
+
+    physical_links = {
+        "base_link",
+        "link1",
+        "link2",
+        "link3",
+        "link4",
+        "link5",
+        "link6",
+        "L_finger",
+        "R_finger",
+        "gripper_center",
+    }
+    for name in physical_links:
+        link = links[name]
+        collision_macros = [
+            child for child in link
+            if child.tag.rsplit("}", 1)[-1] == "panthera_collision"
+        ]
+        assert collision_macros, f"{name} lost its canonical collision geometry"
+
+    # tool_link/tcp_link are coordinate frames, not duplicate physical bodies.
+    assert not list(links["tool_link"])
+    assert not list(links["tcp_link"])
+    joints = {joint.get("name"): joint for joint in root.findall("joint")}
+    assert joints["tool_joint"].get("type") == "fixed"
+    assert joints["tcp_joint"].get("type") == "fixed"
+    assert joints["tcp_joint"].find("child").get("link") == "tcp_link"
+
+    for srdf_name in (
+        "panthera_ht_ros_description.srdf",
+        "panthera_ht_ros_description_gripper.srdf",
+    ):
+        srdf = ET.parse(
+            REPOSITORY_ROOT
+            / "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
+            / "panthera_moveit_config/config"
+            / srdf_name
+        ).getroot()
+        chain = srdf.find("./group[@name='arm']/chain")
+        assert chain is not None
+        assert chain.get("base_link") == "base_link"
+        assert chain.get("tip_link") == "tcp_link"
+
+
+def test_panthera_gripper_has_one_ros2_control_dof_and_one_mimic_joint() -> None:
+    description = REPOSITORY_ROOT / "WIT_description/urdf/ReBot_Arm_Panthera_HT.xacro"
+    root = ET.parse(description).getroot()
+    joints = {joint.get("name"): joint for joint in root.findall("joint")}
+    mimic = joints["R_finger_joint"].find("mimic")
+    assert mimic is not None
+    assert mimic.get("joint") == "L_finger_joint"
+    assert mimic.get("multiplier") == "-1"
+
+    fake_control = REPOSITORY_ROOT / (
+        "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
+        "panthera_moveit_config/config/panthera_ht_ros_description.ros2_control.xacro"
+    )
+    control_root = ET.parse(fake_control).getroot()
+    controlled_joints = {
+        joint.get("name") for joint in control_root.findall(".//joint")
+    }
+    assert "L_finger_joint" in controlled_joints
+    assert "R_finger_joint" not in controlled_joints
 
 
 def test_panthera_moveit_launches_keep_both_visual_parts_visible() -> None:

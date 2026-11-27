@@ -1,0 +1,58 @@
+#!/usr/bin/python3
+"""Run Humble move_group while isolating its known shutdown-only crash."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+from ament_index_python.packages import get_package_prefix
+
+
+def main() -> int:
+    move_group_prefix = Path(get_package_prefix("moveit_ros_move_group"))
+    move_group = (
+        move_group_prefix / "lib" / "moveit_ros_move_group" / "move_group"
+    )
+    if not move_group.is_file():
+        raise FileNotFoundError(f"move_group executable not found: {move_group}")
+
+    # MoveIt 2.5.x can segfault after Ctrl+C because rclcpp is shut down before
+    # MoveItCpp/TrajectoryExecutionManager finish destroying callback groups
+    # (moveit2#1597 and moveit2#3680).  Keep move_group in its own process
+    # group so ROS launch signals this supervisor, not the affected process.
+    child = subprocess.Popen(
+        [str(move_group), *sys.argv[1:]],
+        start_new_session=True,
+    )
+    requested_signal: int | None = None
+
+    def request_stop(signum: int, _frame: object) -> None:
+        nonlocal requested_signal
+        requested_signal = signum
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+
+    while requested_signal is None:
+        try:
+            return child.wait(timeout=0.2)
+        except subprocess.TimeoutExpired:
+            continue
+
+    # The controller manager and hardware are separate launch processes and
+    # still receive the original signal, so their normal deactivate/shutdown
+    # sequence is preserved.  Only move_group skips its broken destructor.
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    child.wait()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

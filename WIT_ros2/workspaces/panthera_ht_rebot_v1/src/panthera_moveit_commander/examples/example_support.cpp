@@ -1,7 +1,6 @@
 #include "example_support.hpp"
 
 #include <control_msgs/action/follow_joint_trajectory.hpp>
-#include <geometry_msgs/msg/pose.hpp>
 #include <moveit/move_group_interface/move_group_interface.h>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
@@ -11,20 +10,15 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <csignal>
 #include <cmath>
 #include <condition_variable>
-#include <filesystem>
-#include <fstream>
-#include <iomanip>
-#include <map>
+#include <csignal>
+#include <future>
 #include <memory>
 #include <mutex>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <utility>
 #include <vector>
 
 namespace panthera_examples
@@ -53,8 +47,6 @@ bool stopRequested()
 struct JointSample
 {
   std::array<double, 6> position{};
-  std::array<double, 6> velocity{};
-  std::array<double, 6> effort{};
 };
 
 class ExampleContext
@@ -78,14 +70,8 @@ public:
           const auto joint = static_cast<std::size_t>(found - kJointNames.begin());
           if (index < message->position.size()) {
             sample_.position[joint] = message->position[index];
+            received_[joint] = true;
           }
-          if (index < message->velocity.size()) {
-            sample_.velocity[joint] = message->velocity[index];
-          }
-          if (index < message->effort.size()) {
-            sample_.effort[joint] = message->effort[index];
-          }
-          received_[joint] = true;
         }
         condition_.notify_all();
       });
@@ -109,10 +95,9 @@ public:
     const auto ready = condition_.wait_for(
       lock, std::chrono::duration<double>(timeout_s),
       [this]() {
-        return std::all_of(
-          received_.begin(), received_.end(), [](bool value) {
-            return value;
-          });
+        return std::all_of(received_.begin(), received_.end(), [](bool value) {
+          return value;
+        });
       });
     if (!ready) {
       throw std::runtime_error("timed out waiting for all six joints on /joint_states");
@@ -163,6 +148,7 @@ public:
       RCLCPP_ERROR(node_->get_logger(), "arm trajectory action is unavailable");
       return false;
     }
+
     FollowTrajectory::Goal goal;
     for (const auto * name : kJointNames) {
       goal.trajectory.joint_names.emplace_back(name);
@@ -178,6 +164,7 @@ public:
       RCLCPP_ERROR(node_->get_logger(), "trajectory goal was rejected");
       return false;
     }
+
     auto result_future = client->async_get_result(handle);
     const auto deadline = std::chrono::steady_clock::now() + 60s;
     while (result_future.wait_for(100ms) != std::future_status::ready) {
@@ -220,15 +207,6 @@ trajectory_msgs::msg::JointTrajectoryPoint point(
   result.time_from_start = static_cast<builtin_interfaces::msg::Duration>(
     rclcpp::Duration::from_seconds(time_s));
   return result;
-}
-
-void printSample(const rclcpp::Logger & logger, const JointSample & sample)
-{
-  for (std::size_t index = 0; index < kJointNames.size(); ++index) {
-    RCLCPP_INFO(
-      logger, "%s: q=%+.5f rad, dq=%+.5f rad/s, effort=%+.5f",
-      kJointNames[index], sample.position[index], sample.velocity[index], sample.effort[index]);
-  }
 }
 
 bool runQuinticProfile(ExampleContext & context)
@@ -275,109 +253,10 @@ bool runSine(ExampleContext & context, double amplitude, double duration)
   return context.sendTrajectory(points);
 }
 
-bool runForceObserver(ExampleContext & context)
-{
-  if (!context.moveNamed("pose1", 0.15)) {
-    return false;
-  }
-  const auto logger = context.node()->get_logger();
-  RCLCPP_WARN(
-    logger,
-    "The active ros2_control interface is position-only; this example computes terms "
-    "but does not send raw torque commands.");
-  for (int sample_index = 0; sample_index < 100 && !stopRequested(); ++sample_index) {
-    const auto state = context.sample();
-    if (sample_index % 20 == 0) {
-      for (std::size_t joint = 0; joint < kJointNames.size(); ++joint) {
-        const double friction = 0.08 * std::tanh(20.0 * state.velocity[joint]) +
-          0.02 * state.velocity[joint];
-        const double pd = -8.0 * state.velocity[joint];
-        const double estimated = state.effort[joint] + pd + friction;
-        RCLCPP_INFO(
-          logger, "%s measured=%+.3f friction=%+.3f model_term=%+.3f",
-          kJointNames[joint], state.effort[joint], friction, estimated);
-      }
-    }
-    std::this_thread::sleep_for(20ms);
-  }
-  return context.moveNamed("home", 0.15);
-}
-
-bool recordTrajectory(ExampleContext & context)
-{
-  std::string path;
-  double duration;
-  context.node()->get_parameter_or(
-    "output_path", path,
-    std::string("/tmp/wit_joint_trajectory.csv"));
-  context.node()->get_parameter_or("duration", duration, 5.0);
-  std::ofstream output(path);
-  if (!output) {
-    throw std::runtime_error("cannot open trajectory output: " + path);
-  }
-  output << "time,joint1,joint2,joint3,joint4,joint5,joint6\n";
-  const auto started = std::chrono::steady_clock::now();
-  while (!stopRequested()) {
-    const double elapsed = std::chrono::duration<double>(
-      std::chrono::steady_clock::now() - started).count();
-    if (elapsed >= duration) {
-      break;
-    }
-    const auto state = context.sample();
-    output << std::fixed << std::setprecision(8) << elapsed;
-    for (const auto value : state.position) {
-      output << ',' << value;
-    }
-    output << '\n';
-    std::this_thread::sleep_for(20ms);
-  }
-  RCLCPP_INFO(context.node()->get_logger(), "recorded trajectory to %s", path.c_str());
-  return true;
-}
-
-bool replayTrajectory(ExampleContext & context)
-{
-  std::string path;
-  context.node()->get_parameter_or(
-    "input_path", path,
-    std::string("/tmp/wit_joint_trajectory.csv"));
-  std::ifstream input(path);
-  if (!input) {
-    throw std::runtime_error("cannot open trajectory input: " + path);
-  }
-  std::string line;
-  std::getline(input, line);
-  std::vector<trajectory_msgs::msg::JointTrajectoryPoint> points;
-  while (std::getline(input, line)) {
-    std::replace(line.begin(), line.end(), ',', ' ');
-    std::istringstream row(line);
-    double time_s;
-    std::array<double, 6> position{};
-    if (!(row >> time_s)) {
-      continue;
-    }
-    bool valid = true;
-    for (auto & value : position) {
-      valid = valid && static_cast<bool>(row >> value);
-    }
-    if (valid) {
-      points.push_back(point(position, std::max(0.001, time_s)));
-    }
-  }
-  if (points.size() < 2) {
-    throw std::runtime_error("trajectory requires at least two valid samples");
-  }
-  const bool success = context.sendTrajectory(points);
-  return context.moveNamed("home", 0.15) && success;
-}
-
 bool dispatch(ExampleContext & context, Example example)
 {
   auto & node = *context.node();
   switch (example) {
-    case Example::state_monitor:
-      printSample(node.get_logger(), context.sample());
-      return true;
     case Example::move_home:
       return context.moveNamed("home", 0.15);
     case Example::joint_position_velocity:
@@ -391,19 +270,6 @@ bool dispatch(ExampleContext & context, Example example)
         std::array<double, 6> zero{};
         return context.sendTrajectory({point(start, 0.001), point(target, 3.0, zero)}) &&
                context.moveNamed("home", 0.15);
-      }
-    case Example::forward_kinematics: {
-        auto & arm = context.arm();
-        const auto state = arm.getCurrentState(5.0);
-        if (!state) {return false;}
-        const auto transform = state->getGlobalLinkTransform(arm.getEndEffectorLink());
-        const Eigen::Quaterniond rotation(transform.rotation());
-        RCLCPP_INFO(
-          node.get_logger(), "FK %s: xyz=[%.5f %.5f %.5f], quat=[%.5f %.5f %.5f %.5f]",
-          arm.getEndEffectorLink().c_str(), transform.translation().x(),
-          transform.translation().y(),
-          transform.translation().z(), rotation.x(), rotation.y(), rotation.z(), rotation.w());
-        return true;
       }
     case Example::inverse_kinematics: {
         auto & arm = context.arm();
@@ -427,23 +293,16 @@ bool dispatch(ExampleContext & context, Example example)
         second.position.y += 0.03;
         moveit_msgs::msg::RobotTrajectory trajectory;
         const double fraction = arm.computeCartesianPath(
-          {first, second}, 0.005, 0.0, trajectory,
-          true);
+          {first, second}, 0.005, 0.0, trajectory, true);
         RCLCPP_INFO(node.get_logger(), "Cartesian path fraction: %.3f", fraction);
         const bool success = fraction > 0.99 &&
           arm.execute(trajectory) == moveit::core::MoveItErrorCode::SUCCESS;
         return context.moveNamed("home", 0.15) && success;
       }
-    case Example::gravity_friction_impedance_observer:
-      return runForceObserver(context);
     case Example::quintic_zero_velocity_interpolation:
       return runQuinticProfile(context) && context.moveNamed("home", 0.15);
     case Example::joint_sine_trajectory:
       return runSine(context, 0.20, 6.0) && context.moveNamed("home", 0.15);
-    case Example::record_joint_trajectory:
-      return recordTrajectory(context);
-    case Example::replay_joint_trajectory:
-      return replayTrajectory(context);
   }
   return false;
 }

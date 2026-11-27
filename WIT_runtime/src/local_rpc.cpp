@@ -59,10 +59,16 @@ bool waitReadable(SocketHandle socket, long milliseconds) {
 }
 
 void sendAll(SocketHandle socket, const std::string& data) {
+  // A monitor can close its socket while a reply is in flight.
+#ifdef MSG_NOSIGNAL
+  constexpr int flags = MSG_NOSIGNAL;
+#else
+  constexpr int flags = 0;
+#endif
   std::size_t sent = 0;
   while (sent < data.size()) {
     const auto count = ::send(socket, data.data() + sent,
-                              static_cast<int>(data.size() - sent), 0);
+                              static_cast<int>(data.size() - sent), flags);
     if (count <= 0) throw std::runtime_error("witd RPC response send failed");
     sent += static_cast<std::size_t>(count);
   }
@@ -80,7 +86,8 @@ LocalRpcServer::LocalRpcServer(std::string host, std::uint16_t port)
 
 void LocalRpcServer::serve(const Handler& handler,
                            const DisconnectHandler& on_disconnect,
-                           const std::atomic_bool& stop_requested) {
+                           const std::atomic_bool& stop_requested,
+                           const std::function<bool()>& should_yield) {
 #ifdef _WIN32
   WSADATA data{};
   if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
@@ -103,8 +110,13 @@ void LocalRpcServer::serve(const Handler& handler,
   }
 
   std::atomic<ClientId> next_client_id{1};
+  std::atomic_bool yielding{false};
   std::vector<std::thread> clients;
   while (!stop_requested.load()) {
+    if (should_yield && should_yield()) {
+      yielding.store(true);
+      break;
+    }
     if (!waitReadable(server.get(), 100)) continue;
     sockaddr_in peer{};
 #ifdef _WIN32
@@ -117,11 +129,11 @@ void LocalRpcServer::serve(const Handler& handler,
     if (accepted == kInvalidSocket) continue;
     const auto client_id = next_client_id.fetch_add(1);
     clients.emplace_back([accepted, client_id, &handler, &on_disconnect,
-                          &stop_requested] {
+                          &stop_requested, &yielding] {
       SocketGuard client(accepted);
       std::string buffer;
       try {
-        while (!stop_requested.load()) {
+        while (!stop_requested.load() && !yielding.load()) {
           if (!waitReadable(client.get(), 100)) continue;
           std::array<char, 4096> chunk{};
           const auto count = ::recv(client.get(), chunk.data(),

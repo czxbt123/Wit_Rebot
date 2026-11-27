@@ -24,6 +24,7 @@ def generate_launch_description():
             DeclareLaunchArgument("runtime_port", default_value="8765"),
             DeclareLaunchArgument("velocity_limit", default_value="0.5"),
             DeclareLaunchArgument("gripper_velocity_limit", default_value="1.0"),
+            DeclareLaunchArgument("safe_home_velocity_limit", default_value="0.3"),
             OpaqueFunction(function=_launch_setup),
         ]
     )
@@ -38,6 +39,9 @@ def _launch_setup(context, *args, **kwargs):
         "velocity_limit": LaunchConfiguration("velocity_limit").perform(context),
         "gripper_velocity_limit": LaunchConfiguration(
             "gripper_velocity_limit"
+        ).perform(context),
+        "safe_home_velocity_limit": LaunchConfiguration(
+            "safe_home_velocity_limit"
         ).perform(context),
     }
     moveit_config = (
@@ -102,10 +106,20 @@ def _launch_setup(context, *args, **kwargs):
         control_node,
         spawners,
         Node(
-            package="moveit_ros_move_group",
-            executable="move_group",
+            package="wit_moveit_humble_compat",
+            executable="move_group_humble_safe",
             output="screen",
-            parameters=[parameters],
+            parameters=[
+                parameters,
+                {
+                    # MoveGroupInterface clients are separate processes.  The
+                    # semantic model must be published with transient-local
+                    # durability so clients started later can construct the
+                    # same arm/gripper groups reliably.
+                    "publish_robot_description": True,
+                    "publish_robot_description_semantic": True,
+                },
+            ],
         ),
         Node(
             package="rviz2",

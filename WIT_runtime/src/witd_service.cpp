@@ -51,8 +51,13 @@ double number(const std::string& text) {
 
 }  // namespace
 
-WitdService::WitdService(RuntimeCore& runtime, std::string instance_id)
-    : runtime_(runtime), instance_id_(std::move(instance_id)) {
+WitdService::WitdService(
+    RuntimeCore& runtime,
+    std::string instance_id,
+    ArmPosVelFilter arm_posvel_filter)
+    : runtime_(runtime),
+      instance_id_(std::move(instance_id)),
+      arm_posvel_filter_(std::move(arm_posvel_filter)) {
   for (const auto& joint : witAllJointProfiles()) {
     sessions_[joint.motor_id] = MotorSession{
         "", joint.safety_limits.position_min,
@@ -88,10 +93,7 @@ void WitdService::ensureScanned(std::uint8_t motor_id) {
 }
 
 std::string WitdService::motorJson(std::uint8_t motor_id) const {
-  const auto& joint = profile(motor_id);
-  const auto session = sessions_.at(motor_id);
   const auto active = runtime_.activeMotorIds();
-  const auto enabled = std::find(active.begin(), active.end(), motor_id) != active.end();
   const auto live = runtime_.feedbackSnapshot();
   const RuntimeFeedback* sample = nullptr;
   const auto current = live.find(motor_id);
@@ -100,6 +102,15 @@ std::string WitdService::motorJson(std::uint8_t motor_id) const {
     const auto observed = observed_.find(motor_id);
     if (observed != observed_.end()) sample = &observed->second;
   }
+  return motorJson(motor_id, active, sample);
+}
+
+std::string WitdService::motorJson(
+    std::uint8_t motor_id, const std::vector<std::uint8_t>& active,
+    const RuntimeFeedback* sample) const {
+  const auto& joint = profile(motor_id);
+  const auto& session = sessions_.at(motor_id);
+  const auto enabled = std::find(active.begin(), active.end(), motor_id) != active.end();
   std::ostringstream out;
   out << std::setprecision(12)
       << "{\"motor_id\":" << static_cast<int>(motor_id)
@@ -120,28 +131,30 @@ std::string WitdService::motorJson(std::uint8_t motor_id) const {
     out << ",\"status_code\":" << static_cast<int>(sample->motion.status_code)
         << ",\"position\":" << sample->motion.position
         << ",\"velocity\":" << sample->motion.velocity
-        << ",\"torque\":" << sample->motion.torque;
-    if (std::isfinite(sample->motion.mos_temperature_c) &&
-        std::isfinite(sample->motion.motor_temperature_c))
-    {
-      out << ",\"mos_temperature\":" << sample->motion.mos_temperature_c
-          << ",\"motor_temperature\":"
-          << sample->motion.motor_temperature_c;
+        << ",\"torque\":" << sample->motion.torque
+        << ",\"feedback_age_ms\":" << std::chrono::duration<double, std::milli>(
+               RuntimeCore::Clock::now() - sample->received_at).count();
+    if (std::isfinite(sample->motion.mos_temperature_c)) {
+      out << ",\"mos_temperature\":" << sample->motion.mos_temperature_c;
+    }
+    if (std::isfinite(sample->motion.motor_temperature_c)) {
+      out << ",\"motor_temperature\":" << sample->motion.motor_temperature_c;
     }
   }
   out << '}';
   return out.str();
 }
 
-std::string WitdService::snapshotJson(bool send_heartbeat) {
+std::string WitdService::snapshotJson(bool send_heartbeat, bool live_only) {
   if (send_heartbeat &&
       (runtime_.state() == RuntimeState::active ||
        runtime_.state() == RuntimeState::transitioning)) {
     runtime_.heartbeat();
   }
   const auto live = runtime_.feedbackSnapshot();
+  const auto active = runtime_.activeMotorIds();
   const auto capabilities = runtime_.backendCapabilities();
-  observed_.insert(live.begin(), live.end());
+  if (!live_only) observed_.insert(live.begin(), live.end());
   std::ostringstream out;
   out << "{\"ok\":true,\"instance_id\":\"" << escapeJson(instance_id_)
       << "\",\"backend\":\"" << escapeJson(capabilities.backend_name)
@@ -159,7 +172,14 @@ std::string WitdService::snapshotJson(bool send_heartbeat) {
   for (const auto& joint : witAllJointProfiles()) {
     if (!first) out << ',';
     first = false;
-    out << motorJson(joint.motor_id);
+    const RuntimeFeedback* sample = nullptr;
+    if (const auto current = live.find(joint.motor_id); current != live.end()) {
+      sample = &current->second;
+    } else if (!live_only) {
+      const auto observed = observed_.find(joint.motor_id);
+      if (observed != observed_.end()) sample = &observed->second;
+    }
+    out << motorJson(joint.motor_id, active, sample);
   }
   out << "]}";
   return out.str();
@@ -181,6 +201,69 @@ std::string WitdService::dispatch(
     return out.str();
   }
   if (method == "SNAPSHOT") return snapshotJson(true);
+  // Monitoring must never extend the lifetime of a controller's commands.
+  if (method == "TELEMETRY") return snapshotJson(false, true);
+  if (method == "MOVE_ARM_POSVEL") {
+    claimControl(client_id);
+    // One request updates J1..J6 atomically at the service boundary.  This
+    // avoids six independent ROS RPC round trips and routes every streamed
+    // MoveIt sample through the same tuned POS_VEL controller as commissioning.
+    if (args.size() != 13) {
+      throw std::invalid_argument(
+          "MOVE_ARM_POSVEL q1 q2 q3 q4 q5 q6 v1 v2 v3 v4 v5 v6");
+    }
+    const auto active = runtime_.activeMotorIds();
+    std::vector<double> nominal(6, 0.0);
+    std::vector<double> velocity_limits(6, 0.0);
+    for (std::size_t index = 0; index < 6; ++index) {
+      const auto motor_id = static_cast<std::uint8_t>(index + 1);
+      if (sessions_.at(motor_id).mode != "pos_vel") {
+        throw std::logic_error("arm motor is not prepared for POS_VEL");
+      }
+      if (std::find(active.begin(), active.end(), motor_id) == active.end()) {
+        throw std::logic_error("arm motor is not active");
+      }
+      nominal[index] = number(args[index + 1]);
+      velocity_limits[index] = number(args[index + 7]);
+      const auto& session = sessions_.at(motor_id);
+      if (nominal[index] < session.software_min ||
+          nominal[index] > session.software_max ||
+          velocity_limits[index] <= 0.0) {
+        throw std::invalid_argument("streamed POS_VEL command exceeds limits");
+      }
+    }
+    const auto feedback = runtime_.feedbackSnapshot();
+    std::vector<double> actual(6, 0.0);
+    std::vector<double> actual_velocity(6, 0.0);
+    for (std::size_t index = 0; index < 6; ++index) {
+      const auto motor_id = static_cast<std::uint8_t>(index + 1);
+      const auto sample = feedback.find(motor_id);
+      if (sample == feedback.end()) {
+        throw std::logic_error("streamed POS_VEL feedback is incomplete");
+      }
+      actual[index] = sample->second.motion.position;
+      actual_velocity[index] = sample->second.motion.velocity;
+    }
+    auto command = arm_posvel_filter_
+        ? arm_posvel_filter_(nominal, velocity_limits, actual, actual_velocity)
+        : nominal;
+    if (command.size() != 6 ||
+        !std::all_of(command.begin(), command.end(), [](double value) {
+          return std::isfinite(value);
+        })) {
+      throw std::logic_error("streamed POS_VEL filter returned invalid output");
+    }
+    for (std::size_t index = 0; index < 6; ++index) {
+      const auto motor_id = static_cast<std::uint8_t>(index + 1);
+      auto& session = sessions_.at(motor_id);
+      command[index] = std::clamp(
+          command[index], session.software_min, session.software_max);
+      runtime_.sendPositionVelocity(
+          motor_id, command[index], velocity_limits[index]);
+      session.target_position = command[index];
+    }
+    return "{\"ok\":true}";
+  }
   if (method == "SCAN") {
     if (args.size() != 4) throw std::invalid_argument("SCAN start end timeout_ms");
     if (runtime_.state() != RuntimeState::ready) throw std::logic_error("scan requires all motors disabled");

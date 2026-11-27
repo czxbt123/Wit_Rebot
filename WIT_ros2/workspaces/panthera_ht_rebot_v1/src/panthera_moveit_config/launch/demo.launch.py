@@ -86,8 +86,8 @@ def generate_launch_description():
         remappings=[("/controller_manager/robot_description", "/robot_description")],
     )
     move_group = Node(
-        package="moveit_ros_move_group",
-        executable="move_group",
+        package="wit_moveit_humble_compat",
+        executable="move_group_humble_safe",
         output="screen",
         parameters=[
             moveit_config.to_dict(),

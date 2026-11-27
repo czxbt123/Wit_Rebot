@@ -4,6 +4,7 @@ display_name: ReBot机械臂（达妙电机版本）
 robot_platform: ReBot机械臂
 motor_variant: dm
 motor_vendor: 达妙
+config_product: DM_REBOT_V1
 ros_distro: humble
 workspace: workspaces/dm_rebot_v1
 
@@ -27,6 +28,16 @@ entrypoints:
     - launch
     - rebotarm_moveit_config
     - demo.launch.py
+  gravity:
+    - ros2
+    - launch
+    - wit_runtime_ros2_control
+    - gravity.launch.py
+  kinematics:
+    - ros2
+    - launch
+    - wit_runtime_ros2_control
+    - kinematics.launch.py
   runtime:
     - ros2
     - launch

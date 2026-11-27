@@ -65,13 +65,10 @@
                 <state_interface name="velocity"/>
                 <state_interface name="effort"/>
             </joint>
-            <joint name="R_finger_joint">
-                <state_interface name="position">
-                  <param name="initial_value">${initial_positions['R_finger_joint']}</param>
-                </state_interface>
-                <state_interface name="velocity"/>
-                <state_interface name="effort"/>
-            </joint>
+            <!-- R_finger_joint is a URDF mimic joint.  Publishing an
+                 independent zero-valued FakeSystem state overrides the mimic
+                 transform, so only the physical J7/L_finger degree of freedom
+                 belongs to ros2_control. -->
         </ros2_control>
     </xacro:macro>
 </robot>

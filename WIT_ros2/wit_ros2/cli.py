@@ -11,7 +11,8 @@ import sys
 from .registry import (
     COMMON_PACKAGES,
     COMMON_WORKSPACE,
-    DEFAULT_PRODUCT_ID,
+    REPOSITORY_ROOT,
+    active_product_id,
     available_products,
     load_product,
     validate_common_workspace,
@@ -32,11 +33,12 @@ def _add_product(
     choices = list(available_products())
     if allow_all:
         choices.insert(0, "all")
+    default_product = active_product_id()
     parser.add_argument(
         "--product",
-        default=DEFAULT_PRODUCT_ID,
+        default=default_product,
         choices=choices,
-        help=f"机械臂电机版本（默认 {DEFAULT_PRODUCT_ID}，Panthera-HT电机）",
+        help=f"机械臂产品（默认读取 configs/active.yaml：{default_product}）",
     )
 
 
@@ -60,7 +62,13 @@ def build_parser() -> argparse.ArgumentParser:
     _add_product(run)
     run.add_argument(
         "--entrypoint", required=True,
-        help="display、fake、moveit或runtime",
+        help="display、fake、moveit、runtime、gravity或kinematics",
+    )
+    run.add_argument(
+        "--launch-arg",
+        action="append",
+        default=[],
+        help="追加ROS launch参数，例如 mode:=menu；可重复指定",
     )
     return parser
 
@@ -214,6 +222,10 @@ def _sanitize_ros_build_environment(
     return result
 
 
+def _ros_setup(ros_distro: str) -> os.PathLike[str]:
+    return f"/opt/ros/{ros_distro}/setup.bash"
+
+
 def _environment_from_setups(setups: list[os.PathLike[str]]) -> dict[str, str]:
     missing = [str(path) for path in setups if not os.path.isfile(path)]
     if missing:
@@ -270,8 +282,6 @@ def _require_entrypoint_dependencies(
 
 def _run_colcon(product_id: str, verb: str, packages: list[str] | None) -> int:
     product = _require_valid(product_id)
-    if shutil.which("colcon") is None:
-        raise RuntimeError("未找到 colcon，请先安装 ROS2 构建工具")
     active_distro = os.environ.get("ROS_DISTRO")
     if active_distro and active_distro != product.ros_distro:
         raise RuntimeError(
@@ -292,9 +302,12 @@ def _run_colcon(product_id: str, verb: str, packages: list[str] | None) -> int:
                 "-DPython3_EXECUTABLE=/usr/bin/python3",
             ]
         )
+    environment = _environment_from_setups([_ros_setup(product.ros_distro)])
     environment = _sanitize_ros_build_environment(
-        _restore_ros_pythonpath(), product.ros_distro
+        _restore_ros_pythonpath(environment), product.ros_distro
     )
+    if shutil.which("colcon", path=environment.get("PATH")) is None:
+        raise RuntimeError("未找到 colcon，请先安装 ROS2 构建工具")
     common_result = subprocess.run(
         common_command, cwd=COMMON_WORKSPACE, env=environment, check=False
     ).returncode
@@ -305,6 +318,7 @@ def _run_colcon(product_id: str, verb: str, packages: list[str] | None) -> int:
     if common_setup.is_file():
         dump = subprocess.run(
             ["bash", "-c", f"source '{common_setup}' && env -0"],
+            env=environment,
             check=True,
             capture_output=True,
         ).stdout
@@ -337,22 +351,47 @@ def _run_colcon(product_id: str, verb: str, packages: list[str] | None) -> int:
     ).returncode
 
 
-def command_run(product_id: str, entrypoint: str) -> int:
+def command_run(
+    product_id: str,
+    entrypoint: str,
+    launch_arguments: list[str] | None = None,
+) -> int:
     product = _require_valid(product_id)
     try:
         command = product.entrypoints[entrypoint]
     except KeyError as exc:
         choices = ", ".join(product.entrypoints)
         raise KeyError(f"未知入口 {entrypoint!r}；可选入口：{choices}") from exc
-    if shutil.which("ros2") is None:
-        raise RuntimeError("未找到 ros2，请先 source /opt/ros/humble/setup.bash 和工作区 install/setup.bash")
     common_setup = COMMON_WORKSPACE / "install" / "setup.bash"
     product_setup = product.workspace / "install" / "setup.bash"
-    environment = _environment_from_setups([common_setup, product_setup])
+    environment = _environment_from_setups(
+        [_ros_setup(product.ros_distro), common_setup, product_setup]
+    )
+    if shutil.which("ros2", path=environment.get("PATH")) is None:
+        raise RuntimeError(f"ROS2 {product.ros_distro} 环境中找不到 ros2")
+    # Commissioning-backed ROS2 entries must consume the controller profile
+    # belonging to the selected product. The launcher checks this before it
+    # can open witd or any hardware transport.
+    environment["WIT_EXPECTED_PRODUCT"] = product.config_product
+    environment["WIT_REBOT_ROOT"] = str(REPOSITORY_ROOT)
+    project_python = (
+        REPOSITORY_ROOT / "miniforge3" / "envs" / "wit-rebot" / "bin" / "python"
+    )
+    if project_python.is_file():
+        environment["WIT_PYTHON_EXECUTABLE"] = str(project_python)
     _require_entrypoint_dependencies(entrypoint, product.ros_distro, environment)
-    return subprocess.run(
-        command, cwd=product.workspace, env=environment, check=False
-    ).returncode
+    with subprocess.Popen(
+        [*command, *(launch_arguments or [])],
+        cwd=REPOSITORY_ROOT,
+        env=environment,
+    ) as launch:
+        while True:
+            try:
+                return launch.wait()
+            except KeyboardInterrupt:
+                # The terminal SIGINT also reaches ros2 launch and witd.
+                # Keep the caller's product lock until launch finishes cleanup.
+                continue
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -366,5 +405,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "test":
         return _run_colcon(args.product, "test", args.packages_select)
     if args.command == "run":
-        return command_run(args.product, args.entrypoint)
+        # Ctrl+C can also cancel environment setup before launch is created.
+        try:
+            return command_run(args.product, args.entrypoint, args.launch_arg)
+        except KeyboardInterrupt:
+            return 130
     raise AssertionError(f"未处理命令：{args.command}")

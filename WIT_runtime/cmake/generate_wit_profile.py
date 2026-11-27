@@ -254,6 +254,59 @@ def generate(
     else:
         posvel_gravity_compliance = [0.0] * 6
         posvel_gravity_limit = [0.0] * 6
+    continuous_tracking = posvel.get("continuous_tracking_compensation", {})
+    if not isinstance(continuous_tracking, dict):
+        raise ValueError(
+            "POS_VEL continuous_tracking_compensation must be a mapping"
+        )
+    continuous_tracking_enabled = bool(
+        continuous_tracking.get("enabled", False)
+    )
+    continuous_tracking_motor_ids = [
+        int(value) for value in continuous_tracking.get("motor_ids", [])
+    ]
+    continuous_tracking_rate = float(
+        continuous_tracking.get("rate_hz", 200.0)
+    )
+    continuous_tracking_gain = float(
+        continuous_tracking.get("gain", 0.01)
+    )
+    continuous_tracking_step = float(
+        continuous_tracking.get("maximum_step_rad", 0.0001)
+    )
+    continuous_tracking_total = float(
+        continuous_tracking.get("maximum_total_rad", 0.1)
+    )
+    continuous_tracking_deadbands = numeric_vector(
+        continuous_tracking,
+        "correction_deadband_rad",
+        6,
+    ) if continuous_tracking_enabled else [0.0] * 6
+    continuous_tracking_delay = float(
+        continuous_tracking.get("delay_s", 0.0)
+    )
+    continuous_tracking_start_fraction = float(
+        continuous_tracking.get("start_fraction", 0.0)
+    )
+    continuous_tracking_velocity_gate = float(
+        continuous_tracking.get("velocity_gate_rad_s", 0.05)
+    )
+    if (
+        continuous_tracking_rate <= 0.0
+        or continuous_tracking_gain <= 0.0
+        or continuous_tracking_gain > 1.0
+        or continuous_tracking_step <= 0.0
+        or continuous_tracking_total <= 0.0
+        or continuous_tracking_step > continuous_tracking_total
+        or continuous_tracking_delay < 0.0
+        or continuous_tracking_start_fraction < 0.0
+        or continuous_tracking_start_fraction > 1.0
+        or continuous_tracking_velocity_gate < 0.0
+        or any(value < 0.0 for value in continuous_tracking_deadbands)
+        or any(value < 1 or value > 6 for value in continuous_tracking_motor_ids)
+        or len(set(continuous_tracking_motor_ids)) != len(continuous_tracking_motor_ids)
+    ):
+        raise ValueError("POS_VEL continuous tracking compensation is invalid")
     quantized_endpoint = posvel.get("quantized_endpoint_selection", {})
     if not isinstance(quantized_endpoint, dict):
         raise ValueError("POS_VEL quantized_endpoint_selection must be a mapping")
@@ -424,6 +477,16 @@ const PosVelCompensationProfile& witPosVelCompensationProfile() {{
       {cpp_vector(posvel_fade_full)},
       {cpp_vector(posvel_gravity_compliance)},
       {cpp_vector(posvel_gravity_limit)},
+      {str(continuous_tracking_enabled).lower()},
+      {{{", ".join(str(value) for value in continuous_tracking_motor_ids)}}},
+      {number(continuous_tracking_rate)},
+      {number(continuous_tracking_gain)},
+      {number(continuous_tracking_step)},
+      {number(continuous_tracking_total)},
+      {cpp_vector(continuous_tracking_deadbands)},
+      {number(continuous_tracking_delay)},
+      {number(continuous_tracking_start_fraction)},
+      {number(continuous_tracking_velocity_gate)},
       {str(quantized_endpoint_enabled).lower()},
       {cpp_vector(posvel_feedback_quantum)},
       {quantized_search_radius},

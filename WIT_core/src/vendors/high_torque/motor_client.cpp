@@ -447,7 +447,12 @@ void HighTorqueMotorClient::requestFeedback()
   // when no control packet is being sent, otherwise consume control feedback.
   if (impl_->enabled.empty())
   {
-    impl_->robot->send_get_motor_state_cmd();
+    // Use the status-only packet directly. The SDK's generic state helper
+    // can fall back to a zero-velocity command on older firmware.
+    for (auto* port : impl_->robot->CANPorts)
+    {
+      if (port != nullptr) port->send_get_motor_state_cmd2();
+    }
   }
 }
 

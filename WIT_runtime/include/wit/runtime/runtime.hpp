@@ -30,6 +30,9 @@ struct RuntimeConfig {
   // least 2x the limit still faults immediately. This rejects one encoder
   // quantisation step being divided by a 4-5 ms sample interval at 200 Hz.
   std::size_t speed_confirmation_samples{3};
+  // Opt in only in long-lived status/serve sessions. Startup probes keep
+  // exclusive control of the feedback queue during preparation.
+  std::chrono::milliseconds idle_feedback_interval{0};
 };
 
 struct JointSafetyLimit {
@@ -179,6 +182,7 @@ class RuntimeCore final {
   bool gravity_control_enabled_{true};
   Clock::time_point last_heartbeat_{};
   Clock::time_point active_since_{};
+  Clock::time_point next_idle_feedback_request_{};
   Clock::time_point gravity_started_{};
   Clock::time_point last_gravity_update_{};
   std::string fault_;

@@ -1,5 +1,10 @@
 arm:
-  kinematics_solver: kdl_kinematics_plugin/KDLKinematicsPlugin
+  # Both motor variants use the canonical WIT Pinocchio implementation.
+  kinematics_solver: wit_pinocchio_moveit_plugin/WitPinocchioKinematicsPlugin
   kinematics_solver_search_resolution: 0.005
   kinematics_solver_timeout: 0.05
+  max_iterations: 500
+  tolerance: 0.0001
+  damping: 0.000001
+  step_size: 0.5
   position_only_ik: false

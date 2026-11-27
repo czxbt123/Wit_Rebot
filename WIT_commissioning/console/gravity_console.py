@@ -7,6 +7,8 @@ safety supervision and motor lifecycle remain exclusively in C++ witd.
 
 from __future__ import annotations
 
+import argparse
+import os
 import signal
 import subprocess
 import sys
@@ -25,6 +27,7 @@ from WIT_commissioning.common.witd_launcher import (
     commissioning_profile,
     find_witd,
     payload_arguments,
+    verify_witd,
     witd_environment,
 )
 
@@ -161,7 +164,7 @@ def build_command(
         config.get("safe_home_velocity_limit_rad_s", 0.5)
     )
     command = [
-        str(find_witd(config.get("witd"))),
+        str(config.get("verified_witd") or find_witd(config.get("witd"))),
         "--gravity-test",
         "--device", device,
         "--baud", str(baud),
@@ -300,143 +303,22 @@ def print_plan(
     csv_enabled: bool,
 ) -> None:
     runtime = config["deployment"]["runtime"]
-    gravity = config["gravity"]
-    scales = gravity.get("tau_scale", [])
-    limits = gravity.get("torque_limit_nm", [])
-    kp = gravity.get("kp", [])
-    kd = gravity.get("kd", [])
-    gravity_lock = config["gravity_lock"]
+    labels = {
+        "free": "普通重力补偿",
+        "damped": "带阻尼重力补偿",
+        "velocity_lock": "末端速度锁止",
+    }
+    axes = ", ".join(f"J{motor}" for motor in motors)
+    ramp_s = float(config["gravity"].get("startup_ramp_s", 2.0))
     payload = config["payload"]
-    print("\n即将启动 C++ 重力补偿：")
-    print(f"  重力轴：{', '.join(f'J{motor}' for motor in motors)}")
-    print(
-        f"  设备：{runtime['device']}，"
-        f"控制频率：{float(runtime['control_rate_hz']):g} Hz"
-    )
-    print(f"  CSV记录：{'开启' if csv_enabled else '关闭（正常运行推荐）'}")
-    startup_ramp_s = float(gravity.get("startup_ramp_s", 2.0))
-    print(
-        f"  无冲击启动：重力前馈在 {startup_ramp_s:g} s 内由0%平滑渐入100%"
-    )
-    print("  渐入完成前请继续托住机械臂")
-    if gravity_mode == "free":
-        print("  控制模式：普通重力补偿（纯 G(q)，运行时 Kp=0、Kd=0）")
-        print("  特点：拖动更轻，但快速松手后没有速度阻尼")
-        effective_kp = [0.0] * 6
-        effective_kd = [0.0] * 6
-    elif gravity_mode == "damped":
-        print("  控制模式：带阻尼重力补偿（G(q)-Kd·dq，Kp保持配置值）")
-        print("  特点：拖动稍重，但停止和松手时更稳定")
-        effective_kp = kp
-        effective_kd = kd
+    print(f"\n{labels[gravity_mode]} · {axes} · {float(runtime['control_rate_hz']):g} Hz")
+    print(f"  CSV：{'开启' if csv_enabled else '关闭'}；负载：{payload.get('payload', 'unnamed')}")
+    print(f"  重力前馈将在 {ramp_s:g} s 内渐入，稳定前请继续托住机械臂。")
+    if config.get("exit_policy", "home") == "home":
+        print("  q / 首次 Ctrl+C：回零后失能；再次 Ctrl+C：立即失能。")
     else:
-        print("  控制模式：末端速度锁止重力补偿")
-        print("  静止：锁住当前位置，需要稍用力才能开始推动")
-        print("  拖动：超过末端速度阈值后参考位置跟随，不拉回启动姿态")
-        print("  松手：停稳后锁在新位置，小积分抵消轻微恒定负载")
-        print(
-            "  减速锁定：松手后先以独立Kd制动，停稳后再捕获位置，"
-            "避免越过目标后回弹"
-        )
-        if bool(
-            gravity_lock.get("external_contact_detection_enabled", False)
-        ):
-            thresholds = gravity_lock["external_contact_torque_threshold_nm"]
-            print(
-                "  外力判据：Pinocchio动力学残差；持续推力才保持FOLLOW，"
-                "松手后进入BRAKING阻尼减速"
-            )
-            print(
-                "  六轴外力阈值："
-                + ", ".join(
-                    f"J{index + 1}={float(value):g} N·m"
-                    for index, value in enumerate(thresholds)
-                )
-            )
-        print(
-            "  防下落捕获：最长跟随 "
-            f"{float(gravity_lock['max_follow_duration_s']):g} s，"
-            "随后短时强制BRAKING以制停未知负载"
-        )
-        print(f"  PD执行位置：{gravity_lock['pd_execution']}")
-        print(
-            "  释放阈值："
-            f"线速度={float(gravity_lock['linear_release_threshold_m_s']):g} m/s，"
-            f"角速度={float(gravity_lock['angular_release_threshold_rad_s']):g} rad/s"
-        )
-        print(
-            "  锁定积分 Ki："
-            + ", ".join(
-                f"J{index + 1}={float(value):g}"
-                for index, value in enumerate(gravity_lock["ki"])
-            )
-        )
-        print(
-            "  静态偏置预加载："
-            + ", ".join(
-                f"J{index + 1}={float(value):g}"
-                for index, value in enumerate(
-                    gravity_lock["integral_bias_preload_scale"]
-                )
-            )
-        )
-        print(
-            "  六轴锁定速度阈值："
-            + ", ".join(
-                f"J{index + 1}={float(value):g} rad/s"
-                for index, value in enumerate(
-                    gravity_lock["joint_relock_speed_limit_rad_s"]
-                )
-            )
-        )
-        effective_kp = gravity_lock["kp"]
-        effective_kd = gravity_lock["kd"]
-    print(
-        f"  固定负载：{payload.get('payload', 'unnamed')}，"
-        f"质量={float(payload['mass_kg']):g} kg，"
-        f"挂载坐标系={payload['frame']}"
-    )
-    if bool(config.get("read_only_rpc", False)):
-        print(
-            f"  标定只读接口：{config['runtime_url']} "
-            "（仅HELLO/SNAPSHOT，不能控制电机）"
-        )
-    exit_policy = str(config.get("exit_policy", "home"))
-    if exit_policy == "home":
-        velocity = float(config.get("safe_home_velocity_limit_rad_s", 0.5))
-        print(
-            f"  退出策略：q/首次 Ctrl+C 后以 <={velocity:g} rad/s 平滑回零，"
-            "随后失能"
-        )
-        print("  再按一次 Ctrl+C：跳过回零并立即失能")
-    else:
-        print("  退出策略：立即失能（不回零）")
-    duration_s = float(config.get("duration_s", 0))
-    print(
-        "  时长：无限，按 q 或 Ctrl+C 执行退出策略"
-        if not duration_s
-        else f"  时长：{duration_s:g} s"
-    )
-    for motor in motors:
-        scale = float(scales[motor - 1]) * 100.0
-        limit = float(limits[motor - 1])
-        print(
-            f"  J{motor}: 重力比例={scale:.1f}%，"
-            f"Kp={float(effective_kp[motor - 1]):g}，"
-            f"Kd={float(effective_kd[motor - 1]):g}，力矩上限={limit:g} N·m"
-        )
-    transport_type = str(runtime.get("transport", {}).get("type", ""))
-    if "high_torque" in transport_type:
-        print(
-            "  J7夹爪：每周期零力矩MIT随行并监测反馈；"
-            "不作为第七个Pinocchio重力自由度"
-        )
-    rate_hz = float(runtime["control_rate_hz"])
-    print(
-        f"  Python 仅负责启动；{rate_hz:g} Hz 控制、反馈、安全和失能全部由 witd 执行。"
-    )
-    print("  启动前必须托住机械臂、清空工作区并准备硬件断电。")
-    print("  如果 Web 的 witd --serve 正在运行，请先停止它以释放串口和8765端口。")
+        print("  q / Ctrl+C：直接失能。")
+    print("  启动前托住机械臂、清空工作区并准备断电。")
 
 
 def choose_csv(default_enabled: bool) -> bool | None:
@@ -494,37 +376,83 @@ def choose_motors(default_motors: list[int]) -> list[int] | None:
         print("无效选择，请输入 1、2 或 q。")
 
 
+def parse_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="启动现有 C++ 重力补偿任务；不在 Python/ROS2 中实现控制环"
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("menu", "free", "damped", "velocity_lock"),
+        default="menu",
+        help="跳过模式菜单；默认 menu 保持原交互方式",
+    )
+    parser.add_argument(
+        "--motors",
+        help="跳过关节菜单，例如 1,2,3,4,5,6",
+    )
+    csv_group = parser.add_mutually_exclusive_group()
+    csv_group.add_argument(
+        "--csv", dest="csv_enabled", action="store_true",
+        help="跳过 CSV 菜单并开启记录",
+    )
+    csv_group.add_argument(
+        "--no-csv", dest="csv_enabled", action="store_false",
+        help="跳过 CSV 菜单并关闭记录",
+    )
+    parser.set_defaults(csv_enabled=None)
+    return parser.parse_args()
+
+
 def main() -> int:
+    arguments = parse_arguments()
     config = load_config()
+    config["verified_witd"] = verify_witd(config.get("witd"))
     default_motors = parse_motors(
         ",".join(
             str(value)
             for value in config.get("default_motors", [1, 2, 3, 4, 5, 6])
         )
     )
-    motors = choose_motors(default_motors)
-    if motors is None:
+    try:
+        motors = (
+            parse_motors(arguments.motors)
+            if arguments.motors is not None
+            else choose_motors(default_motors)
+        )
+        if motors is None:
+            return 0
+        gravity_mode = (
+            choose_gravity_mode() if arguments.mode == "menu" else arguments.mode
+        )
+        if gravity_mode is None:
+            print("已取消，未访问硬件。")
+            return 0
+        csv_enabled = (
+            choose_csv(bool(config.get("csv_default", False)))
+            if arguments.csv_enabled is None
+            else arguments.csv_enabled
+        )
+        if csv_enabled is None:
+            print("已取消，未访问硬件。")
+            return 0
+        print_plan(config, motors, gravity_mode, csv_enabled)
+        confirmation = input("确认已托住机械臂，按回车启动（输入 q 取消）> ").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        print("\n已取消，未访问硬件。")
         return 0
-    gravity_mode = choose_gravity_mode()
-    if gravity_mode is None:
-        print("已取消，未访问硬件。")
-        return 0
-    csv_enabled = choose_csv(bool(config.get("csv_default", False)))
-    if csv_enabled is None:
-        print("已取消，未访问硬件。")
-        return 0
-    print_plan(config, motors, gravity_mode, csv_enabled)
-    confirmation = input("确认已托住机械臂，按回车启动（输入 q 取消）> ").strip().lower()
     if confirmation in {"q", "quit", "exit"}:
         print("已取消，未访问硬件。")
         return 0
     if confirmation:
         print("未识别输入，已取消；启动时请直接按回车。")
         return 0
+    command = build_command(config, motors, gravity_mode, csv_enabled)
+    if os.environ.get("WIT_CONSOLE_VERBOSE") == "1":
+        command.append("--console-verbose")
     process = subprocess.Popen(
-        build_command(config, motors, gravity_mode, csv_enabled),
+        command,
         cwd=PROJECT_ROOT,
-        env=witd_environment(),
+        env=witd_environment(Path(config["verified_witd"])),
     )
     previous_sigint = signal.getsignal(signal.SIGINT)
 

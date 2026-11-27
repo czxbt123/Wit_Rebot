@@ -35,8 +35,10 @@ def test_runtime_bridge_is_the_only_real_hardware_adapter() -> None:
     source = (bridge / "src/system.cpp").read_text(encoding="utf-8")
     plugin = (bridge / "wit_runtime_ros2_control.xml").read_text(encoding="utf-8")
     assert "WIT_RPC/1" in source
+    assert "MOVE_ARM_POSVEL" in source
     assert "HOLD " in source
-    assert "EXIT disable" in source
+    assert "EXIT home" in source
+    assert "safe_home_velocity_limit" in source
     assert "wit_runtime_ros2_control/RuntimeSystem" in plugin
 
 
@@ -57,6 +59,27 @@ def test_active_sources_do_not_open_motor_transports() -> None:
         text = path.read_text(encoding="utf-8", errors="ignore")
         for token in forbidden:
             assert token not in text, f"{path} contains forbidden transport token {token}"
+
+
+def test_ros2_does_not_link_control_implementations() -> None:
+    """ROS2 adapts messages and trajectories; control equations stay below runtime."""
+    forbidden = (
+        "#include <wit/control/",
+        '#include "wit/control/',
+        "find_package(WIT_control",
+        "<depend>WIT_control</depend>",
+        "GravityClosedLoopController",
+        "PinocchioGravityModel",
+    )
+    suffixes = {".py", ".cpp", ".hpp", ".h", ".xml", ".xacro", ".yaml", ".txt"}
+    for path in WORKSPACES.rglob("*"):
+        if not path.is_file() or path.suffix not in suffixes:
+            continue
+        if any(part in {"build", "install", "log"} for part in path.parts):
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for token in forbidden:
+            assert token not in text, f"{path} duplicates control-layer dependency {token}"
 
 
 def test_dm_ros_description_comes_from_canonical_package() -> None:

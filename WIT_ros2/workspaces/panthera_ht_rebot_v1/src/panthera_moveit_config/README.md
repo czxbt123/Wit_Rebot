@@ -2,6 +2,21 @@
 
 Panthera-HT 的 MoveIt 配置包，提供机器人语义描述、运动学、关节限制、控制器映射、RViz 和规划启动文件。
 
+## 重力补偿与MIT入口
+
+公共包`wit_runtime_ros2_control`不重写电机控制。它的
+`gravity.launch.py`和`kinematics.launch.py`只启动仓库已有的commissioning
+适配器，C++ `witd`仍是唯一硬件所有者：
+
+```bash
+ros2 launch wit_runtime_ros2_control gravity.launch.py mode:=damped
+ros2 launch wit_runtime_ros2_control kinematics.launch.py mode:=mit
+```
+
+从统一脚本启动时会自动设置仓库和Python环境；直接调用`ros2 launch`时可用
+`WIT_REBOT_ROOT`和`WIT_PYTHON_EXECUTABLE`显式指定。上述真机任务与MoveIt
+真机入口互斥，不能同时占用同一机械臂。
+
 ## 使用 MoveIt（RViz GUI 假硬件）
 
 构建工作区后，从仓库根目录启动完整的规划环境：

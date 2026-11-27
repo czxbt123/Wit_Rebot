@@ -77,8 +77,8 @@ def _launch_setup(context, *args, **kwargs):
         control_node,
         spawners,
         Node(
-            package="moveit_ros_move_group",
-            executable="move_group",
+            package="wit_moveit_humble_compat",
+            executable="move_group_humble_safe",
             output="screen",
             parameters=[parameters],
         ),

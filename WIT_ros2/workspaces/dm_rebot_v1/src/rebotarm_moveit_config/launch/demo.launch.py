@@ -60,8 +60,8 @@ def _launch_setup(context, *args, **kwargs):
     moveit_params = moveit_parameters(moveit_config)
 
     move_group_node = Node(
-        package="moveit_ros_move_group",
-        executable="move_group",
+        package="wit_moveit_humble_compat",
+        executable="move_group_humble_safe",
         output="screen",
         parameters=[moveit_params],
     )

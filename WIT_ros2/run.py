@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""WIT ROS2 single user entry point.
+
+The selected robot comes from configs/active.yaml. ROS and colcon environments
+are loaded by wit_ros2.cli, so users do not need to source setup files first.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import sys
+
+
+PACKAGE_ROOT = Path(__file__).resolve().parent
+REPOSITORY_ROOT = PACKAGE_ROOT.parent
+PROJECT_PYTHON = REPOSITORY_ROOT / "miniforge3" / "envs" / "wit-rebot" / "bin" / "python"
+
+# Make the documented command work from base/system Python as well. ROS2 nodes
+# still use the system Python selected by their own shebangs; this re-exec only
+# provides PyYAML and the repository management CLI.
+if (
+    PROJECT_PYTHON.is_file()
+    and Path(sys.executable).resolve() != PROJECT_PYTHON.resolve()
+    and os.environ.get("WIT_ROS2_BOOTSTRAPPED") != "1"
+):
+    environment = dict(os.environ)
+    environment["WIT_ROS2_BOOTSTRAPPED"] = "1"
+    os.execve(str(PROJECT_PYTHON), [str(PROJECT_PYTHON), __file__, *sys.argv[1:]], environment)
+
+if str(PACKAGE_ROOT) not in sys.path:
+    sys.path.insert(0, str(PACKAGE_ROOT))
+
+from wit_ros2.cli import main as cli_main  # noqa: E402
+from wit_ros2.registry import active_product_id, load_product  # noqa: E402
+
+
+ENTRYPOINTS = ("display", "moveit", "runtime", "gravity", "mit", "posvel")
+
+
+def acquire_product_lock(product_id: str):
+    """Hold one foreground ROS task per selected robot product."""
+    lock_root = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
+    lock_path = lock_root / f"wit_ros2_{product_id}.lock"
+    lock_file = lock_path.open("w", encoding="utf-8")
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        lock_file.close()
+        raise RuntimeError(
+            f"{product_id} 已有启动实例，请等待旧会话退出"
+        ) from exc
+    return lock_file
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="WIT ROS2统一入口；机器人型号自动读取 configs/active.yaml"
+    )
+    parser.add_argument(
+        "command",
+        choices=("list", "validate", "build", "test", "monitor", *ENTRYPOINTS),
+        help="monitor：在独立终端查看电机反馈，可用 monitor --help",
+    )
+    parser.add_argument(
+        "mode",
+        nargs="?",
+        choices=("menu", "free", "damped", "velocity_lock"),
+        help="gravity模式；省略时显示三模式菜单",
+    )
+    csv_options = parser.add_mutually_exclusive_group()
+    csv_options.add_argument(
+        "--csv", dest="csv_mode", action="store_const", const="true",
+        help="重力补偿直接开启 CSV 记录",
+    )
+    csv_options.add_argument(
+        "--no-csv", dest="csv_mode", action="store_const", const="false",
+        help="重力补偿直接关闭 CSV 记录",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    # Monitoring can run alongside the active ROS task with its own terminal.
+    if argv and argv[0] == "monitor":
+        monitor = REPOSITORY_ROOT / "WIT_commissioning/console/motor_monitor.py"
+        os.execv(sys.executable, [sys.executable, str(monitor), *argv[1:]])
+
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.mode is not None and args.command != "gravity":
+        parser.error("只有 gravity 命令可以指定重力模式")
+    if args.csv_mode is not None and args.command != "gravity":
+        parser.error("--csv / --no-csv 仅用于 gravity；实机运动学自动记录")
+
+    if args.command == "list":
+        return cli_main(["list"])
+
+    product_id = active_product_id()
+    product = load_product(product_id)
+    print(
+        f"活动机器人：{product.display_name} "
+        f"({product.config_product}, 来自 configs/active.yaml)",
+        flush=True,
+    )
+
+    if args.command in {"validate", "build", "test"}:
+        return cli_main([args.command, "--product", product_id])
+
+    entrypoint = "kinematics" if args.command in {"mit", "posvel"} else args.command
+    cli_args = [
+        "run", "--product", product_id, "--entrypoint", entrypoint,
+    ]
+    if args.command == "gravity":
+        cli_args.extend(["--launch-arg", f"mode:={args.mode or 'menu'}"])
+        if args.csv_mode is not None:
+            cli_args.extend(["--launch-arg", f"csv:={args.csv_mode}"])
+    elif args.command in {"mit", "posvel"}:
+        cli_args.extend(["--launch-arg", f"mode:={args.command}"])
+    try:
+        lock_file = acquire_product_lock(product_id)
+    except RuntimeError as error:
+        print(error, file=sys.stderr)
+        return 1
+    try:
+        return cli_main(cli_args)
+    finally:
+        lock_file.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

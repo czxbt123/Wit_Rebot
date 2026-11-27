@@ -4,6 +4,7 @@ display_name: ReBot机械臂（Panthera-HT 版本）
 robot_platform: ReBot机械臂
 motor_variant: panthera_ht
 motor_vendor: Panthera-HT
+config_product: PANTHERA_HT_V1
 ros_distro: humble
 workspace: workspaces/panthera_ht_rebot_v1
 
@@ -30,6 +31,16 @@ entrypoints:
     - launch
     - panthera_moveit_config
     - witd_moveit.launch.py
+  gravity:
+    - ros2
+    - launch
+    - wit_runtime_ros2_control
+    - gravity.launch.py
+  kinematics:
+    - ros2
+    - launch
+    - wit_runtime_ros2_control
+    - kinematics.launch.py
   moveit:
     - ros2
     - launch

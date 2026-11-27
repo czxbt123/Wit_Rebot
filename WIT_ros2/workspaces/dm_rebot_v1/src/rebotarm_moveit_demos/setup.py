@@ -24,9 +24,6 @@ setup(
         "console_scripts": [
             "pick_place = rebotarm_moveit_demos.pick_place:main",
             "draw_square = rebotarm_moveit_demos.draw_square:main",
-            "cartesian_path_test = rebotarm_moveit_demos.cartesian_path_test:main",
-            "cartesian_axis_control = rebotarm_moveit_demos.cartesian_axis_control:main",
-            "cartesian_orientation_control = rebotarm_moveit_demos.cartesian_orientation_control:main",
         ],
     },
 )

@@ -19,6 +19,7 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <exec_depend>moveit_ros_move_group</exec_depend>
+  <exec_depend>wit_moveit_humble_compat</exec_depend>
   <exec_depend>moveit_kinematics</exec_depend>
   <exec_depend>moveit_planners</exec_depend>
   <exec_depend>moveit_simple_controller_manager</exec_depend>
@@ -27,6 +28,7 @@
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>xacro</exec_depend>
   <exec_depend>wit_description_ros</exec_depend>
+  <exec_depend>wit_pinocchio_moveit_plugin</exec_depend>
   <!-- Real hardware is reached only through wit_runtime_ros2_control. -->
   <exec_depend>controller_manager</exec_depend>
   <exec_depend>moveit_configs_utils</exec_depend>
