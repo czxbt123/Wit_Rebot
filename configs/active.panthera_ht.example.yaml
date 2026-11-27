@@ -7,6 +7,7 @@ commissioning: WIT_commissioning/config/commissioning.yaml
 payload: configs/payloads/empty_tool.yaml
 controllers:
   gravity: configs/controllers/panthera_ht/gravity.yaml
+  gravity_lock: configs/controllers/panthera_ht/gravity_lock.yaml
   mit: configs/controllers/panthera_ht/mit.yaml
   posvel: configs/controllers/panthera_ht/posvel.yaml
   friction: configs/controllers/panthera_ht/friction.yaml

@@ -13,7 +13,10 @@
 #include <Eigen/Eigenvalues>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 
@@ -73,10 +76,45 @@ void validatePayload(const control::PayloadInertia& payload)
 
 struct PinocchioDynamicsModel::Impl
 {
+  struct PayloadBasis
+  {
+    std::array<::pinocchio::Model, 4> models;
+    std::array<std::unique_ptr<::pinocchio::Data>, 4> data;
+
+    PayloadBasis(const ::pinocchio::Model& source, const std::string& frame)
+        : models{source, source, source, source}
+    {
+      if (!source.existFrame(frame))
+      {
+        throw std::invalid_argument(
+            "URDF has no payload frame named " + frame);
+      }
+
+      const auto frame_id = source.getFrameId(frame);
+      const auto& attachment = source.frames[frame_id];
+      const std::array<Eigen::Vector3d, 4> centers{
+          Eigen::Vector3d::Zero(),
+          Eigen::Vector3d::UnitX(),
+          Eigen::Vector3d::UnitY(),
+          Eigen::Vector3d::UnitZ()};
+      for (std::size_t index = 0; index < models.size(); ++index)
+      {
+        models[index].appendBodyToJoint(
+            attachment.parentJoint,
+            ::pinocchio::Inertia(
+                1.0, centers[index], Eigen::Matrix3d::Zero()),
+            attachment.placement);
+        data[index] =
+            std::make_unique<::pinocchio::Data>(models[index]);
+      }
+    }
+  };
+
   ::pinocchio::Model model;
   ::pinocchio::Data data;
   std::size_t controlled_axes{};
   Eigen::VectorXd neutral;
+  std::map<std::string, std::unique_ptr<PayloadBasis>> payload_bases;
 
   Impl(
       const std::string& urdf_path,
@@ -208,6 +246,18 @@ struct PinocchioDynamicsModel::Impl
     }
     return result;
   }
+
+  PayloadBasis& payloadBasis(const std::string& frame)
+  {
+    const auto found = payload_bases.find(frame);
+    if (found != payload_bases.end())
+    {
+      return *found->second;
+    }
+    auto inserted = payload_bases.emplace(
+        frame, std::make_unique<PayloadBasis>(model, frame));
+    return *inserted.first->second;
+  }
 };
 
 PinocchioDynamicsModel::PinocchioDynamicsModel(
@@ -250,6 +300,49 @@ std::vector<double> PinocchioDynamicsModel::gravity(
   const auto& torque =
       ::pinocchio::computeGeneralizedGravity(impl_->model, impl_->data, q);
   return impl_->controlledVector(torque);
+}
+
+control::PayloadGravityRegressor
+PinocchioDynamicsModel::payloadGravityRegressor(
+    const std::vector<double>& position,
+    const std::string& frame)
+{
+  if (frame.empty())
+  {
+    throw std::invalid_argument("payload-regressor frame is empty");
+  }
+
+  const auto q = impl_->fullPosition(position);
+  const auto& base_torque =
+      ::pinocchio::computeGeneralizedGravity(impl_->model, impl_->data, q);
+  auto& basis = impl_->payloadBasis(frame);
+
+  std::array<Eigen::VectorXd, 4> gravity;
+  for (std::size_t index = 0; index < gravity.size(); ++index)
+  {
+    gravity[index] = ::pinocchio::computeGeneralizedGravity(
+        basis.models[index], *basis.data[index], q);
+  }
+
+  control::PayloadGravityRegressor result;
+  result.rows = impl_->controlled_axes;
+  result.values.resize(
+      result.rows * control::PayloadGravityRegressor::parameter_count);
+  for (std::size_t row = 0; row < result.rows; ++row)
+  {
+    const auto source = static_cast<Eigen::Index>(row);
+    const double mass_column = gravity[0][source] - base_torque[source];
+    result.values[row * 4] = mass_column;
+    // A unit mass located one metre along an axis has parameters [1, h].
+    // Subtract the origin unit-mass response to isolate each first moment.
+    result.values[row * 4 + 1] =
+        gravity[1][source] - gravity[0][source];
+    result.values[row * 4 + 2] =
+        gravity[2][source] - gravity[0][source];
+    result.values[row * 4 + 3] =
+        gravity[3][source] - gravity[0][source];
+  }
+  return result;
 }
 
 control::JointSpaceMatrix PinocchioDynamicsModel::massMatrix(

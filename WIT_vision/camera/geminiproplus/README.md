@@ -123,6 +123,19 @@ Generated results are `calibration/intrinsics.yaml`,
 `calibration/factory_rgbd.yaml`, and `calibration/hand_eye.yaml`; raw datasets
 stay under `records/calibration/` and are ignored by Git.
 
+When moving the same camera to a different robot, keep the camera intrinsics
+but collect a new hand-eye dataset and solve to a robot-specific candidate
+file before replacing the active result. For Panthera-HT:
+
+```bash
+DATASET=records/calibration/hand_eye_panthera_ht_20261125
+RESULT=calibration/hand_eye_panthera_ht.yaml
+
+./run.sh tools/hand_eye_capture.py --auto --target-count 25 --output "$DATASET"
+./run.sh tools/hand_eye_solve.py --manifest "$DATASET/dataset.json" --output "$RESULT"
+./run.sh tools/hand_eye_validate.py --result "$RESULT"
+```
+
 Run the reusable algorithm tests after changing calibration or transform code:
 
 ```bash

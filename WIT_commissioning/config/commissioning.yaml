@@ -10,20 +10,23 @@ console:
       read_only_rpc: true
       rate_hz: 200
       move_duration_s: 4
+      # MoveL使用TCP直线和最小jerk时间律；若连续IK要求更慢，witd会
+      # 自动延长整条路径，绝不会突破下面的关节速度上限。
+      movel_linear_speed_m_s: 0.05
+      movel_angular_speed_rad_s: 0.5
       settle_s: 1
       settle_timeout_s: 3.0
       safe_home_on_exit: true
       safe_home_velocity_limit_rad_s: 0.5
-      # POS_VEL第二参数是驱动器内部追赶目标时的最大速度，不是轨迹期望
-      # 速度。J4轨迹峰值约0.16 rad/s，限制为0.30可抑制其追赶误差时的
-      # 瞬时高速摆动；其它关节沿用厂家示例的0.50 rad/s。
-      joint_velocity_limits_rad_s: [0.5, 0.5, 0.5, 0.3, 0.5, 0.5]
+      # POS_VEL第二参数是驱动器内部追赶目标时的最大速度。快速档采用
+      # HT公开的1.0 rad/s整机上限；轨迹本身仍由Ruckig限制加速度和jerk。
+      joint_velocity_limits_rad_s: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
       posvel_trajectory:
         type: ruckig
         minimum_duration_s: 0.5
-        max_velocity_rad_s: [0.5, 0.5, 0.5, 0.3, 0.5, 0.5]
-        max_acceleration_rad_s2: [0.5, 0.5, 0.5, 0.3, 0.5, 0.5]
-        max_jerk_rad_s3: [2.0, 2.0, 2.0, 1.0, 2.0, 2.0]
+        max_velocity_rad_s: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+        max_acceleration_rad_s2: [2.0, 2.0, 2.0, 2.0, 2.0, 2.0]
+        max_jerk_rad_s3: [8.0, 8.0, 8.0, 8.0, 8.0, 8.0]
       cartesian_endpoint_trim:
         # 默认关闭；具体机器人可在其controllers/*/posvel.yaml中开启。
         enabled: false

@@ -127,6 +127,8 @@ class RuntimeCore final {
   bool loopRunning() const noexcept;
   std::vector<std::uint8_t> activeMotorIds() const;
   std::map<std::uint8_t, RuntimeFeedback> feedbackSnapshot() const;
+  std::optional<wit::control::GravityClosedLoopOutput>
+      gravityControlSnapshot() const;
 
  private:
   struct LatchedCommand {
@@ -171,6 +173,8 @@ class RuntimeCore final {
   std::map<std::uint8_t, std::size_t> derived_overspeed_counts_;
   std::unique_ptr<wit::control::GravityClosedLoopController>
       gravity_controller_;
+  std::optional<wit::control::GravityClosedLoopOutput>
+      last_gravity_output_;
   std::vector<std::uint8_t> gravity_motor_ids_;
   bool gravity_control_enabled_{true};
   Clock::time_point last_heartbeat_{};

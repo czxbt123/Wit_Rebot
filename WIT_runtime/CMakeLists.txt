@@ -6,15 +6,15 @@ set(WIT_ROBOT_PROFILE
   CACHE FILEPATH "Canonical robot product profile"
 )
 set(WIT_GRAVITY_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/controllers/gravity.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/controllers/dm/gravity.yaml"
   CACHE FILEPATH "Gravity controller profile"
 )
 set(WIT_MIT_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/controllers/mit.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/controllers/dm/mit.yaml"
   CACHE FILEPATH "MIT controller profile"
 )
 set(WIT_POSVEL_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/controllers/posvel.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/controllers/dm/posvel.yaml"
   CACHE FILEPATH "POS_VEL controller profile"
 )
 set(WIT_CALIBRATION_PROFILE
@@ -22,7 +22,7 @@ set(WIT_CALIBRATION_PROFILE
   CACHE FILEPATH "Per-arm calibration profile"
 )
 set(WIT_SAFETY_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/controllers/safety.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/controllers/dm/safety.yaml"
   CACHE FILEPATH "Safety controller profile"
 )
 set(WIT_DEPLOYMENT_PROFILE

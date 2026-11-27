@@ -16,7 +16,9 @@ preload_full_gravity: false
 # 从0%重力前馈平滑增加到100%所需时间；越长越柔和，但需要托住更久。
 startup_ramp_s: 0.5
 # 与Panthera-HT_Host/backend/app.py的Web重力模式一致。
-torque_limit_nm: [10.0, 10.0, 10.0, 10.0, 10.0, 3.7]
+# J2 在力臂伸直时承担最大重力矩。15 N·m 给重力前馈和锁定反馈留出
+# 余量，同时仍明显低于 6056_36 的 36 N·m 线侧上限。
+torque_limit_nm: [10.0, 15.0, 10.0, 10.0, 10.0, 3.7]
 j4_torque_bias_nm: 0.0
 # HT不叠加DM专用的J4静止锁定。
 j4_auto_lock: false

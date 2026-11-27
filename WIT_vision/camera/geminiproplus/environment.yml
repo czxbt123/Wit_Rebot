@@ -9,6 +9,8 @@ dependencies:
   - pybind11=2.11
   - numpy=1.26
   - pinocchio=3.9
+  - pexpect=4.9
+  - pytest=8
   - pip:
       # OpenCV 5.0's conda Python build used here omitted calibrateHandEye.
       # Keep the contrib wheel pinned because ChArUco and hand-eye need it.

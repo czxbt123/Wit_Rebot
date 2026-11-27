@@ -1,0 +1,189 @@
+schema_version: 1
+calibration_type: eye_in_hand
+created_utc: '2026-11-25T07:52:33.867340+00:00'
+frames:
+  result: gripper_from_camera
+  meaning: maps color-camera optical-frame points into the gripper frame
+installation:
+  robot_profile: PANTHERA_HT_V1
+  end_effector_frame: tcp_link
+  camera_serial: AY0PC011713
+  mount_status: temporary_camera_bracket_not_in_urdf
+  recalibrate_after_final_bracket: true
+  payload_model_includes_camera: false
+dataset: /home/baitian/WIT_rebot/WIT_vision/camera/geminiproplus/records/calibration/hand_eye_compare/gravity/dataset.json
+sample_filter:
+  excluded_one_based_indices:
+  - 1
+  maximum_reprojection_error_px: 1.0
+kinematic_diagnosis:
+  joint_angle_corrections_rad:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  applied_to_recorded_joints_before_fk: true
+  active_runtime_calibration_modified: false
+pose_diversity:
+  maximum_rotation_from_first_deg: 61.47877079812159
+  maximum_translation_from_first_m: 0.2108919100306555
+selected:
+  method: TSAI
+  sample_count: 24
+  gripper_from_camera:
+  - - -0.00511485741719131
+    - -0.4850634509441467
+    - 0.8744639997116845
+    - -0.09286483769690722
+  - - -0.9995276102993369
+    - 0.02898126912326182
+    - 0.010229481379899819
+    - 0.00606010200257546
+  - - -0.030305024053751406
+    - -0.8739985895859101
+    - -0.4849825470250875
+    - 0.08700937692992812
+  - - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+  translation_unit: metre
+  metrics:
+    static_board_translation_rms_m: 0.0040834077448181835
+    static_board_translation_max_m: 0.00841465157373161
+    static_board_rotation_rms_deg: 0.5109957803773474
+    static_board_rotation_max_deg: 1.1699280883133567
+    score: 0.0045293356863873105
+all_methods:
+- method: TSAI
+  sample_count: 24
+  gripper_from_camera:
+  - - -0.00511485741719131
+    - -0.4850634509441467
+    - 0.8744639997116845
+    - -0.09286483769690722
+  - - -0.9995276102993369
+    - 0.02898126912326182
+    - 0.010229481379899819
+    - 0.00606010200257546
+  - - -0.030305024053751406
+    - -0.8739985895859101
+    - -0.4849825470250875
+    - 0.08700937692992812
+  - - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+  translation_unit: metre
+  metrics:
+    static_board_translation_rms_m: 0.0040834077448181835
+    static_board_translation_max_m: 0.00841465157373161
+    static_board_rotation_rms_deg: 0.5109957803773474
+    static_board_rotation_max_deg: 1.1699280883133567
+    score: 0.0045293356863873105
+- method: PARK
+  sample_count: 24
+  gripper_from_camera:
+  - - -0.004155267233624164
+    - -0.48487490045959614
+    - 0.8745736473611093
+    - -0.09295037693859297
+  - - -0.9996400448885903
+    - 0.025195058944521294
+    - 0.009218983670709037
+    - 0.006310865382247529
+  - - -0.026504988386262668
+    - -0.8742205327656627
+    - -0.48480505946366265
+    - 0.08695096483451181
+  - - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+  translation_unit: metre
+  metrics:
+    static_board_translation_rms_m: 0.0041122576944737045
+    static_board_translation_max_m: 0.008289876047750252
+    static_board_rotation_rms_deg: 0.5062667427958859
+    static_board_rotation_max_deg: 1.1115266724513528
+    score: 0.004554058772230479
+- method: HORAUD
+  sample_count: 24
+  gripper_from_camera:
+  - - -0.003868831748798346
+    - -0.48471855192913993
+    - 0.8746616246049772
+    - -0.09296152925901437
+  - - -0.99964232424563
+    - 0.025020596193394945
+    - 0.009444222727290064
+    - 0.006313378751877808
+  - - -0.026462345279568644
+    - -0.8743122412398477
+    - -0.4846419803323486
+    - 0.08695003310768944
+  - - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+  translation_unit: metre
+  metrics:
+    static_board_translation_rms_m: 0.004117937444149027
+    static_board_translation_max_m: 0.008255357537201108
+    static_board_rotation_rms_deg: 0.5061984810337913
+    static_board_rotation_max_deg: 1.1032590241612186
+    score: 0.004559678952280714
+- method: DANIILIDIS
+  sample_count: 24
+  gripper_from_camera:
+  - - -0.004561914380014215
+    - -0.4859415783558323
+    - 0.8739793884081202
+    - -0.09472303907713778
+  - - -0.9995772992884242
+    - 0.02731064968150751
+    - 0.009967505266299581
+    - 0.004913873239770479
+  - - -0.028712570147047922
+    - -0.8735644857931304
+    - -0.48586075935038664
+    - 0.08668636580588267
+  - - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+  translation_unit: metre
+  metrics:
+    static_board_translation_rms_m: 0.004167152145074417
+    static_board_translation_max_m: 0.00917144389453355
+    static_board_rotation_rms_deg: 0.5091538442319087
+    static_board_rotation_max_deg: 1.165658474391769
+    score: 0.0046114726941260745
+- method: ANDREFF
+  sample_count: 24
+  gripper_from_camera:
+  - - -0.0037317128349393935
+    - -0.4851898378403901
+    - 0.8744008780735149
+    - -0.08902029430094074
+  - - -0.999647425658912
+    - 0.024797207439143182
+    - 0.009493306943876345
+    - 0.006087736903296482
+  - - -0.02628875601522629
+    - -0.8740571604647126
+    - -0.48511130841028205
+    - 0.08314444357238779
+  - - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+  translation_unit: metre
+  metrics:
+    static_board_translation_rms_m: 0.004265519793361901
+    static_board_translation_max_m: 0.00877440663362239
+    static_board_rotation_rms_deg: 0.5063769964622696
+    static_board_rotation_max_deg: 1.1104401228561849
+    score: 0.004707417085593215

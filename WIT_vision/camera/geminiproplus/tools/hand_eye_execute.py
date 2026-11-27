@@ -88,7 +88,18 @@ def main() -> int:
     parser.add_argument(
         "--control-mode", choices=("mit", "posvel"), default="mit"
     )
-    parser.add_argument("--capture-timeout", type=float, default=20.0)
+    parser.add_argument("--capture-timeout", type=float, default=45.0)
+    # Panthera velocity feedback is a 200 Hz derivative of quantized encoder
+    # positions and can spike near 0.23 rad/s while the joint moves only one
+    # encoder count. Per-pose capture starts after the controller settle phase,
+    # so actual stationarity is guarded by joint delta and accumulated drift.
+    parser.add_argument("--capture-maximum-speed", type=float, default=0.25)
+    parser.add_argument(
+        "--capture-maximum-joint-delta", type=float, default=0.004
+    )
+    parser.add_argument(
+        "--capture-maximum-settle-drift", type=float, default=0.0065
+    )
     parser.add_argument("--plan", type=Path, default=PLAN)
     parser.add_argument("--dataset", type=Path, default=DATASET)
     parser.add_argument("--capture-log", type=Path, default=CAPTURE_LOG)
@@ -105,6 +116,16 @@ def main() -> int:
             "six model-radian offsets added to every stored plan pose; use "
             "the negative active zero offsets to replay legacy raw positions"
         ),
+    )
+    parser.add_argument(
+        "--motion-velocity-limit",
+        type=float,
+        help="temporary six-axis velocity limit for this acquisition run",
+    )
+    parser.add_argument(
+        "--move-duration-s",
+        type=float,
+        help="temporary minimum trajectory duration for this acquisition run",
     )
     args = parser.parse_args()
 
@@ -150,37 +171,45 @@ def main() -> int:
     if existing_samples >= capture_count:
         raise RuntimeError("hand_eye dataset already satisfies this plan")
 
-    start_index = 0
-    replay_capture_index = None
     if args.resume and existing_samples:
-        seen = 0
-        for index, pose in enumerate(poses):
-            if bool(pose.get("capture", False)):
-                seen += 1
-                if seen == existing_samples:
-                    start_index = index
-                    replay_capture_index = index
-                    break
-        else:
+        if existing_samples > capture_count:
             raise RuntimeError(
-                "existing sample count does not match a capture in this plan"
+                "existing sample count exceeds captures in this plan"
             )
         print(
-            f"Resume: replay pose {poses[start_index]['name']} and continue "
-            f"from {existing_samples}/{capture_count}",
+            "Resume: replay the complete safety path, skip the first "
+            f"{existing_samples} completed captures, then continue to "
+            f"{capture_count}",
             flush=True,
         )
 
     commissioning_python = (
         PROJECT_ROOT / "miniforge3" / "envs" / "wit-pinocchio" / "bin" / "python"
     )
-    console_script = PROJECT_ROOT / "WIT_commissioning" / "tools" / "kinematics_console.py"
+    console_script = (
+        PROJECT_ROOT / "WIT_commissioning" / "console" / "kinematics_console.py"
+    )
     camera_run = CAMERA_ROOT / "run.sh"
+
+    console_environment = dict(os.environ)
+    if args.motion_velocity_limit is not None:
+        if args.motion_velocity_limit <= 0.0:
+            raise ValueError("--motion-velocity-limit must be positive")
+        six_velocity = ",".join([f"{args.motion_velocity_limit:g}"] * 6)
+        console_environment["WIT_KINEMATICS_JOINT_VELOCITY_LIMITS"] = six_velocity
+        console_environment["WIT_KINEMATICS_POSVEL_MAX_VELOCITIES"] = six_velocity
+    if args.move_duration_s is not None:
+        if args.move_duration_s <= 0.0:
+            raise ValueError("--move-duration-s must be positive")
+        console_environment["WIT_KINEMATICS_MOVE_DURATION_S"] = (
+            f"{args.move_duration_s:g}"
+        )
 
     console = pexpect.spawn(
         str(commissioning_python),
         [str(console_script)],
         cwd=str(PROJECT_ROOT),
+        env=console_environment,
         encoding="utf-8",
         timeout=45,
     )
@@ -190,6 +219,8 @@ def main() -> int:
     try:
         console.expect("请选择 >")
         console.sendline("4" if args.control_mode == "mit" else "3")
+        console.expect("按回车启动（输入 q 取消）> ")
+        console.sendline("")
         console.expect("WIT> ")
         startup = console.before
         if "Kinematics read-only RPC listening" not in startup:
@@ -209,31 +240,13 @@ def main() -> int:
         )
 
         capture_log_path.parent.mkdir(parents=True, exist_ok=True)
-        capture_log = capture_log_path.open("w", encoding="utf-8")
-        capture = subprocess.Popen(
-            [
-                str(camera_run),
-                "tools/hand_eye_capture.py",
-                "--output",
-                str(dataset.parent),
-                "--auto",
-                "--target-count",
-                str(capture_count),
-                "--settle-seconds",
-                "1.5",
-                "--minimum-translation-change",
-                "0.03",
-                "--minimum-rotation-change-deg",
-                "10.0",
-            ],
-            cwd=CAMERA_ROOT,
-            stdout=capture_log,
-            stderr=subprocess.STDOUT,
-            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+        capture_log = capture_log_path.open(
+            "a" if args.resume else "w", encoding="utf-8"
         )
 
         expected_samples = existing_samples
-        for zero_index in range(start_index, len(poses)):
+        capture_pose_index = 0
+        for zero_index in range(len(poses)):
             pose = poses[zero_index]
             index = zero_index + 1
             name = str(pose.get("name", f"pose_{index}"))
@@ -251,17 +264,48 @@ def main() -> int:
             motion_output = console.before
             if "fault:" in motion_output.lower() or "Target rejected:" in motion_output:
                 raise RuntimeError(f"{name}: motion failed: {motion_output[-1200:]}")
-            if capture is not None and capture.poll() not in (None, 0):
-                raise RuntimeError(
-                    f"camera collector exited with code {capture.returncode}; "
-                    f"see {capture_log_path}"
-                )
-            should_capture = bool(pose.get("capture", False)) and (
-                zero_index != replay_capture_index
+            is_capture_pose = bool(pose.get("capture", False))
+            if is_capture_pose:
+                capture_pose_index += 1
+            should_capture = (
+                is_capture_pose and capture_pose_index > existing_samples
             )
             if should_capture:
                 expected_samples += 1
+                capture = subprocess.Popen(
+                    [
+                        str(camera_run),
+                        "tools/hand_eye_capture.py",
+                        "--output",
+                        str(dataset.parent),
+                        "--auto",
+                        "--single-shot",
+                        "--settle-seconds",
+                        "1.5",
+                        "--maximum-speed",
+                        f"{args.capture_maximum_speed:g}",
+                        "--maximum-joint-delta",
+                        f"{args.capture_maximum_joint_delta:g}",
+                        "--maximum-settle-drift",
+                        f"{args.capture_maximum_settle_drift:g}",
+                        "--minimum-translation-change",
+                        "0.03",
+                        "--minimum-rotation-change-deg",
+                        "10.0",
+                    ],
+                    cwd=CAMERA_ROOT,
+                    stdout=capture_log,
+                    stderr=subprocess.STDOUT,
+                    env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                )
                 _wait_for_sample(dataset, expected_samples, args.capture_timeout)
+                capture.wait(timeout=10)
+                if capture.returncode != 0:
+                    raise RuntimeError(
+                        f"camera collector exited with code {capture.returncode}; "
+                        f"see {capture_log_path}"
+                    )
+                capture = None
                 print(
                     f"[{index:02d}/{len(poses):02d}] {name}: "
                     f"captured {expected_samples}/{capture_count}",
@@ -273,13 +317,9 @@ def main() -> int:
                     flush=True,
                 )
 
-        if capture is None:
-            raise RuntimeError("camera collector did not start")
-        capture.wait(timeout=15)
-        if capture.returncode != 0 or _sample_count(dataset) != capture_count:
+        if _sample_count(dataset) != capture_count:
             raise RuntimeError(
-                "collector result "
-                f"code={capture.returncode}, samples={_sample_count(dataset)}"
+                f"collector result samples={_sample_count(dataset)}"
             )
         console.sendline("q")
         console.expect(pexpect.EOF, timeout=30)

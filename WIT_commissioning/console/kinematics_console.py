@@ -7,6 +7,7 @@ The selected child program stays interactive and receives targets from stdin.
 
 from __future__ import annotations
 
+import os
 import signal
 import subprocess
 import sys
@@ -27,6 +28,21 @@ from WIT_commissioning.common.witd_launcher import (
     payload_arguments,
     witd_environment,
 )
+
+
+def _environment_float(name: str, fallback: float) -> float:
+    value = os.environ.get(name)
+    return fallback if value is None else float(value)
+
+
+def _environment_six_axis(name: str, fallback: list[float]) -> list[float]:
+    value = os.environ.get(name)
+    if value is None:
+        return fallback
+    result = [float(item.strip()) for item in value.split(",")]
+    if len(result) != 6 or any(item <= 0.0 for item in result):
+        raise ValueError(f"{name} 必须是六个逗号分隔的正数")
+    return result
 
 
 def load_console_config() -> dict:
@@ -78,9 +94,32 @@ def run_real(mode: str, config: dict) -> int:
         if mode == "mit"
         else default_rate_hz
     )
-    move_duration_s = float(defaults.get("move_duration_s", 4.0))
-    settle_s = float(defaults.get("settle_s", 1.0))
-    settle_timeout_s = float(defaults.get("settle_timeout_s", 8.0))
+    move_duration_s = _environment_float(
+        "WIT_KINEMATICS_MOVE_DURATION_S",
+        float(defaults.get("move_duration_s", 4.0)),
+    )
+    movel_linear_speed = _environment_float(
+        "WIT_KINEMATICS_MOVEL_LINEAR_SPEED_M_S",
+        float(defaults.get("movel_linear_speed_m_s", 0.05)),
+    )
+    movel_angular_speed = _environment_float(
+        "WIT_KINEMATICS_MOVEL_ANGULAR_SPEED_RAD_S",
+        float(defaults.get("movel_angular_speed_rad_s", 0.5)),
+    )
+    settle_s = _environment_float(
+        "WIT_KINEMATICS_SETTLE_S",
+        float(defaults.get("settle_s", 1.0)),
+    )
+    if settle_s < 0.0:
+        raise ValueError("WIT_KINEMATICS_SETTLE_S 不能小于0")
+    # Normal commissioning keeps the configured precision wait.  Automated
+    # motion-only replays may shorten it without changing the robot profile.
+    settle_timeout_s = _environment_float(
+        "WIT_KINEMATICS_SETTLE_TIMEOUT_S",
+        float(defaults.get("settle_timeout_s", 8.0)),
+    )
+    if settle_timeout_s <= 0.0:
+        raise ValueError("WIT_KINEMATICS_SETTLE_TIMEOUT_S 必须大于0")
     safe_home_on_exit = bool(defaults.get("safe_home_on_exit", True))
     safe_home_velocity_limit = float(
         defaults.get("safe_home_velocity_limit_rad_s", 0.5)
@@ -92,7 +131,19 @@ def run_real(mode: str, config: dict) -> int:
     if not isinstance(joint_velocity_limits, list) or len(joint_velocity_limits) != 6:
         raise ValueError("joint_velocity_limits_rad_s 必须包含六个数")
     joint_velocity_limits = [float(value) for value in joint_velocity_limits]
-    posvel_trajectory = defaults.get("posvel_trajectory", {})
+    joint_velocity_limits = _environment_six_axis(
+        "WIT_KINEMATICS_JOINT_VELOCITY_LIMITS", joint_velocity_limits
+    )
+    posvel_config = config.get("posvel", {})
+    if not isinstance(posvel_config, dict):
+        raise ValueError("POS_VEL控制器配置必须是映射")
+    posvel_trajectory = dict(defaults.get("posvel_trajectory", {}))
+    controller_trajectory = posvel_config.get("trajectory", {})
+    if not isinstance(controller_trajectory, dict):
+        raise ValueError("POS_VEL控制器trajectory必须是映射")
+    # 通用commissioning配置提供默认值，具体机器人可在自己的POS_VEL
+    # 控制器配置中覆盖。这样DM与HT仍共用启动器，但不会共用动态参数。
+    posvel_trajectory.update(controller_trajectory)
     if not isinstance(posvel_trajectory, dict):
         raise ValueError("posvel_trajectory 必须是映射")
     posvel_trajectory_type = str(
@@ -116,8 +167,14 @@ def run_real(mode: str, config: dict) -> int:
     posvel_max_acceleration = trajectory_six_axis(
         "max_acceleration_rad_s2", [0.5, 0.5, 0.5, 1.0, 1.0, 1.0]
     )
+    posvel_max_acceleration = _environment_six_axis(
+        "WIT_KINEMATICS_POSVEL_MAX_ACCELERATIONS", posvel_max_acceleration
+    )
     posvel_max_velocity = trajectory_six_axis(
         "max_velocity_rad_s", joint_velocity_limits
+    )
+    posvel_max_velocity = _environment_six_axis(
+        "WIT_KINEMATICS_POSVEL_MAX_VELOCITIES", posvel_max_velocity
     )
     if any(
         trajectory_limit > motor_limit
@@ -131,9 +188,9 @@ def run_real(mode: str, config: dict) -> int:
     posvel_max_jerk = trajectory_six_axis(
         "max_jerk_rad_s3", [2.0, 2.0, 2.0, 4.0, 4.0, 4.0]
     )
-    posvel_config = config.get("posvel", {})
-    if not isinstance(posvel_config, dict):
-        raise ValueError("POS_VEL控制器配置必须是映射")
+    posvel_max_jerk = _environment_six_axis(
+        "WIT_KINEMATICS_POSVEL_MAX_JERKS", posvel_max_jerk
+    )
     cartesian_trim = posvel_config.get(
         "continuous_tracking_compensation",
         posvel_config.get(
@@ -152,9 +209,22 @@ def run_real(mode: str, config: dict) -> int:
     cartesian_trim_limit = float(
         cartesian_trim.get("maximum_total_rad", 0.02)
     )
-    cartesian_trim_deadband = float(
-        cartesian_trim.get("correction_deadband_rad", 0.0001)
+    cartesian_trim_deadband_config = cartesian_trim.get(
+        "correction_deadband_rad", 0.0001
     )
+    cartesian_trim_deadbands = None
+    if isinstance(cartesian_trim_deadband_config, list):
+        if len(cartesian_trim_deadband_config) != 6:
+            raise ValueError(
+                "continuous_tracking_compensation.correction_deadband_rad "
+                "必须包含J1～J6六个数值"
+            )
+        cartesian_trim_deadbands = [
+            float(value) for value in cartesian_trim_deadband_config
+        ]
+        cartesian_trim_deadband = cartesian_trim_deadbands[0]
+    else:
+        cartesian_trim_deadband = float(cartesian_trim_deadband_config)
     cartesian_trim_delay = float(cartesian_trim.get("delay_s", 0.5))
     cartesian_trim_velocity_gate = float(
         cartesian_trim.get("velocity_gate_rad_s", 0.05)
@@ -240,6 +310,11 @@ def run_real(mode: str, config: dict) -> int:
         + ", ".join(f"J{i + 1}={value:g}" for i, value in enumerate(joint_velocity_limits))
         + " rad/s"
     )
+    print(
+        "  MoveL TCP限制："
+        f"平移<={movel_linear_speed:g} m/s，"
+        f"旋转<={movel_angular_speed:g} rad/s"
+    )
     if mode == "posvel":
         if cartesian_trim_enabled:
             print(
@@ -251,6 +326,15 @@ def run_real(mode: str, config: dict) -> int:
                 f"延迟={cartesian_trim_delay:g} s，"
                 "关节=" + ",".join(f"J{value}" for value in cartesian_trim_motors)
             )
+            if cartesian_trim_deadbands is not None:
+                print(
+                    "  POS_VEL六轴补偿死区："
+                    + ", ".join(
+                        f"J{i + 1}={value:g}"
+                        for i, value in enumerate(cartesian_trim_deadbands)
+                    )
+                    + " rad"
+                )
         else:
             print("  POS_VEL连续反馈补偿：关闭")
     if mode == "mit":
@@ -298,6 +382,10 @@ def run_real(mode: str, config: dict) -> int:
         f"{rate_hz:g}",
         "--move-duration-s",
         f"{move_duration_s:g}",
+        "--movel-linear-speed",
+        f"{movel_linear_speed:g}",
+        "--movel-angular-speed",
+        f"{movel_angular_speed:g}",
         "--settle-s",
         f"{settle_s:g}",
         "--console-settle-timeout-s",
@@ -361,6 +449,11 @@ def run_real(mode: str, config: dict) -> int:
             "--posvel-cartesian-trim-motors",
             ",".join(str(value) for value in cartesian_trim_motors),
         ])
+        if cartesian_trim_deadbands is not None:
+            command.extend([
+                "--posvel-cartesian-trim-deadbands",
+                ",".join(f"{value:g}" for value in cartesian_trim_deadbands),
+            ])
     if safe_home_on_exit:
         command.append("--safe-home-on-exit")
     if bool(defaults.get("read_only_rpc", False)):
@@ -418,8 +511,8 @@ def print_menu() -> None:
     print("=" * 62)
     print("  1  正运动学仿真：输入 J1~J6 角度（度），MeshCat 显示")
     print("  2  逆运动学仿真：输入 XYZ / XYZ+RPY，MeshCat 显示")
-    print("  3  POS_VEL 实机：启动后在 WIT> 中输入关节角或末端位姿")
-    print("  4  MIT 实机：启动后在 WIT> 中输入关节角或末端位姿")
+    print("  3  POS_VEL 实机：MoveJ、MoveL、Jog、FK/IK")
+    print("  4  MIT 实机：MoveJ、MoveL、Jog、FK/IK")
     print("  仿真内按 z：关闭当前仿真并返回本菜单")
     print("  实机内输入 home：慢速回零并保持；z：回零、失能并返回本菜单")
     print("  实机内第一次 Ctrl+C：回零并失能；stop/第二次 Ctrl+C：立即失能")

@@ -48,6 +48,9 @@ class PinocchioDynamicsModel final : public control::IDynamicsModel
       const std::vector<double>& position,
       const std::vector<double>& velocity,
       const std::vector<double>& acceleration) override;
+  control::PayloadGravityRegressor payloadGravityRegressor(
+      const std::vector<double>& position,
+      const std::string& frame) override;
 
  private:
   struct Impl;

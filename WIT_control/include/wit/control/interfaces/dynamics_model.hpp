@@ -35,6 +35,31 @@ struct JointSpaceMatrix
   }
 };
 
+// Gravity-only payload regressor. Columns use the physically meaningful
+// parameter order [m, m*cx, m*cy, m*cz], where the center of mass is expressed
+// in the selected attachment frame. Therefore:
+//
+//   tau_payload(q) = Y_payload(q) * [m, m*cx, m*cy, m*cz]^T
+//
+// Rotational inertia does not contribute while the payload is static and is
+// intentionally excluded from this gravity-identification interface.
+struct PayloadGravityRegressor
+{
+  static constexpr std::size_t parameter_count = 4;
+
+  std::size_t rows{};
+  std::vector<double> values;
+
+  double at(std::size_t row, std::size_t column) const
+  {
+    if (row >= rows || column >= parameter_count)
+    {
+      throw std::out_of_range("payload-regressor index is out of range");
+    }
+    return values[row * parameter_count + column];
+  }
+};
+
 // Model-only interface. Implementations must not communicate with motors or
 // own a control loop. Inputs and outputs contain the configured arm axes only;
 // auxiliary URDF joints are held at the model neutral position.
@@ -71,6 +96,11 @@ class IDynamicsModel
       const std::vector<double>& position,
       const std::vector<double>& velocity,
       const std::vector<double>& acceleration) = 0;
+  // Linear gravity regressor for an additional rigid payload attached to an
+  // existing model frame. Implementations perform model calculations only.
+  virtual PayloadGravityRegressor payloadGravityRegressor(
+      const std::vector<double>& position,
+      const std::string& frame) = 0;
 };
 
 }  // namespace wit::control

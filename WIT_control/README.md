@@ -33,5 +33,14 @@ tau = model_ff + auxiliary_ff + Kp*(qd-q) + Kd*(vd-v)
 计算 PD 并把完整结果作为力矩命令下发。二者使用相同目标状态和相同 Pinocchio
 前馈，不允许各自维护一套 FK/IK 或重力公式。
 
+`GravityClosedLoopController` 的末端速度锁止模式通过运动学接口取得 Jacobian，
+并采用 `FOLLOW -> BRAKING -> LOCKED` 三阶段状态机。松手后先用独立 Kd 做
+无位置弹簧的阻尼减速，停稳后才捕获关节位置，避免惯性越过目标后被 Kp 拉回。
+用 `J(q)dq` 计算末端线速度和角速度。静止时冻结当前关节参考并允许小幅有界积分
+抵消恒定负载。Panthera-HT 还使用 Pinocchio 完整逆动力学与电机电流估算力矩形成
+外力残差：只有“末端运动 + 持续外力”同时成立才允许参考跟随；外力撤销后即使机械臂
+仍有惯性速度，也会立即进入 BRAKING；制动稳定后才捕获当前位置。它不会把机械臂
+持续拉回程序启动姿态。
+
 审核后的控制参数来自根目录 `configs/controllers/`。本项目固定使用C++控制库，
 具体Pinocchio模型由组合层显式链接，因此本包不再维护无实际分支的`platform/`声明。

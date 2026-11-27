@@ -100,6 +100,29 @@ int main()
   assert(std::abs(masked_trim.trim()[0] - 0.002) < 1.0e-12);
   assert(std::abs(masked_trim.trim()[1]) < 1.0e-12);
 
+  // Per-axis deadbands allow coarse-feedback load-bearing joints to stop
+  // searching while low-load joints can still cross one encoder count.
+  wit::control::CartesianEndpointTrim per_axis_deadband(
+      {1.0, 0.02, 0.10, 0.0001,
+       {true, true}, {0.005, 0.020}});
+  per_axis_deadband.reset(2);
+  const auto per_axis_result = per_axis_deadband.updateJointTracking(
+      {0.01, 0.01}, {0.0, 0.0}, lower, upper);
+  assert(per_axis_result.updated);
+  assert(std::abs(per_axis_deadband.trim()[0] - 0.01) < 1.0e-12);
+  assert(std::abs(per_axis_deadband.trim()[1]) < 1.0e-12);
+
+  // At a nominal lower joint limit a negative trim must remain available to
+  // cancel a positive feed-forward term. Runtime clamps the final composed
+  // command to the physical limits.
+  wit::control::CartesianEndpointTrim boundary_trim(
+      {1.0, 0.02, 0.10, 0.0001, {true, false}});
+  boundary_trim.reset(2);
+  const auto boundary_result = boundary_trim.updateJointTracking(
+      {0.0, 0.0}, {0.01, 0.0}, {0.0, -1.0}, upper);
+  assert(boundary_result.updated);
+  assert(std::abs(boundary_trim.trim()[0] + 0.01) < 1.0e-12);
+
   // The same bounded controller also works while the nominal target moves.
   // Runtime supplies the instantaneous target pose on every update, so the
   // correction starts before the final endpoint is reached.

@@ -1,0 +1,73 @@
+schema_version: 1
+profile: PANTHERA_HT_V1
+controller: gravity_velocity_lock
+validated: false
+validation_scope: upstream_rebot_velocity_lock_reference_software_only
+
+# 末端速度锁止重力补偿：
+# 静止时锁住当前姿态；外力推动到超过释放速度后，目标关节随反馈更新；
+# 停稳一段时间后在新姿态重新锁住，不会返回程序启动时的旧姿态。
+pd_execution: drive_side
+# 稳定优先配置：允许手动推动时更有阻力，换取松手后更短的滑行距离。
+kp: [8.0, 18.0, 12.0, 10.0, 8.0, 8.0]
+kd: [1.5, 3.0, 2.5, 2.0, 1.2, 1.2]
+
+# 松手后的独立制动阻尼，只在 BRAKING 阶段生效。J2/J3惯量和负载较大，
+# 使用更高阻尼；正常 FOLLOW 拖动仍使用上面的 Kd，不会因此明显变重。
+braking_kd: [2.0, 4.0, 3.5, 2.5, 1.5, 1.5]
+braking_settle_duration_s: 0.08
+# 这是制动观察窗口，不是强制锁定超时；窗口结束仍未停稳会继续制动。
+braking_max_duration_s: 0.40
+
+# TCP 速度可能因多个关节互相抵消而接近零，因此锁定前还要求每个关节
+# 的滤波速度都低于对应阈值。
+joint_relock_speed_limit_rad_s: [0.03, 0.03, 0.03, 0.03, 0.03, 0.03]
+
+# 锁止阶段的小积分用于抵消少量未建模恒定负载，例如轻量摄像头。
+# 积分在拖动跟随阶段清零，避免松手后残余力矩将机械臂推走。
+# J2 承担主要肩部负载；实机日志也显示 J3/J4 存在姿态相关静态残差，
+# 因此三轴都使用有界积分，但上限保持较小，避免积分掩盖持续人手推力。
+ki: [1.0, 6.0, 3.0, 3.0, 1.0, 1.0]
+integral_limit_nm: [0.3, 1.0, 0.5, 0.4, 0.3, 0.3]
+
+# BRAKING -> LOCKED 时，用已经慢速学习到的静态残差预置保持力矩。
+# J2/J3/J4 使用一半学习值，避免姿态变化后完整预载造成反向回弹。
+integral_bias_preload_scale: [0.0, 0.5, 0.5, 0.5, 0.0, 0.0]
+
+# 释放阈值必须高于重新锁止阈值，形成滞回区以避免状态反复切换。
+linear_release_threshold_m_s: 0.04
+angular_release_threshold_rad_s: 0.08
+linear_relock_threshold_m_s: 0.02
+angular_relock_threshold_rad_s: 0.04
+relock_settle_duration_s: 0.15
+velocity_filter_time_constant_s: 0.03
+
+# 启动阶段只跟随并等待重力前馈稳定，避免把启动轻微位移误判为拖动。
+# 若未知负载导致松手后持续下落，最长跟随时间到达后会强制进入 BRAKING，
+# 先用阻尼减速，再由位置锁止和有界积分保持姿态。
+startup_settle_duration_s: 0.60
+max_follow_duration_s: 0.80
+minimum_hold_duration_s: 0.15
+
+# 外力残差检测：Pinocchio 计算 M(q)qdd+C(q,dq)dq+g(q)，再减去电机
+# 电流估算力矩。只有残差持续超过阈值且末端确实在运动时才进入 FOLLOW；
+# FOLLOW 中残差撤销后进入 BRAKING，以纯阻尼消除惯性；速度稳定后才捕获位置。
+external_contact_detection_enabled: true
+external_contact_torque_threshold_nm: [0.60, 0.80, 0.80, 0.40, 0.25, 0.20]
+# 静止锁定时慢速学习 URDF、固定工具和电流零偏；限制值防止把持续人手推力
+# 或异常负载完整吸收到基线中。
+external_contact_bias_limit_nm: [1.50, 3.00, 3.00, 1.50, 0.80, 0.50]
+external_contact_release_ratio: 0.60
+external_contact_on_duration_s: 0.04
+external_contact_off_duration_s: 0.08
+external_contact_residual_filter_time_constant_s: 0.05
+external_contact_acceleration_filter_time_constant_s: 0.04
+external_contact_bias_adaptation_time_constant_s: 2.0
+
+# 状态机参考 Seeed reBotArm 末端速度锁止实现；当前参数依据 Panthera-HT
+# 日志调整为稳定优先版本，仍需从低速、托臂状态验证后再继续提高增益。
+vendor_reference:
+  documentation: https://wiki.seeedstudio.com/cn/rebot_arm_b601_dm_pinocchio_meshcat/
+  implementation: https://github.com/Seeed-Projects/reBotArm_control_py/blob/main/example/10_gravity_compensation_lock.py
+  state_machine: LOCKED_CONTACT_FOLLOW_CAPTURE
+

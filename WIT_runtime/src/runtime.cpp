@@ -144,6 +144,7 @@ void RuntimeCore::attachGravityController(
   }
   gravity_controller_ = std::move(controller);
   gravity_motor_ids_ = unique;
+  last_gravity_output_.reset();
   gravity_control_enabled_ = true;
 }
 
@@ -184,17 +185,21 @@ std::map<std::uint8_t, RuntimeFeedback> RuntimeCore::prepareGravityControl(
   const auto result = probeDisabledFeedbackLocked(probe_motor_ids, timeout);
   std::vector<double> positions;
   std::vector<double> velocities;
+  std::vector<double> torques;
   positions.reserve(gravity_motor_ids_.size());
   velocities.reserve(gravity_motor_ids_.size());
+  torques.reserve(gravity_motor_ids_.size());
   for (const auto motor_id : gravity_motor_ids_) {
     const auto& sample = result.at(motor_id);
     positions.push_back(sample.motion.position);
     velocities.push_back(sample.motion.velocity);
+    torques.push_back(sample.motion.torque);
   }
   gravity_controller_->reset(positions);
   gravity_control_enabled_ = true;
   const auto output = gravity_controller_->update(
-      positions, velocities, 0.0, 0.0);
+      positions, velocities, torques, 0.0, 0.0);
+  last_gravity_output_ = output;
   for (std::size_t index = 0; index < gravity_motor_ids_.size(); ++index) {
     const auto motor_id = gravity_motor_ids_[index];
     wit::core::JointCommand command;
@@ -838,8 +843,10 @@ void RuntimeCore::updateGravityControlLocked(Clock::time_point now) {
   }
   std::vector<double> positions;
   std::vector<double> velocities;
+  std::vector<double> torques;
   positions.reserve(gravity_motor_ids_.size());
   velocities.reserve(gravity_motor_ids_.size());
+  torques.reserve(gravity_motor_ids_.size());
   for (const auto motor_id : gravity_motor_ids_) {
     const auto found = feedback_.find(motor_id);
     if (found == feedback_.end()) {
@@ -860,13 +867,15 @@ void RuntimeCore::updateGravityControlLocked(Clock::time_point now) {
                ? feedback.derived_velocity_rad_s
                : feedback.motion.velocity)
         : 0.0);
+    torques.push_back(feedback.motion.torque);
   }
   const auto dt = std::max(
       0.0, std::chrono::duration<double>(now - last_gravity_update_).count());
   const auto elapsed = std::max(
       0.0, std::chrono::duration<double>(now - gravity_started_).count());
   const auto output = gravity_controller_->update(
-      positions, velocities, dt, elapsed);
+      positions, velocities, torques, dt, elapsed);
+  last_gravity_output_ = output;
   last_gravity_update_ = now;
   for (std::size_t index = 0; index < gravity_motor_ids_.size(); ++index) {
     const auto motor_id = gravity_motor_ids_[index];
@@ -1034,6 +1043,12 @@ std::vector<std::uint8_t> RuntimeCore::activeMotorIds() const {
 std::map<std::uint8_t, RuntimeFeedback> RuntimeCore::feedbackSnapshot() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return feedback_;
+}
+
+std::optional<wit::control::GravityClosedLoopOutput>
+RuntimeCore::gravityControlSnapshot() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return last_gravity_output_;
 }
 
 const char* toString(RuntimeState state) noexcept {

@@ -7,7 +7,10 @@ validated: false
 joints:
   joint1: {direction: 1, zero_offset_rad: 0.0}
   joint2: {direction: 1, zero_offset_rad: 0.0}
-  joint3: {direction: 1, zero_offset_rad: 0.0}
+  # 2026-11-25实机低速回零：最终原始命令被限到0 rad时，J3在机械下限
+  # 稳定反馈0.0188495559 rad。模型joint3下限为0，因此将该机械下限映射
+  # 为模型零位；这只是软件坐标标定，不向电机写入永久零点。
+  joint3: {direction: 1, zero_offset_rad: 0.0188495559}
   joint4: {direction: 1, zero_offset_rad: 0.0}
   joint5: {direction: 1, zero_offset_rad: 0.0}
   joint6: {direction: 1, zero_offset_rad: 0.0}

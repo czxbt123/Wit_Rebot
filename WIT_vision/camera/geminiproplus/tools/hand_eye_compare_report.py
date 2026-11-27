@@ -25,6 +25,17 @@ def _load_dataset(name: str) -> dict:
     return data
 
 
+def _select_reference_samples(data: dict, indices: list[int]) -> dict:
+    samples = data["samples"]
+    if len(samples) == len(indices):
+        selected = samples
+    elif indices and max(indices) <= len(samples):
+        selected = [samples[index - 1] for index in indices]
+    else:
+        raise ValueError("dataset cannot be aligned to plan reference indices")
+    return {**data, "samples": selected}
+
+
 def _solve(samples: list[dict]) -> dict:
     solutions = solve_all_methods(
         [HandEyeSample.from_dict(sample) for sample in samples]
@@ -126,22 +137,40 @@ def _worst_samples(samples: list[dict], solution: dict) -> list[dict]:
 def main() -> int:
     plan = yaml.safe_load((COMPARE / "plan.yaml").read_text(encoding="utf-8"))
     poses = plan["poses"]
-    datasets = {
+    capture_poses = [pose for pose in poses if bool(pose.get("capture", False))]
+    reference_indices = [
+        int(value)
+        for value in plan.get(
+            "reference_sample_indices", range(1, len(capture_poses) + 1)
+        )
+    ]
+    raw_datasets = {
         name: _load_dataset(name) for name in ("gravity", "mit", "posvel")
+    }
+    datasets = {
+        name: _select_reference_samples(data, reference_indices)
+        for name, data in raw_datasets.items()
     }
     sample_count = len(datasets["gravity"]["samples"])
     if any(len(data["samples"]) != sample_count for data in datasets.values()):
         raise ValueError("all comparison datasets must have the same sample count")
+    if len(capture_poses) != sample_count:
+        raise ValueError("plan capture count and dataset sample counts differ")
 
     report = {
         "schema_version": 1,
         "sample_count": sample_count,
+        "reference_sample_indices": reference_indices,
+        "excluded_sample_indices": plan.get("excluded_sample_indices", []),
         "subsets": {},
         "mode_metrics": {},
         "pose_match_against_gravity_teach": {},
         "worst_samples": {},
     }
-    for subset_name, start in (("all_samples", 0), ("without_first", 1)):
+    subset_starts = [("all_samples", 0)]
+    if not report["excluded_sample_indices"]:
+        subset_starts.append(("without_first", 1))
+    for subset_name, start in subset_starts:
         report["subsets"][subset_name] = {
             mode: _solve(data["samples"][start:])
             for mode, data in datasets.items()
@@ -149,7 +178,7 @@ def main() -> int:
     for mode, data in datasets.items():
         metrics = {"vision": _vision_quality(data["samples"])}
         if mode != "gravity":
-            metrics["tracking"] = _tracking(data["samples"], poses)
+            metrics["tracking"] = _tracking(data["samples"], capture_poses)
             report["pose_match_against_gravity_teach"][mode] = _pose_match(
                 datasets["gravity"]["samples"], data["samples"]
             )
@@ -173,6 +202,12 @@ def main() -> int:
         "# Hand-eye control-mode comparison",
         "",
         f"Common taught targets: {sample_count}",
+        "Excluded original sample indices: "
+        + (
+            ", ".join(str(value) for value in report["excluded_sample_indices"])
+            if report["excluded_sample_indices"]
+            else "none"
+        ),
         "",
         "| Subset | Mode | Method | Translation RMS | Rotation RMS |",
         "|---|---|---:|---:|---:|",

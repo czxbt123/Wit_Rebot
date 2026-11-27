@@ -92,6 +92,14 @@ def main() -> int:
         action="store_true",
         help="capture once after each meaningful move and stationary dwell",
     )
+    parser.add_argument(
+        "--single-shot",
+        action="store_true",
+        help=(
+            "append exactly one automatic sample at the current stable pose; "
+            "intended for an externally coordinated motion plan"
+        ),
+    )
     parser.add_argument("--target-count", type=int, default=25)
     parser.add_argument("--settle-seconds", type=float, default=3.0)
     parser.add_argument("--verification-interval", type=float, default=0.5)
@@ -100,7 +108,9 @@ def main() -> int:
     parser.add_argument("--minimum-translation-change", type=float, default=0.03)
     parser.add_argument("--minimum-rotation-change-deg", type=float, default=10.0)
     args = parser.parse_args()
-    if args.target_count < 8:
+    if args.single_shot and not args.auto:
+        parser.error("--single-shot requires --auto")
+    if not args.single_shot and args.target_count < 8:
         parser.error("--target-count must be at least 8")
 
     output = args.output.expanduser().resolve()
@@ -125,6 +135,8 @@ def main() -> int:
         else None
     )
     existing = 0 if manifest is None else len(manifest["samples"])
+    if args.single_shot:
+        args.target_count = existing + 1
     mode = "AUTO" if args.auto else "MANUAL"
     print(f"Mode: {mode}. Existing samples: {existing}. Keep board rigidly fixed.")
     if args.auto:

@@ -4,17 +4,37 @@ controller: position_velocity_compensation
 validated: true
 validation_scope: upstream_panthera_ht_sdk
 
-# 不把单个姿态的实测偏置写成全局常数。后续学习器可以在这里提供前馈；
-# 当前通用控制由下方连续反馈外环完成。
+# Panthera-HT专属快速轨迹约束。官方整机接口给出的六轴速度上限为
+# 1.0 rad/s；短行程使用0.5 s最短时间，大行程仍由Ruckig自动延长，
+# 不通过突破厂家速度上限来强行压缩。较高的加速度和jerk只用于缩短
+# S曲线的加减速段，Ruckig仍保证速度、加速度连续，不发送位置阶跃。
+trajectory:
+  type: ruckig
+  minimum_duration_s: 0.5
+  max_velocity_rad_s: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  max_acceleration_rad_s2: [2.0, 2.0, 2.0, 2.0, 2.0, 2.0]
+  max_jerk_rad_s3: [8.0, 8.0, 8.0, 8.0, 8.0, 8.0]
+
+# 不把单个姿态或单次反馈格偏差写成全局常数；三点实测表明移动一个HT
+# 反馈格会在不同路径下跨到目标另一侧。当前通用控制使用重力前馈与有界
+# 反馈外环，固定位置偏置保持为零。
 position_bias_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-fade_start_abs_position_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-fade_full_abs_position_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+# J2/J3/J4接近机械零位时平滑关闭重力位置前馈，避免启动或回零时
+# 突然抬升；离开零位后再逐渐恢复完整的Pinocchio前馈。
+# 零位实测J2/J3/J4均小于0.004 rad，因此0.005 rad以内保持关闭。
+# J2/J3尽早进入完整补偿，改善起步阶段的负载跟随；J4采用更宽的淡入区，
+# 降低反向运动时补偿建立过快造成的角度超调。
+fade_start_abs_position_rad: [0.0, 0.005, 0.005, 0.010, 0.0, 0.0]
+fade_full_abs_position_rad:  [0.0, 0.040, 0.080, 0.100, 0.0, 0.0]
 
 # HT的POS_VEL帧没有力矩前馈字段。用Pinocchio在目标构型计算G(q)，再按
 # 实测驱动侧柔度换算为位置前馈，可在到达目标前抵消主要静态下垂。
 # 系数来自A/B两个相距较大的实机姿态；J2/J3在两点的预测分别为
 # +0.0196/-0.0465 rad与+0.0445/+0.0441 rad，和已测稳态修正一致。
 gravity_position_feedforward:
+  # 实机IK点的稳态外环修正(J2=0.0182、J3=0.0448、J4=0.0034 rad)
+  # 与Pinocchio预测吻合，因此恢复为连续前馈；零位附近由上方fade参数
+  # 平滑关闭，剩余误差才交给有界反馈外环。
   enabled: true
   compliance_rad_per_nm: [0.0, 0.0098, 0.0116, 0.0045, 0.0, 0.0]
   maximum_offset_rad: [0.0, 0.08, 0.08, 0.02, 0.0, 0.0]
@@ -23,7 +43,9 @@ gravity_position_feedforward:
 # 四舍五入得到较大的TCP误差。候选TCP不得低于目标超过0.05 mm，防止夹爪
 # 靠近瓶子或桌面时先向下压住，再由外环向上修正。
 quantized_endpoint_selection:
-  enabled: true
+  # 实机负载滞回使“命令移动一格”不等于反馈稳定移动一格；三点测试中该
+  # 搜索会把0.094 mm水瓶点恶化到0.372 mm，因此生产控制保持关闭。
+  enabled: false
   feedback_quantum_rad: [0.00062831853, 0.00062831853, 0.00062831853,
                          0.00062831853, 0.00062831853, 0.00062831853]
   search_radius_counts: 1
@@ -57,16 +79,19 @@ continuous_tracking_compensation:
   # 200 Hz下0.05会在SDK反馈滞后期间积累过快并跨过相邻编码器格点。
   # 0.01保持每周期连续修正，同时把等效积分强度降到约2/s。
   gain: 0.01
-  maximum_step_rad: 0.00005
+  # 200 Hz下每周期最多0.0001 rad，对应偏置变化率上限0.02 rad/s。
+  # 原5e-5在3秒验收窗口内不足以抵消零位约0.045 rad的重力前馈。
+  maximum_step_rad: 0.0001
   maximum_total_rad: 0.1
-  # 原0.0015 rad死区会直接留下约0.09度误差。HT反馈步距实测约为
-  # 0.000628 rad；死区略高于一个计数，避免外环在相邻反馈格点之间
-  # 持续反向修正。0.0007 rad约0.04度，仍低于0.1度关节误差目标。
-  correction_deadband_rad: 0.0005
+  # HT位置反馈的单格约为0.000628 rad。实机多点往返表明0.0005会让J3
+  # 在相邻格点间受方向滞回影响，而0.0007更稳定。小于半个反馈格的死区
+  # 会让HT电机在相邻格点之间跳变，因此这里优先保证多姿态可重复性。
+  correction_deadband_rad: [0.0007, 0.0005, 0.0007,
+                            0.0007, 0.0005, 0.0007]
   delay_s: 0.0
-  # 前半段不积分；后半段也只在六轴同步轨迹进入低速区后修正。这样补偿
-  # 会在减速段提前介入，但不会把匀速跟随滞后积累成到点后的过冲。
-  start_fraction: 0.5
+  # Pinocchio重力前馈全程连续参与；反馈积分只在关节进入低速区时修正
+  # 剩余误差，避免把正常动态跟随滞后积成终点过冲。
+  start_fraction: 0.0
   velocity_gate_rad_s: 0.05
 
 vendor_reference:

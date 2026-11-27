@@ -4,6 +4,7 @@
 #include "wit/control/gravity/gravity_closed_loop.hpp"
 #include "wit/control/impedance/joint_impedance.hpp"
 #include "wit/control/interfaces/gravity_model.hpp"
+#include "wit/control/interfaces/kinematics_model.hpp"
 #include "wit/control/transition/minimum_jerk.hpp"
 
 #include <cassert>
@@ -20,6 +21,83 @@ class ConstantGravity final : public wit::control::IGravityModel {
   std::vector<double> gravity(const std::vector<double>& position) override {
     assert(position.size() == 8);
     return {0.0, -10.0, -8.0, -2.0, 0.0, 0.0, 0.0, 0.0};
+  }
+};
+
+class IdentityVelocityKinematics final
+    : public wit::control::IKinematicsModel {
+ public:
+  std::size_t degreesOfFreedom() const noexcept override { return 6; }
+  std::size_t controlledAxes() const noexcept override { return 6; }
+  wit::control::CartesianPose forward(
+      const std::vector<double>&) override {
+    return {};
+  }
+  wit::control::KinematicsJacobian jacobian(
+      const std::vector<double>& position) override {
+    assert(position.size() == 6);
+    wit::control::KinematicsJacobian result;
+    result.columns = 6;
+    result.values.assign(36, 0.0);
+    for (std::size_t index = 0; index < 6; ++index) {
+      result.values[index * 6 + index] = 1.0;
+    }
+    return result;
+  }
+  wit::control::KinematicsIkResult solvePose(
+      const std::vector<double>&, const wit::control::CartesianPose&,
+      std::size_t, double, double, double) override {
+    return {};
+  }
+  wit::control::KinematicsIkResult solveTranslationOffset(
+      const std::vector<double>&, const std::array<double, 3>&,
+      std::size_t, double, double, double) override {
+    return {};
+  }
+};
+
+class ZeroDynamics final : public wit::control::IDynamicsModel {
+ public:
+  std::size_t degreesOfFreedom() const noexcept override { return 6; }
+  std::size_t controlledAxes() const noexcept override { return 6; }
+  std::vector<double> gravity(
+      const std::vector<double>& position) override {
+    return std::vector<double>(position.size(), 0.0);
+  }
+  wit::control::JointSpaceMatrix massMatrix(
+      const std::vector<double>&) override {
+    return {6, std::vector<double>(36, 0.0)};
+  }
+  wit::control::JointSpaceMatrix coriolisMatrix(
+      const std::vector<double>&,
+      const std::vector<double>&) override {
+    return {6, std::vector<double>(36, 0.0)};
+  }
+  std::vector<double> coriolisVector(
+      const std::vector<double>& position,
+      const std::vector<double>&) override {
+    return std::vector<double>(position.size(), 0.0);
+  }
+  std::vector<double> inertiaTerms(
+      const std::vector<double>& position,
+      const std::vector<double>&) override {
+    return std::vector<double>(position.size(), 0.0);
+  }
+  std::vector<double> nonlinearEffects(
+      const std::vector<double>& position,
+      const std::vector<double>&) override {
+    return std::vector<double>(position.size(), 0.0);
+  }
+  std::vector<double> inverseDynamics(
+      const std::vector<double>& position,
+      const std::vector<double>&,
+      const std::vector<double>&) override {
+    return std::vector<double>(position.size(), 0.0);
+  }
+  wit::control::PayloadGravityRegressor payloadGravityRegressor(
+      const std::vector<double>& position,
+      const std::string&) override {
+    return {position.size(), std::vector<double>(position.size() * 4, 0.0)};
   }
 };
 
@@ -68,6 +146,210 @@ int main() {
       closed_position, closed_velocity, 0.0, 0.0);
   assert(preload_output.applied_scales == preload_config.target_scales);
   assert(std::abs(preload_output.torque_ff[1] + 9.0) < 1e-12);
+
+  // End-effector velocity lock releases when the arm is pushed, follows the
+  // measured joints, then captures the new position after it remains quiet.
+  auto lock_config = preload_config;
+  lock_config.kp = std::vector<double>(6, 8.0);
+  lock_config.kd = std::vector<double>(6, 1.0);
+  lock_config.target_scales = std::vector<double>(6, 0.0);
+  lock_config.torque_limits = std::vector<double>(6, 20.0);
+  lock_config.velocity_lock_enabled = true;
+  lock_config.velocity_lock_ki = std::vector<double>(6, 1.0);
+  lock_config.velocity_lock_integral_limits_nm =
+      std::vector<double>(6, 0.3);
+  lock_config.velocity_lock_bias_preload_scales =
+      std::vector<double>(6, 0.0);
+  lock_config.pd_execution = JointPdExecution::drive_side;
+  GravityClosedLoopController lock(
+      lock_config, std::make_unique<ConstantGravity>(),
+      std::make_unique<IdentityVelocityKinematics>());
+  lock.reset(closed_position);
+
+  GravityClosedLoopOutput lock_output;
+  for (int cycle = 1; cycle <= 12; ++cycle) {
+    lock_output = lock.update(
+        closed_position, closed_velocity, 0.05, cycle * 0.05);
+  }
+  assert(!lock_output.velocity_lock_startup);
+  assert(!lock_output.velocity_lock_following);
+
+  auto moved_position = closed_position;
+  auto moved_velocity = closed_velocity;
+  moved_position[0] = 0.05;
+  moved_velocity[0] = 0.10;
+  lock_output = lock.update(
+      moved_position, moved_velocity, 0.05, 0.65);
+  assert(lock_output.velocity_lock_following);
+  assert(lock_output.target_position == moved_position);
+  assert(lock_output.kp == lock_config.kp);
+  assert(lock_output.kd == lock_config.kd);
+
+  moved_velocity[0] = 0.0;
+  for (int cycle = 0; cycle < 5; ++cycle) {
+    lock_output = lock.update(
+        moved_position, moved_velocity, 0.05, 0.70 + cycle * 0.05);
+  }
+  assert(!lock_output.velocity_lock_following);
+  assert(lock_output.target_position == moved_position);
+
+  auto displaced_after_lock = moved_position;
+  displaced_after_lock[0] += 0.01;
+  lock_output = lock.update(
+      displaced_after_lock, closed_velocity, 0.05, 1.00);
+  assert(!lock_output.velocity_lock_following);
+  assert(lock_output.target_position == moved_position);
+  assert(lock_output.velocity_lock_integral_nm[0] < 0.0);
+
+  // Continuous drift cannot keep FOLLOW active forever. The controller first
+  // enters damping-only BRAKING, then captures the stopped position.
+  auto drifting_position = displaced_after_lock;
+  drifting_position[0] += 0.05;
+  lock_output = lock.update(
+      drifting_position, closed_velocity, 0.05, 1.05);
+  assert(lock_output.velocity_lock_following);
+  for (int cycle = 1; cycle <= 16; ++cycle) {
+    drifting_position[0] += 0.005;
+    lock_output = lock.update(
+        drifting_position, closed_velocity, 0.05, 1.05 + cycle * 0.05);
+  }
+  assert(!lock_output.velocity_lock_following);
+  assert(lock_output.velocity_lock_braking);
+  for (int cycle = 1; cycle <= 10; ++cycle) {
+    lock_output = lock.update(
+        drifting_position, closed_velocity, 0.05, 1.85 + cycle * 0.05);
+  }
+  assert(!lock_output.velocity_lock_braking);
+  const auto captured_position = lock_output.target_position;
+  lock_output = lock.update(
+      drifting_position, closed_velocity, 0.05, 2.40);
+  assert(!lock_output.velocity_lock_following);
+  assert(lock_output.target_position == captured_position);
+
+  // Contact-aware FOLLOW requires a sustained external torque residual. Once
+  // that residual disappears, it immediately enters damping-only BRAKING.
+  // The lock reference is captured only after motion has settled.
+  auto contact_config = lock_config;
+  contact_config.velocity_lock_startup_duration_s = 0.10;
+  contact_config.velocity_lock_minimum_hold_duration_s = 0.0;
+  contact_config.external_contact_detection_enabled = true;
+  contact_config.external_contact_thresholds_nm =
+      std::vector<double>(6, 0.5);
+  contact_config.external_contact_bias_limits_nm =
+      std::vector<double>(6, 1.0);
+  contact_config.velocity_lock_braking_kd =
+      std::vector<double>(6, 2.0);
+  contact_config.velocity_lock_joint_relock_speed_limits_rad_s =
+      std::vector<double>(6, 0.005);
+  contact_config.external_contact_on_duration_s = 0.04;
+  contact_config.external_contact_off_duration_s = 0.08;
+  GravityClosedLoopController contact_lock(
+      contact_config, std::make_unique<ConstantGravity>(),
+      std::make_unique<IdentityVelocityKinematics>(),
+      std::make_unique<ZeroDynamics>());
+  contact_lock.reset(closed_position);
+  const std::vector<double> no_external_torque(6, 0.0);
+  for (int cycle = 1; cycle <= 2; ++cycle) {
+    lock_output = contact_lock.update(
+        closed_position, closed_velocity, no_external_torque,
+        0.05, cycle * 0.05);
+  }
+  auto contact_position = closed_position;
+  contact_position[0] = 0.01;
+  auto contact_torque = no_external_torque;
+  contact_torque[0] = -1.0;
+  lock_output = contact_lock.update(
+      contact_position, moved_velocity, contact_torque, 0.05, 0.15);
+  assert(lock_output.external_contact_active);
+  assert(lock_output.velocity_lock_following);
+
+  for (int cycle = 1; cycle <= 3; ++cycle) {
+    contact_position[0] += 0.005;
+    lock_output = contact_lock.update(
+        contact_position, moved_velocity, no_external_torque,
+        0.05, 0.15 + cycle * 0.05);
+  }
+  assert(!lock_output.external_contact_active);
+  assert(!lock_output.velocity_lock_following);
+  assert(lock_output.velocity_lock_braking);
+  assert(lock_output.kp == std::vector<double>(6, 0.0));
+  assert(lock_output.kd == contact_config.velocity_lock_braking_kd);
+  auto braking_position = contact_position;
+  braking_position[0] += 0.01;
+  lock_output = contact_lock.update(
+      braking_position, moved_velocity, no_external_torque,
+      0.05, 0.35);
+  assert(lock_output.velocity_lock_braking);
+  assert(lock_output.target_position == braking_position);
+
+  // TCP motion can cancel even while an individual joint is still moving.
+  // Exceeding the per-joint threshold must keep BRAKING active beyond the
+  // configured timeout; timeout alone must never capture a moving arm.
+  auto residual_joint_velocity = closed_velocity;
+  residual_joint_velocity[0] = 0.01;
+  for (int cycle = 1; cycle <= 10; ++cycle) {
+    lock_output = contact_lock.update(
+        braking_position, residual_joint_velocity, no_external_torque,
+        0.05, 0.35 + cycle * 0.05);
+  }
+  assert(lock_output.velocity_lock_braking);
+  for (int cycle = 1; cycle <= 8; ++cycle) {
+    lock_output = contact_lock.update(
+        braking_position, closed_velocity, no_external_torque,
+        0.05, 0.85 + cycle * 0.05);
+  }
+  assert(!lock_output.velocity_lock_braking);
+  assert(lock_output.target_position == braking_position);
+
+  // A learned positive model-minus-motor bias must be preloaded with the
+  // opposite sign when BRAKING captures LOCKED. This prevents the new hold
+  // from rebuilding the same static correction through position error.
+  auto preload_bias_config = contact_config;
+  preload_bias_config.external_contact_thresholds_nm =
+      std::vector<double>(6, 10.0);
+  preload_bias_config.external_contact_bias_limits_nm =
+      std::vector<double>(6, 2.0);
+  preload_bias_config.external_contact_bias_adaptation_time_constant_s = 0.01;
+  preload_bias_config.velocity_lock_integral_limits_nm =
+      std::vector<double>(6, 2.0);
+  preload_bias_config.velocity_lock_bias_preload_scales =
+      std::vector<double>(6, 1.0);
+  GravityClosedLoopController preload_bias_lock(
+      preload_bias_config, std::make_unique<ConstantGravity>(),
+      std::make_unique<IdentityVelocityKinematics>(),
+      std::make_unique<ZeroDynamics>());
+  preload_bias_lock.reset(closed_position);
+  const std::vector<double> positive_static_residual(6, -1.0);
+  for (int cycle = 1; cycle <= 12; ++cycle) {
+    lock_output = preload_bias_lock.update(
+        closed_position, closed_velocity, positive_static_residual,
+        0.05, cycle * 0.05);
+  }
+  auto preload_bias_position = closed_position;
+  auto preload_bias_velocity = closed_velocity;
+  preload_bias_position[0] = 0.02;
+  preload_bias_velocity[0] = 0.10;
+  const std::vector<double> strong_contact_torque(6, -25.0);
+  lock_output = preload_bias_lock.update(
+      preload_bias_position, preload_bias_velocity, strong_contact_torque,
+      0.05, 0.65);
+  lock_output = preload_bias_lock.update(
+      preload_bias_position, preload_bias_velocity, strong_contact_torque,
+      0.05, 0.70);
+  assert(lock_output.velocity_lock_following);
+  for (int cycle = 1; cycle <= 3; ++cycle) {
+    lock_output = preload_bias_lock.update(
+        preload_bias_position, closed_velocity, positive_static_residual,
+        0.05, 0.70 + cycle * 0.05);
+  }
+  assert(lock_output.velocity_lock_braking);
+  for (int cycle = 1; cycle <= 8; ++cycle) {
+    lock_output = preload_bias_lock.update(
+        preload_bias_position, closed_velocity, positive_static_residual,
+        0.05, 0.85 + cycle * 0.05);
+  }
+  assert(!lock_output.velocity_lock_braking);
+  assert(lock_output.velocity_lock_integral_nm[0] < -0.8);
 
   const auto transition_duration = MinimumJerkTransition::requiredDuration(
       {0.0, -0.4}, {1.0, 0.0}, {0.5, 0.2}, 1.0);

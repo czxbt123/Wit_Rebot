@@ -177,6 +177,27 @@ int main() {
   }
   assert(payload_delta > 1e-4);
 
+  // The gravity regressor must reproduce the exact torque contribution of a
+  // static payload from [mass, mass*cx, mass*cy, mass*cz].
+  const auto payload_regressor =
+      dynamics.payloadGravityRegressor(seed, "tcp_link");
+  assert(payload_regressor.rows == 6);
+  const std::array<double, 4> payload_parameters{
+      payload.mass_kg,
+      payload.mass_kg * payload.center_of_mass_m[0],
+      payload.mass_kg * payload.center_of_mass_m[1],
+      payload.mass_kg * payload.center_of_mass_m[2]};
+  for (std::size_t row = 0; row < 6; ++row) {
+    double predicted_payload_torque = 0.0;
+    for (std::size_t column = 0; column < 4; ++column) {
+      predicted_payload_torque +=
+          payload_regressor.at(row, column) * payload_parameters[column];
+    }
+    assert(std::abs(
+        dynamics_gravity[row] + predicted_payload_torque -
+        loaded_gravity[row]) < 1e-9);
+  }
+
   // The lightweight gravity adapter used by witd must apply the identical
   // payload, not only the full dynamics API used by offline checks.
   wit::pinocchio::PinocchioGravityModel loaded_gravity_model(

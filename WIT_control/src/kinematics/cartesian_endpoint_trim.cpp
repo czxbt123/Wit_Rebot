@@ -24,6 +24,14 @@ CartesianEndpointTrim::CartesianEndpointTrim(
   {
     throw std::invalid_argument("invalid Cartesian endpoint trim config");
   }
+  for (const auto deadband : config_.correction_deadbands_rad)
+  {
+    if (!std::isfinite(deadband) || deadband < 0.0)
+    {
+      throw std::invalid_argument(
+          "invalid per-axis Cartesian endpoint trim deadband");
+    }
+  }
 }
 
 void CartesianEndpointTrim::reset(std::size_t axes)
@@ -31,6 +39,12 @@ void CartesianEndpointTrim::reset(std::size_t axes)
   if (axes == 0)
   {
     throw std::invalid_argument("Cartesian endpoint trim requires axes");
+  }
+  if (!config_.correction_deadbands_rad.empty() &&
+      config_.correction_deadbands_rad.size() != axes)
+  {
+    throw std::invalid_argument(
+        "Cartesian endpoint trim deadband axis layout mismatch");
   }
   trim_.assign(axes, 0.0);
 }
@@ -63,14 +77,14 @@ void CartesianEndpointTrim::applySelectedDelta(
     {
       continue;
     }
-    const auto lower_trim = std::max(
-        -config_.maximum_total_rad,
-        lower_position_limits[index] - nominal_target[index]);
-    const auto upper_trim = std::min(
-        config_.maximum_total_rad,
-        upper_position_limits[index] - nominal_target[index]);
+    // Joint safety is applied by the runtime after nominal target, gravity
+    // feed-forward and every trim term have been composed. Clamping a trim
+    // against the nominal target here is incorrect at a joint limit: a
+    // negative trim may be required only to cancel a positive gravity offset.
     trim_[index] = std::clamp(
-        trim_[index] + delta[index], lower_trim, upper_trim);
+        trim_[index] + delta[index],
+        -config_.maximum_total_rad,
+        config_.maximum_total_rad);
   }
 }
 
@@ -234,7 +248,10 @@ CartesianEndpointTrimResult CartesianEndpointTrim::updateJointTracking(
     const auto correction = nominal_target[index] - actual_position[index];
     result.maximum_correction_rad = std::max(
         result.maximum_correction_rad, std::abs(correction));
-    if (std::abs(correction) <= config_.correction_deadband_rad)
+    const auto deadband = config_.correction_deadbands_rad.empty()
+        ? config_.correction_deadband_rad
+        : config_.correction_deadbands_rad[index];
+    if (std::abs(correction) <= deadband)
     {
       continue;
     }
@@ -243,15 +260,11 @@ CartesianEndpointTrimResult CartesianEndpointTrim::updateJointTracking(
         config_.gain * correction,
         -config_.maximum_step_rad,
         config_.maximum_step_rad);
-    const auto lower_trim = std::max(
-        -config_.maximum_total_rad,
-        lower_position_limits[index] - nominal_target[index]);
-    const auto upper_trim = std::min(
-        config_.maximum_total_rad,
-        upper_position_limits[index] - nominal_target[index]);
     const auto previous_trim = trim_[index];
     trim_[index] = std::clamp(
-        previous_trim + requested_step, lower_trim, upper_trim);
+        previous_trim + requested_step,
+        -config_.maximum_total_rad,
+        config_.maximum_total_rad);
     const auto applied_step = trim_[index] - previous_trim;
     result.maximum_applied_step_rad = std::max(
         result.maximum_applied_step_rad, std::abs(applied_step));
@@ -319,7 +332,10 @@ CartesianEndpointTrimResult CartesianEndpointTrim::update(
     const auto correction = ik.position[index] - actual_position[index];
     result.maximum_correction_rad = std::max(
         result.maximum_correction_rad, std::abs(correction));
-    if (std::abs(correction) <= config_.correction_deadband_rad)
+    const auto deadband = config_.correction_deadbands_rad.empty()
+        ? config_.correction_deadband_rad
+        : config_.correction_deadbands_rad[index];
+    if (std::abs(correction) <= deadband)
     {
       continue;
     }
@@ -328,15 +344,11 @@ CartesianEndpointTrimResult CartesianEndpointTrim::update(
         config_.gain * correction,
         -config_.maximum_step_rad,
         config_.maximum_step_rad);
-    const auto lower_trim = std::max(
-        -config_.maximum_total_rad,
-        lower_position_limits[index] - nominal_target[index]);
-    const auto upper_trim = std::min(
-        config_.maximum_total_rad,
-        upper_position_limits[index] - nominal_target[index]);
     const auto previous_trim = trim_[index];
     trim_[index] = std::clamp(
-        previous_trim + requested_step, lower_trim, upper_trim);
+        previous_trim + requested_step,
+        -config_.maximum_total_rad,
+        config_.maximum_total_rad);
     const auto applied_step = trim_[index] - previous_trim;
     result.maximum_applied_step_rad = std::max(
         result.maximum_applied_step_rad, std::abs(applied_step));

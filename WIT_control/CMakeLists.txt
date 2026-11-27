@@ -1,6 +1,7 @@
 find_package(ruckig 0.9 CONFIG REQUIRED)
 
 add_library(wit_control
+  src/adaptation/payload_estimator.cpp
   src/commissioning/mit_autotune.cpp
   src/dynamics/friction_compensation.cpp
   src/gravity/gravity_feedforward.cpp
@@ -8,6 +9,7 @@ add_library(wit_control
   src/impedance/joint_impedance.cpp
   src/kinematics/cartesian_endpoint_trim.cpp
   src/position/posvel_gravity_feedforward.cpp
+  src/transition/cartesian_linear.cpp
   src/transition/minimum_jerk.cpp
   src/transition/jerk_limited.cpp
 )
@@ -46,4 +48,18 @@ if(WIT_BUILD_TESTS)
   )
   target_link_libraries(wit_jerk_limited_test PRIVATE WIT::control)
   add_test(NAME wit_jerk_limited_test COMMAND wit_jerk_limited_test)
+
+  add_executable(
+    wit_cartesian_linear_test
+    tests/test_cartesian_linear.cpp
+  )
+  target_link_libraries(wit_cartesian_linear_test PRIVATE WIT::control)
+  add_test(NAME wit_cartesian_linear_test COMMAND wit_cartesian_linear_test)
+
+  add_executable(
+    wit_payload_estimator_test
+    tests/test_payload_estimator.cpp
+  )
+  target_link_libraries(wit_payload_estimator_test PRIVATE WIT::control)
+  add_test(NAME wit_payload_estimator_test COMMAND wit_payload_estimator_test)
 endif()

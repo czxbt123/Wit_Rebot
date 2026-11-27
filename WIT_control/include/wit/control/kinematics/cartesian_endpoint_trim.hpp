@@ -17,6 +17,8 @@ struct CartesianEndpointTrimConfig
   // Empty means all axes. Runtime uses this mask to constrain compensation
   // to the joints whose repeatable POS_VEL error has been measured.
   std::vector<bool> enabled_axes{};
+  // Optional per-axis deadbands. Empty preserves the scalar setting above.
+  std::vector<double> correction_deadbands_rad{};
 };
 
 struct CartesianEndpointTrimResult
