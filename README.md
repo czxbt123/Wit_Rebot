@@ -12,6 +12,9 @@ WIT_control/        模型无关控制律
 WIT_runtime/        唯一硬件所有者 witd 和安全状态机
 WIT_commissioning/  通用控制台与离线检查
 WIT_web/            Web 上位机客户端
+WIT_ros2/           ROS2/MoveIt 与 ros2_control 薄适配
+WIT_mujoco/         独立 MuJoCo 物理仿真后端
+WIT_isaac_sim/      独立 Isaac Sim/PhysX 仿真后端
 configs/            产品、标定、控制器与部署配置
 ```
 
@@ -28,3 +31,6 @@ configs/            产品、标定、控制器与部署配置
 
 文档入口见 `docs/README.md`，构建与测试见 `docs/BUILD_CPP_ZH.md`，总体依赖规则
 见 `docs/ARCHITECTURE_ZH.md`。
+
+ROS2、MuJoCo、Isaac Sim 从 `lyl/mit-simulation` 分支迁入后的依赖边界、模型复用和
+验证结果见 `docs/SIMULATION_ROS2_INTEGRATION_ZH.md`。

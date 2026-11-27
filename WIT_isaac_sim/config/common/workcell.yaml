@@ -1,0 +1,28 @@
+schema_version: 1
+name: shared_workcell
+
+physics:
+  stage_units_in_meters: 1.0
+  physics_hz: 240.0
+  render_hz: 60.0
+  real_time: true
+  control_mode: physics
+
+ground:
+  prim_path: /World/defaultGroundPlane
+  texture: assets/common/grid_ground.png
+  texture_scale: [10.0, 10.0]
+  z_position: 0.0
+  static_friction: 0.5
+  dynamic_friction: 0.5
+  restitution: 0.8
+
+lighting:
+  dome_intensity: 450.0
+  dome_color: [0.96, 0.96, 0.98]
+  distant_intensity: 500.0
+  distant_rotation_deg: [-45.0, 45.0, 0.0]
+
+camera:
+  eye: [0.595, 0.532, 0.636]
+  target: [0.0, 0.0, 0.35]

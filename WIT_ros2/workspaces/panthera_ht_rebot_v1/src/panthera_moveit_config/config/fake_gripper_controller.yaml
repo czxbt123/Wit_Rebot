@@ -1,0 +1,5 @@
+/**:
+  ros__parameters:
+    joints: [L_finger_joint]
+    command_interfaces: [position]
+    state_interfaces: [position, velocity]

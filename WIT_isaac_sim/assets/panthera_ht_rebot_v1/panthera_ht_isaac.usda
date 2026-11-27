@@ -1,0 +1,48 @@
+#usda 1.0
+(
+    customLayerData = {
+        string creator = "URDF USD Converter v0.1.2"
+    }
+    defaultPrim = "tn__PantheraHT_description_V110_xd0t0S"
+    doc = """Generated from Composed Stage of root layer /tmp/tmpmjfm15pp/Panthera-HT_description_V1.1.0.usdc
+
+
+Generated from Composed Stage of root layer /tmp/urdf_import_panthera_ht_isaac_g6dru2pr/usdex_panthera_ht_isaac/Panthera-HT_description_V1.1.0.usdc
+
+
+Generated from Composed Stage of root layer /tmp/urdf_import_panthera_ht_isaac_g6dru2pr/temp_panthera_ht_isaac/panthera_ht_isaac.usd
+"""
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "tn__PantheraHT_description_V110_xd0t0S" (
+    prepend references = @./payloads/base.usda@
+    variants = {
+        string Physics = "physx"
+    }
+    append variantSets = "Physics"
+)
+{
+    variantSet "Physics" = {
+        "mujoco" (
+            prepend payload = @./payloads/Physics/mujoco.usda@
+        ) {
+
+        }
+        "none" {
+
+        }
+        "physics" (
+            prepend payload = @./payloads/Physics/physics.usda@
+        ) {
+
+        }
+        "physx" (
+            prepend payload = @./payloads/Physics/physx.usda@
+        ) {
+
+        }
+    }
+}

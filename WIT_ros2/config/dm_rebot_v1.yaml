@@ -1,0 +1,40 @@
+schema_version: 1
+product_id: dm_rebot_v1
+display_name: ReBot机械臂（达妙电机版本）
+robot_platform: ReBot机械臂
+motor_variant: dm
+motor_vendor: 达妙
+ros_distro: humble
+workspace: workspaces/dm_rebot_v1
+
+packages:
+  interfaces:
+    - rebotarm_msgs
+  description_bringup:
+    - rebotarm_bringup
+  moveit:
+    - rebotarm_moveit_config
+    - rebotarm_moveit_demos
+
+entrypoints:
+  display:
+    - ros2
+    - launch
+    - rebotarm_bringup
+    - display.launch.py
+  fake:
+    - ros2
+    - launch
+    - rebotarm_moveit_config
+    - demo.launch.py
+  runtime:
+    - ros2
+    - launch
+    - rebotarm_moveit_config
+    - witd_moveit.launch.py
+  moveit:
+    - ros2
+    - launch
+    - rebotarm_moveit_config
+    - demo.launch.py
+external_dependencies: []

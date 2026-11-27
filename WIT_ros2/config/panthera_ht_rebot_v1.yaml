@@ -1,0 +1,38 @@
+schema_version: 1
+product_id: panthera_ht_rebot_v1
+display_name: ReBot机械臂（Panthera-HT 版本）
+robot_platform: ReBot机械臂
+motor_variant: panthera_ht
+motor_vendor: Panthera-HT
+ros_distro: humble
+workspace: workspaces/panthera_ht_rebot_v1
+
+packages:
+  interfaces:
+    - panthera_interfaces
+  moveit:
+    - panthera_moveit_config
+    - panthera_moveit_commander
+
+entrypoints:
+  display:
+    - ros2
+    - launch
+    - panthera_moveit_config
+    - display.launch.py
+  fake:
+    - ros2
+    - launch
+    - panthera_moveit_config
+    - demo.launch.py
+  runtime:
+    - ros2
+    - launch
+    - panthera_moveit_config
+    - witd_moveit.launch.py
+  moveit:
+    - ros2
+    - launch
+    - panthera_moveit_config
+    - demo.launch.py
+external_dependencies: []

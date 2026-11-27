@@ -1,0 +1,9 @@
+schema_version: 1
+# product_id 区分电机版本：dm=达妙电机，wit=Panthera-HT电机。
+duration: 3.0
+hold_duration: 1.0
+products:
+  panthera_ht_rebot_v1:
+    joints: [0.0, 0.35, 0.55, 0.0, 0.0, 0.0]
+  dm_rebot_v1:
+    joints: [0.0, -0.35, -0.55, 0.0, 0.0, 0.0]

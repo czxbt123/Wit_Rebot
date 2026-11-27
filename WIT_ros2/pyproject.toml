@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wit-ros2-workspaces"
+version = "0.1.0"
+description = "Product-aware ROS2 workspace manager for WIT robots"
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=6.0"]
+
+[project.scripts]
+wit-ros2 = "wit_ros2.cli:main"
+
+[tool.setuptools]
+packages = ["wit_ros2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wit-mujoco"
+version = "0.1.0"
+description = "Product-aware MuJoCo backend for the WIT robot repository"
+requires-python = ">=3.10"
+dependencies = [
+  "mujoco>=3.1",
+  "numpy>=1.24",
+  "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7.0"]
+
+[project.scripts]
+wit-mujoco = "wit_mujoco.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["wit_mujoco*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

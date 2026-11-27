@@ -1,0 +1,12 @@
+schema_version: 1
+package: WIT_isaac_sim
+# Isaac Sim后端声明；实机控制参数不从此文件读取。
+implementation: python
+robot_io_backend: isaac_sim
+direct_hardware_access: false
+entrypoint: python3 -m wit_isaac_sim
+variant_axis: motor
+products:
+  - panthera_ht_rebot_v1
+  - dm_rebot_v1
+shared_environment: config/common/workcell.yaml

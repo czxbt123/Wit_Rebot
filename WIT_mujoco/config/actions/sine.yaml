@@ -1,0 +1,6 @@
+schema_version: 1
+# 正弦动作算法由两个电机版本共用，运行时通过 --product 核对版本。
+joint: joint1
+amplitude: 0.35
+frequency: 0.20
+duration: 10.0

@@ -1,0 +1,17 @@
+schema_version: 1
+package: WIT_ros2
+distro: humble
+implementation: multi_workspace
+common_workspace: workspaces/common
+mujoco_integration: disabled
+runtime_bridge: wit_runtime_ros2_control
+product_registry: config
+# 两项是同一ReBot机械臂平台的不同电机适配版本。
+robot_platform: ReBot机械臂
+variant_dimension: motor
+supported_products:
+  - panthera_ht_rebot_v1
+  - dm_rebot_v1
+direct_hardware_access: false
+hardware_owner: WIT_runtime/witd
+hardware_protocol: WIT_RPC/1

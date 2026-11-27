@@ -1,0 +1,10 @@
+<library path="wit_runtime_ros2_control">
+  <class
+    name="wit_runtime_ros2_control/RuntimeSystem"
+    type="wit_runtime_ros2_control::RuntimeSystem"
+    base_class_type="hardware_interface::SystemInterface">
+    <description>
+      Arm and gripper position-command adapter for the localhost-only WIT_RPC/1 runtime.
+    </description>
+  </class>
+</library>
