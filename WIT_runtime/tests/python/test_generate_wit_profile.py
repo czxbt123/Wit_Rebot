@@ -19,20 +19,20 @@ SPEC.loader.exec_module(GENERATOR)
 
 def load_panthera_profiles() -> tuple[dict, ...]:
     return (
-        GENERATOR.load_yaml(ROOT / "configs/robots/panthera_ht_v1.yaml"),
-        GENERATOR.load_yaml(ROOT / "configs/calibrations/panthera_ht_arm.yaml"),
+        GENERATOR.load_yaml(ROOT / "configs/robots/Wit_Rebot_HT_v1.yaml"),
+        GENERATOR.load_yaml(ROOT / "configs/calibrations/Wit_Rebot_HT_arm.yaml"),
         GENERATOR.load_yaml(
-            ROOT / "configs/controllers/panthera_ht/gravity.yaml"
+            ROOT / "configs/controllers/Wit_Rebot_HT/gravity.yaml"
         ),
-        GENERATOR.load_yaml(ROOT / "configs/controllers/panthera_ht/mit.yaml"),
+        GENERATOR.load_yaml(ROOT / "configs/controllers/Wit_Rebot_HT/mit.yaml"),
         GENERATOR.load_yaml(
-            ROOT / "configs/controllers/panthera_ht/posvel.yaml"
-        ),
-        GENERATOR.load_yaml(
-            ROOT / "configs/controllers/panthera_ht/safety.yaml"
+            ROOT / "configs/controllers/Wit_Rebot_HT/posvel.yaml"
         ),
         GENERATOR.load_yaml(
-            ROOT / "configs/deployments/panthera_ht_linux.yaml"
+            ROOT / "configs/controllers/Wit_Rebot_HT/safety.yaml"
+        ),
+        GENERATOR.load_yaml(
+            ROOT / "configs/deployments/Wit_Rebot_HT_linux.yaml"
         ),
     )
 

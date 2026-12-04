@@ -9,13 +9,13 @@
 
 ```text
 WIT_ros2/
-├── config/<product_id>.yaml # 产品、ROS 包和 launch 入口登记
+├── config/Wit_Rebot_{HT,DM}.yaml # 产品、ROS 包和 launch 入口登记
 ├── wit_ros2/
 │   ├── registry.py          # 发现 package.xml 并校验登记关系
 │   └── cli.py               # list/validate/build/test/run
 ├── workspaces/common/       # 公共描述、Pinocchio-MoveIt和真机runtime薄适配
-├── workspaces/panthera_ht_rebot_v1/
-├── workspaces/dm_rebot_v1/
+├── workspaces/Wit_Rebot_HT/
+├── workspaces/Wit_Rebot_DM/
 └── tests/                   # 目录边界、CLI、注册和硬件边界测试
 ```
 
@@ -36,12 +36,9 @@ CLI 构建产品时先构建 `common`，再加载其环境并构建产品工作�
 | 达妙 | `rebotarm_msgs` | 消息、服务和动作定义 |
 | 达妙 | `rebotarm_bringup` | 纯模型显示入口 |
 | 达妙 | `rebotarm_moveit_config` | Mock/runtime ros2_control 和 MoveIt 配置 |
-| 达妙 | `rebotarm_moveit_demos` | Python MoveIt 示例 |
 
-`panthera_moveit_commander` 只安装会规划和执行运动的应用 Demo。状态观察、记录回放、
-硬件验收和单项接口测试不作为用户 Demo 安装；`example_support.cpp`、
-`shape_drawing.cpp` 等共享实现也不是独立入口。完整清单见
-[ROS2 应用 Demo](EXAMPLES_ZH.md)。
+`panthera_moveit_commander` 安装 HT 的笛卡尔正弦、画爱心和画文字程序。
+通用调试入口读取活动产品配置，DM 和 HT 共用。完整清单见 [ROS2 应用 Demo](EXAMPLES_ZH.md)。
 
 ROS2 Demo 完成验收后，可以把面向用户的选择、启动和报告入口统一放入
 `WIT_commissioning`；但 MoveIt 节点、ROS 消息、插件和 launch 仍保留在 `WIT_ros2`，
@@ -49,7 +46,7 @@ commissioning 只调用这些入口，不能复制第二套规划或控制实现
 
 ## 4. 四个入口
 
-两个产品登记了相同的入口名称：
+两个产品共用以下基本入口：
 
 | 入口 | 实际 launch | 功能 |
 |---|---|---|
@@ -94,7 +91,7 @@ MoveIt的FK/IK不保存第二份数学实现。`wit_pinocchio_moveit_plugin`只�
 
 二者不是两套运动学。模型层已经统一，保留下来的差异属于调用方式和上层规划职责：
 
-| 对比项 | `kinematics_console.py` | ROS2 / MoveIt |
+| 对比项 | `02_Wit_rebot_kinematics.py` | ROS2 / MoveIt |
 |---|---|---|
 | 定位 | 调试、标定、人工控制 | 应用规划和机器人系统集成 |
 | FK/IK | 顶层 `WIT_pinocchio` | 同一 `WIT_pinocchio`，经薄 MoveIt 插件调用 |

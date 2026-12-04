@@ -14,6 +14,10 @@ bool isCommandingState(RuntimeState state) noexcept {
          state == RuntimeState::transitioning;
 }
 
+bool isPoweredState(RuntimeState state) noexcept {
+  return isCommandingState(state) || state == RuntimeState::protective_hold;
+}
+
 }  // namespace
 
 RuntimeCore::RuntimeCore(
@@ -69,7 +73,7 @@ void RuntimeCore::configureJoint(
     const JointSafetyLimit& safety_limits,
     const JointCalibration& calibration) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (isCommandingState(state_)) {
+  if (isPoweredState(state_)) {
     throw std::logic_error("cannot reconfigure an active runtime");
   }
   if (motor_id == 0 || feedback_id == 0 ||
@@ -106,7 +110,7 @@ void RuntimeCore::configurePositionVelocityCompensation(
     std::uint8_t motor_id,
     const PositionVelocityCompensation& compensation) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (isCommandingState(state_)) {
+  if (isPoweredState(state_)) {
     throw std::logic_error(
         "cannot configure POS_VEL compensation while active");
   }
@@ -129,7 +133,7 @@ void RuntimeCore::attachGravityController(
     std::unique_ptr<wit::control::GravityClosedLoopController> controller,
     const std::vector<std::uint8_t>& motor_ids) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (isCommandingState(state_)) {
+  if (isPoweredState(state_)) {
     throw std::logic_error("cannot attach a controller while active");
   }
   if (!controller || motor_ids.empty() ||
@@ -238,7 +242,8 @@ std::map<std::uint8_t, RuntimeFeedback> RuntimeCore::prepareGravityControl(
   return result;
 }
 
-void RuntimeCore::activate(const std::vector<std::uint8_t>& motor_ids) {
+void RuntimeCore::activate(const std::vector<std::uint8_t>& motor_ids,
+                           CommandLossPolicy command_loss_policy) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (state_ != RuntimeState::ready && state_ != RuntimeState::active) {
     throw std::logic_error("runtime must be ready or active before activation");
@@ -296,12 +301,14 @@ void RuntimeCore::activate(const std::vector<std::uint8_t>& motor_ids) {
   active_since_ = last_heartbeat_;
   gravity_started_ = last_heartbeat_;
   last_gravity_update_ = last_heartbeat_;
+  command_loss_policy_ = command_loss_policy;
   state_ = RuntimeState::active;
 }
 
 void RuntimeCore::beginControlledTransition() {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (state_ != RuntimeState::active || active_motors_.empty()) {
+  if ((state_ != RuntimeState::active && state_ != RuntimeState::protective_hold) ||
+      active_motors_.empty()) {
     throw std::logic_error(
         "controlled transition requires an active motor group");
   }
@@ -320,9 +327,14 @@ void RuntimeCore::completeControlledTransition() {
   last_heartbeat_ = Clock::now();
 }
 
+bool RuntimeCore::tryProtectiveHold() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return tryHoldPositionLocked(Clock::now());
+}
+
 void RuntimeCore::deactivate(const std::vector<std::uint8_t>& motor_ids) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (state_ != RuntimeState::ready && !isCommandingState(state_) &&
+  if (state_ != RuntimeState::ready && !isPoweredState(state_) &&
       state_ != RuntimeState::fault) {
     throw std::logic_error("runtime is not available for deactivation");
   }
@@ -345,7 +357,8 @@ void RuntimeCore::deactivate(const std::vector<std::uint8_t>& motor_ids) {
   if (hardware_ && hardware_->isOpen()) {
     hardware_->flushCommands();
   }
-  if (active_motors_.empty() && isCommandingState(state_)) {
+  if (active_motors_.empty() && isPoweredState(state_)) {
+    command_loss_policy_ = CommandLossPolicy::disable;
     state_ = RuntimeState::ready;
   }
 }
@@ -357,7 +370,7 @@ void RuntimeCore::deactivateAll() {
   feedback_.clear();
   reported_overspeed_counts_.clear();
   derived_overspeed_counts_.clear();
-  if (isCommandingState(state_)) {
+  if (isPoweredState(state_)) {
     state_ = RuntimeState::ready;
   }
 }
@@ -393,6 +406,12 @@ void RuntimeCore::sendMit(
 
 void RuntimeCore::sendPositionVelocity(
     std::uint8_t motor_id, double position, double velocity_limit) {
+  sendPositionVelocity(motor_id, position, velocity_limit, std::nullopt);
+}
+
+void RuntimeCore::sendPositionVelocity(
+    std::uint8_t motor_id, double position, double velocity_limit,
+    std::optional<double> torque_limit_nm) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (state_ != RuntimeState::ready && !isCommandingState(state_)) {
     throw std::logic_error("runtime is not ready for a POS_VEL command");
@@ -406,9 +425,16 @@ void RuntimeCore::sendPositionVelocity(
   if (limits == motion_limits_.end()) {
     throw std::logic_error("POS_VEL motor has no configured motion limits");
   }
+  if (torque_limit_nm &&
+      (!hardware_->capabilities().posvel_torque_limit ||
+       !std::isfinite(*torque_limit_nm) || *torque_limit_nm <= 0.0 ||
+       *torque_limit_nm > limits->second.torque_max)) {
+    throw std::invalid_argument("unsupported or invalid POS_VEL torque limit");
+  }
   wit::core::JointCommand command;
   command.motor_id = motor_id;
   command.mode = wit::core::ControlMode::position_velocity;
+  command.posvel_torque_limit_nm = torque_limit_nm;
   command.position = position;
   const auto compensation =
       position_velocity_compensations_.find(motor_id);
@@ -610,8 +636,46 @@ void RuntimeCore::tickLocked(Clock::time_point now) noexcept {
     return;
   }
   if (now - last_heartbeat_ > config_.watchdog_timeout) {
+    if (state_ == RuntimeState::active && tryHoldPositionLocked(now)) {
+      return;
+    }
     enterFaultLocked("command watchdog expired");
   }
+}
+
+bool RuntimeCore::tryHoldPositionLocked(Clock::time_point now) noexcept {
+  if (state_ == RuntimeState::protective_hold) {
+    return true;
+  }
+  if (!isCommandingState(state_) ||
+      command_loss_policy_ != CommandLossPolicy::hold_position ||
+      !hardware_ || !hardware_->isOpen() || active_motors_.empty()) {
+    return false;
+  }
+  try {
+    validateFeedbackLocked(now);
+  } catch (...) {
+    return false;
+  }
+  // Even during startup grace the handoff needs fresh, enabled feedback on every axis.
+  for (const auto motor_id : active_motors_) {
+    const auto sample = feedback_.find(motor_id);
+    const auto latched = latched_commands_.find(motor_id);
+    if (sample == feedback_.end() || sample->second.motion.status_code != 1 ||
+        now - sample->second.received_at > config_.feedback_timeout ||
+        !std::isfinite(sample->second.motion.position) ||
+        latched == latched_commands_.end() ||
+        latched->second.command.mode != wit::core::ControlMode::position_velocity) {
+      return false;
+    }
+  }
+  // Discard the interrupted trajectory. Freeze targets once, in calibrated joint coordinates.
+  for (const auto motor_id : active_motors_) {
+    latched_commands_.at(motor_id).command.position = feedback_.at(motor_id).motion.position;
+  }
+  gravity_control_enabled_ = false;
+  state_ = RuntimeState::protective_hold;
+  return true;
 }
 
 void RuntimeCore::runControlCycle(Clock::time_point now) noexcept {
@@ -620,7 +684,7 @@ void RuntimeCore::runControlCycle(Clock::time_point now) noexcept {
   if (!hardware_) {
     return;
   }
-  if (!isCommandingState(state_)) {
+  if (!isPoweredState(state_)) {
     if (state_ == RuntimeState::ready && config_.idle_feedback_interval.count() > 0 &&
         hardware_->isOpen()) {
       try {
@@ -768,11 +832,12 @@ void RuntimeCore::consumeFeedbackLocked(
   feedback_[motor_id] = RuntimeFeedback{
       motion, derived_velocity, std::abs(selected_velocity), now,
       received_interval, source_interval, reported_overspeed_count,
-      derived_overspeed_count};
+      derived_overspeed_count, feedback.position};
 }
 
 void RuntimeCore::validateFeedbackLocked(Clock::time_point now) {
   const bool grace_finished =
+      state_ == RuntimeState::protective_hold ||
       now - active_since_ > config_.feedback_startup_grace;
   for (const auto motor_id : active_motors_) {
     const auto found = feedback_.find(motor_id);
@@ -997,6 +1062,7 @@ void RuntimeCore::disableActiveLocked() noexcept {
     }
   }
   active_motors_.clear();
+  command_loss_policy_ = CommandLossPolicy::disable;
   reported_overspeed_counts_.clear();
   derived_overspeed_counts_.clear();
 }
@@ -1075,6 +1141,7 @@ const char* toString(RuntimeState state) noexcept {
     case RuntimeState::ready: return "ready";
     case RuntimeState::active: return "active";
     case RuntimeState::transitioning: return "transitioning";
+    case RuntimeState::protective_hold: return "protective_hold";
     case RuntimeState::fault: return "fault";
   }
   return "unknown";

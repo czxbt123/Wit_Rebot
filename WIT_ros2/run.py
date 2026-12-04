@@ -11,6 +11,8 @@ import argparse
 import fcntl
 import os
 from pathlib import Path
+import shlex
+import subprocess
 import sys
 
 
@@ -30,11 +32,11 @@ if (
     environment["WIT_ROS2_BOOTSTRAPPED"] = "1"
     os.execve(str(PROJECT_PYTHON), [str(PROJECT_PYTHON), __file__, *sys.argv[1:]], environment)
 
-if str(PACKAGE_ROOT) not in sys.path:
-    sys.path.insert(0, str(PACKAGE_ROOT))
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
-from wit_ros2.cli import main as cli_main  # noqa: E402
-from wit_ros2.registry import active_product_id, load_product  # noqa: E402
+from WIT_ros2.wit_ros2.cli import main as cli_main  # noqa: E402
+from WIT_ros2.wit_ros2.registry import active_product_id, load_product  # noqa: E402
 
 
 ENTRYPOINTS = ("display", "moveit", "runtime", "gravity", "mit", "posvel")
@@ -61,8 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "command",
-        choices=("list", "validate", "build", "test", "monitor", *ENTRYPOINTS),
-        help="monitor：在独立终端查看电机反馈，可用 monitor --help",
+        choices=("list", "validate", "build", "test", "monitor", "record-tracking", "demo", *ENTRYPOINTS),
+        help="demo：运行指定应用示例；monitor：独立查看电机反馈",
     )
     parser.add_argument(
         "mode",
@@ -82,12 +84,50 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def run_demo(arguments: list[str]) -> int:
+    from WIT_commissioning.common.moveit_demo import DEMOS, active_demo_product, demo_script
+
+    try:
+        product = active_demo_product()
+        if not arguments or arguments[0] in {"--help", "-h", "--list"}:
+            print(f"用法：python WIT_ros2/run.py demo <程序名> [ROS 参数]\n{product.display_name}")
+            demos = DEMOS.get(product.product_id, {})
+            if not demos:
+                print("可使用通用调试入口 monitor、gravity、mit 或 posvel。")
+            for name, (_, description) in demos.items():
+                print(f"  {name:34s} {description}")
+            return 0
+        name = demo_script(product.product_id, arguments[0]).stem
+    except (KeyError, OSError, ValueError, RuntimeError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    cli_args = [
+        "run", "--product", product.product_id, "--entrypoint", "demo",
+        "--launch-arg", f"name:={name}",
+    ]
+    if len(arguments) > 1:
+        cli_args.extend(["--launch-arg", f"ros_args:={shlex.join(arguments[1:])}"])
+    return cli_main(cli_args)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     # Monitoring can run alongside the active ROS task with its own terminal.
     if argv and argv[0] == "monitor":
-        monitor = REPOSITORY_ROOT / "WIT_commissioning/console/motor_monitor.py"
+        monitor = REPOSITORY_ROOT / "WIT_commissioning/demos/00_Wit_rebot_get_state.py"
         os.execv(sys.executable, [sys.executable, str(monitor), *argv[1:]])
+    if argv and argv[0] == "demo":
+        return run_demo(argv[1:])
+    if argv and argv[0] == "record-tracking":
+        from WIT_ros2.wit_ros2.cli import workspace_environment
+
+        product = load_product(active_product_id())
+        try:
+            return subprocess.run([
+                "/usr/bin/python3", str(PACKAGE_ROOT / "wit_ros2/Wit_Rebot_record_tracking.py"), *argv[1:]
+            ], env=workspace_environment(product)).returncode
+        except KeyboardInterrupt:
+            return 130
 
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -95,7 +135,6 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("只有 gravity 命令可以指定重力模式")
     if args.csv_mode is not None and args.command != "gravity":
         parser.error("--csv / --no-csv 仅用于 gravity；实机运动学自动记录")
-
     if args.command == "list":
         return cli_main(["list"])
 

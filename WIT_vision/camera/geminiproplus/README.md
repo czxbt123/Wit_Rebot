@@ -22,7 +22,7 @@ The SDK requires read/write access to the depth USB interface. Run:
 
 ```bash
 cd /home/baitian/WIT_rebot
-sudo WIT_vision/camera/geminiproplus/install_udev.sh
+sudo WIT_vision/camera/geminiproplus/Wit_Rebot_install_udev.sh
 ```
 
 Reconnect the camera after installation. Do not run capture programs with
@@ -33,18 +33,18 @@ Reconnect the camera after installation. Do not run capture programs with
 ```bash
 cd /home/baitian/WIT_rebot/WIT_vision/camera/geminiproplus
 
-./run.sh tools/device_info.py
-./run.sh tools/rgbd_preview.py --view rgbd
-./run.sh tools/rgbd_preview.py --view color
-./run.sh tools/rgbd_preview.py --view depth
-./run.sh tools/stream_stability.py --seconds 10
-./run.sh tools/pointcloud_test.py
+./Wit_Rebot_run.sh tools/Wit_Rebot_device_info.py
+./Wit_Rebot_run.sh tools/Wit_Rebot_rgbd_preview.py --view rgbd
+./Wit_Rebot_run.sh tools/Wit_Rebot_rgbd_preview.py --view color
+./Wit_Rebot_run.sh tools/Wit_Rebot_rgbd_preview.py --view depth
+./Wit_Rebot_run.sh tools/Wit_Rebot_stream_stability.py --seconds 10
+./Wit_Rebot_run.sh tools/Wit_Rebot_pointcloud_test.py
 ```
 
 The locally installed Linux OrbbecViewer can be opened with:
 
 ```bash
-./launch_orbbec_viewer.sh
+./Wit_Rebot_launch_orbbec_viewer.sh
 ```
 
 The viewer is intended for stream inspection and reading device parameters.
@@ -86,28 +86,28 @@ Run the workflow in this order:
 cd /home/baitian/WIT_rebot/WIT_vision/camera/geminiproplus
 
 # 1. Save SDK depth intrinsics and depth-to-color factory extrinsics.
-./run.sh tools/export_factory_calibration.py
+./Wit_Rebot_run.sh tools/Wit_Rebot_export_factory_calibration.py
 
 # 2. After board.yaml is confirmed, collect diverse color views. Automatic
 #    mode waits for a sharp, stationary and sufficiently different view, then
 #    stops after 30 accepted samples. Manual C-to-capture mode remains valid.
-./run.sh tools/intrinsics_capture.py --auto --target-count 30
-# ./run.sh tools/intrinsics_capture.py
-./run.sh tools/intrinsics_solve.py --maximum-view-rms 0.8
+./Wit_Rebot_run.sh tools/Wit_Rebot_intrinsics_capture.py --auto --target-count 30
+# ./Wit_Rebot_run.sh tools/Wit_Rebot_intrinsics_capture.py
+./Wit_Rebot_run.sh tools/Wit_Rebot_intrinsics_solve.py --maximum-view-rms 0.8
 
 # 3. Confirm live pose detection with the solved color intrinsics.
-./run.sh tools/charuco_preview.py
+./Wit_Rebot_run.sh tools/Wit_Rebot_charuco_preview.py
 
 # 4. Fix the board rigidly to the table. In another terminal start the
 #    commissioning gravity console; its witd exposes a HELLO/SNAPSHOT-only
 #    localhost endpoint. Move the arm, release it, and wait: automatic mode
 #    records exactly one sample after each distinct pose settles.
-./run.sh tools/hand_eye_capture.py --auto --target-count 25
-./run.sh tools/hand_eye_solve.py
-./run.sh tools/hand_eye_validate.py
+./Wit_Rebot_run.sh tools/Wit_Rebot_hand_eye_capture.py --auto --target-count 25
+./Wit_Rebot_run.sh tools/Wit_Rebot_hand_eye_solve.py
+./Wit_Rebot_run.sh tools/Wit_Rebot_hand_eye_validate.py
 
 # 5. Visually check factory depth-to-color registration.
-./run.sh tools/rgbd_registration_test.py
+./Wit_Rebot_run.sh tools/Wit_Rebot_rgbd_registration_test.py
 ```
 
 Keep the board stationary for the entire hand-eye dataset. Use large and
@@ -129,11 +129,11 @@ file before replacing the active result. For Panthera-HT:
 
 ```bash
 DATASET=records/calibration/hand_eye_panthera_ht_20261125
-RESULT=calibration/hand_eye_panthera_ht.yaml
+RESULT=calibration/Wit_Rebot_HT_hand_eye.yaml
 
-./run.sh tools/hand_eye_capture.py --auto --target-count 25 --output "$DATASET"
-./run.sh tools/hand_eye_solve.py --manifest "$DATASET/dataset.json" --output "$RESULT"
-./run.sh tools/hand_eye_validate.py --result "$RESULT"
+./Wit_Rebot_run.sh tools/Wit_Rebot_hand_eye_capture.py --auto --target-count 25 --output "$DATASET"
+./Wit_Rebot_run.sh tools/Wit_Rebot_hand_eye_solve.py --manifest "$DATASET/dataset.json" --output "$RESULT"
+./Wit_Rebot_run.sh tools/Wit_Rebot_hand_eye_validate.py --result "$RESULT"
 ```
 
 Run the reusable algorithm tests after changing calibration or transform code:

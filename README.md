@@ -20,10 +20,10 @@ configs/            产品、标定、控制器与部署配置
 
 当前活动产品由 `configs/active.yaml` 唯一选择，目前是 `PANTHERA_HT_V1`：
 
-- 产品事实：`configs/robots/panthera_ht_v1.yaml`
-- 实例标定：`configs/calibrations/panthera_ht_arm.yaml`
+- 产品事实：`configs/robots/Wit_Rebot_HT_v1.yaml`
+- 实例标定：`configs/calibrations/Wit_Rebot_HT_arm.yaml`
 - 活动组合：`configs/active.yaml`
-- 机械模型：`WIT_description/urdf/Panthera_HT_kinematics.urdf`
+- 机械模型：`WIT_description/urdf/Wit_Rebot_HT.urdf`
 
 切换机器人只修改活动配置组合，不复制运动学、控制器或上位机代码。厂家 SDK
 只存在于 `WIT_core` 后端边界，Pinocchio、控制器、runtime、Web 和 ROS2 继续

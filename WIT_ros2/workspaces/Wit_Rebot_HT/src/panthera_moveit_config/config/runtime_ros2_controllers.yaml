@@ -1,0 +1,46 @@
+controller_manager:
+  ros__parameters:
+    # 与 configs/controllers/Wit_Rebot_HT/posvel.yaml 的已验证外环同频。
+    update_rate: 200
+
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+
+    arm_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+    gripper_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+arm_controller:
+  ros__parameters:
+    joints: [joint1, joint2, joint3, joint4, joint5, joint6]
+    command_interfaces: [position]
+    state_interfaces: [position, velocity]
+    # 终点必须真正停稳；否则控制器会在轨迹时间结束时过早报告成功，
+    # 外层位置补偿也就没有时间消除 J2/J3 等关节的静态误差。
+    allow_nonzero_velocity_at_trajectory_end: false
+    constraints:
+      # 最多额外保持 10 s，让电机内环和有界外层补偿收敛。
+      goal_time: 10.0
+      stopped_velocity_tolerance: 0.05
+      # 控制器层只负责确认轨迹安全结束。实机机械零位受止挡、线束和编码器
+      # 格点影响，残差最高约 0.02 rad；工作点精度由验收程序的 TCP/关节
+      # 反馈单独严格判定，不能拿工作点阈值阻塞安全回零。
+      joint1: {trajectory: 0.20, goal: 0.025}
+      joint2: {trajectory: 0.20, goal: 0.025}
+      joint3: {trajectory: 0.20, goal: 0.025}
+      joint4: {trajectory: 0.20, goal: 0.025}
+      joint5: {trajectory: 0.20, goal: 0.025}
+      joint6: {trajectory: 0.20, goal: 0.025}
+
+gripper_controller:
+  ros__parameters:
+    joints: [L_finger_joint]
+    command_interfaces: [position]
+    state_interfaces: [position, velocity]
+    allow_nonzero_velocity_at_trajectory_end: false
+    constraints:
+      goal_time: 3.0
+      stopped_velocity_tolerance: 0.05
+      L_finger_joint: {trajectory: 0.02, goal: 0.002}

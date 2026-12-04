@@ -12,19 +12,19 @@
 | `panthera_ht_rebot_v1` | `scene` | 无 |
 | `dm_rebot_v1` | `colored` | `stl`、`kinematic`、`simple` |
 
-产品差异由 `config/<product_id>.yaml` 登记，通用代码不按产品复制。
+产品差异由 `config/Wit_Rebot_{HT,DM}.yaml` 登记，通用代码不按产品复制。
 
 ## 2. 目录职责
 
 ```text
 WIT_mujoco/
 ├── config/
-│   ├── <product_id>.yaml       # 模型、环境、Mesh 搜索根和必要关节
-│   ├── <product_id>/           # 产品关节映射
+│   ├── Wit_Rebot_{HT,DM}.yaml       # 模型、环境、Mesh 搜索根和必要关节
+│   ├── Wit_Rebot_DM/           # DM 关节映射
 │   └── actions/                # Home、正弦和多点轨迹参数
 ├── models/
 │   ├── common/wit_workcell.xml # 共享地面、桌面、物体、灯光和相机
-│   └── <product_id>/           # 产品 MJCF
+│   └── Wit_Rebot_{HT,DM}/      # 产品 MJCF
 ├── examples/actions/           # 六个可远程调用的动作脚本
 ├── wit_mujoco/
 │   ├── registry.py             # 产品发现、MJCF 与共享环境组合

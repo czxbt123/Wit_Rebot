@@ -141,9 +141,9 @@ MeshCat 已经放入 `WIT_visualization`。它可以依赖 Pinocchio，但 `WIT_
 
 ```yaml
 product: PANTHERA_HT_V1
-robot_profile: configs/robots/panthera_ht_v1.yaml
-calibration: configs/calibrations/panthera_ht_arm.yaml
-deployment: configs/deployments/panthera_ht_linux.yaml
+robot_profile: configs/robots/Wit_Rebot_HT_v1.yaml
+calibration: configs/calibrations/Wit_Rebot_HT_arm.yaml
+deployment: configs/deployments/Wit_Rebot_HT_linux.yaml
 ```
 
 但是部分代码仍然默认使用 DM：
@@ -151,7 +151,7 @@ deployment: configs/deployments/panthera_ht_linux.yaml
 - `WIT_runtime/CMakeLists.txt` 的默认 robot、controller、calibration 和 URDF 是 DM；
 - `WIT_core/wit_core/config/robot.py` 写死 `DM_native` 和 DM 配置路径；
 - Web 使用上述 Python `joint_config()`；
-- `WIT_commissioning/config/commissioning.yaml` 中仍有 DM URDF；
+- `WIT_commissioning/config/Wit_Rebot_commissioning.yaml` 中仍有 DM URDF；
 - Web 默认 runtime 实例名仍是 `dm_arm`。
 
 当前 Panthera 构建依赖 CMake Cache 覆盖 DM 默认值，因此存在配置漂移风险。
@@ -455,8 +455,8 @@ IMotorBackend
 
 当前 Panthera-HT 配置中：
 
-- `configs/robots/panthera_ht_v1.yaml` 的 `hardware_profile.validated` 仍为 `false`；
-- `configs/calibrations/panthera_ht_arm.yaml` 的 `validated` 仍为 `false`；
+- `configs/robots/Wit_Rebot_HT_v1.yaml` 的 `hardware_profile.validated` 仍为 `false`；
+- `configs/calibrations/Wit_Rebot_HT_arm.yaml` 的 `validated` 仍为 `false`；
 - 只有部分关节零位数据完成实机记录；
 - 夹爪电机角度到指尖行程的映射尚未确认。
 

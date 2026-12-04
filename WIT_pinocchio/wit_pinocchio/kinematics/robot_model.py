@@ -16,7 +16,7 @@ import yaml
 
 _monorepo_root = Path(__file__).resolve().parents[3]
 _active_config = _monorepo_root / "configs/active.yaml"
-_fallback_profile = _monorepo_root / "configs/robots/dm_rebot_v1.yaml"
+_fallback_profile = _monorepo_root / "configs/robots/Wit_Rebot_DM_v1.yaml"
 
 _robot_profile_cache: dict[Path, dict] = {}
 

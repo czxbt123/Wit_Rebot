@@ -11,6 +11,7 @@ import sys
 from .registry import (
     COMMON_PACKAGES,
     COMMON_WORKSPACE,
+    ProductSpec,
     REPOSITORY_ROOT,
     active_product_id,
     available_products,
@@ -62,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_product(run)
     run.add_argument(
         "--entrypoint", required=True,
-        help="display、fake、moveit、runtime、gravity或kinematics",
+        help="display、fake、moveit、runtime、gravity、kinematics 或 demo",
     )
     run.add_argument(
         "--launch-arg",
@@ -351,17 +352,8 @@ def _run_colcon(product_id: str, verb: str, packages: list[str] | None) -> int:
     ).returncode
 
 
-def command_run(
-    product_id: str,
-    entrypoint: str,
-    launch_arguments: list[str] | None = None,
-) -> int:
-    product = _require_valid(product_id)
-    try:
-        command = product.entrypoints[entrypoint]
-    except KeyError as exc:
-        choices = ", ".join(product.entrypoints)
-        raise KeyError(f"未知入口 {entrypoint!r}；可选入口：{choices}") from exc
+def workspace_environment(product: ProductSpec) -> dict[str, str]:
+    """Load a product's ROS environment for launchers and applications."""
     common_setup = COMMON_WORKSPACE / "install" / "setup.bash"
     product_setup = product.workspace / "install" / "setup.bash"
     environment = _environment_from_setups(
@@ -379,6 +371,21 @@ def command_run(
     )
     if project_python.is_file():
         environment["WIT_PYTHON_EXECUTABLE"] = str(project_python)
+    return environment
+
+
+def command_run(
+    product_id: str,
+    entrypoint: str,
+    launch_arguments: list[str] | None = None,
+) -> int:
+    product = _require_valid(product_id)
+    try:
+        command = product.entrypoints[entrypoint]
+    except KeyError as exc:
+        choices = ", ".join(product.entrypoints)
+        raise KeyError(f"未知入口 {entrypoint!r}；可选入口：{choices}") from exc
+    environment = workspace_environment(product)
     _require_entrypoint_dependencies(entrypoint, product.ros_distro, environment)
     with subprocess.Popen(
         [*command, *(launch_arguments or [])],

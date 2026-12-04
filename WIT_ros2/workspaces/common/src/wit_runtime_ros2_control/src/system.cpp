@@ -218,11 +218,18 @@ hardware_interface::CallbackReturn RuntimeSystem::on_deactivate(
     socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &home_timeout, sizeof(home_timeout));
   std::ostringstream command;
   command << std::setprecision(12) << "EXIT home " << safe_home_velocity_limit_;
-  const bool homed = request(command.str(), response, true);
-  if (!homed) {
+  const bool received = request(command.str(), response, true);
+  const bool homed = received && response.find("\"accepted\":true") != std::string::npos;
+  std::string state;
+  if (!received) {
     RCLCPP_ERROR(
       rclcpp::get_logger(kLogger),
-      "Safe-home failed during ros2_control shutdown; witd disconnect safety will disable motors");
+      "Safe-home did not return a result during ros2_control shutdown; check witd state");
+  } else if (!homed) {
+    parse_string(response, "state", state);
+    RCLCPP_ERROR(
+      rclcpp::get_logger(kLogger), "Safe-home tolerance not reached; witd state: %s",
+      state.c_str());
   } else {
     RCLCPP_INFO(
       rclcpp::get_logger(kLogger),

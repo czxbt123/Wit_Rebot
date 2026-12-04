@@ -73,6 +73,15 @@ double MinimumJerkTransition::requiredDuration(
     const std::vector<double>& target,
     const std::vector<double>& velocity_limits_rad_s,
     double minimum_duration_s) {
+  return requiredDuration(start, target, velocity_limits_rad_s, minimum_duration_s, std::nullopt);
+}
+
+double MinimumJerkTransition::requiredDuration(
+    const std::vector<double>& start,
+    const std::vector<double>& target,
+    const std::vector<double>& velocity_limits_rad_s,
+    double minimum_duration_s,
+    std::optional<double> acceleration_limit_rad_s2) {
   if (start.empty() || start.size() != target.size() ||
       start.size() != velocity_limits_rad_s.size()) {
     throw std::invalid_argument("transition limit size mismatch");
@@ -83,15 +92,23 @@ double MinimumJerkTransition::requiredDuration(
   if (!std::isfinite(minimum_duration_s) || minimum_duration_s < 0.0) {
     throw std::invalid_argument("minimum transition duration is invalid");
   }
+  if (acceleration_limit_rad_s2 &&
+      (!std::isfinite(*acceleration_limit_rad_s2) || *acceleration_limit_rad_s2 <= 0.0)) {
+    throw std::invalid_argument("transition acceleration limit must be finite and positive");
+  }
+  // The normalized quintic has a maximum absolute second derivative of 10/sqrt(3).
+  const double peak_blend_acceleration = 10.0 / std::sqrt(3.0);
   auto duration = minimum_duration_s;
   for (std::size_t index = 0; index < start.size(); ++index) {
     if (velocity_limits_rad_s[index] <= 0.0) {
       throw std::invalid_argument("transition velocity limits must be positive");
     }
-    duration = std::max(
-        duration,
-        1.875 * std::abs(target[index] - start[index]) /
-            velocity_limits_rad_s[index]);
+    const auto distance = std::abs(target[index] - start[index]);
+    duration = std::max(duration, 1.875 * distance / velocity_limits_rad_s[index]);
+    if (acceleration_limit_rad_s2) {
+      duration = std::max(
+          duration, std::sqrt(peak_blend_acceleration * distance / *acceleration_limit_rad_s2));
+    }
   }
   return duration;
 }

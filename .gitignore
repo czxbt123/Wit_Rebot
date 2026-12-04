@@ -7,11 +7,14 @@ miniforge3/
 **/.pytest_cache/
 **/*.pyc
 **/build/
+/CMakeFiles/
 **/dist/
 **/*.egg-info/
 **/logs/
 **/captures/
 **/tmp/
+WIT_vision/camera/gemini305g/vendor/
+WIT_vision/camera/gemini305g/env/
 .vscode/
 .idea/
 **/.env

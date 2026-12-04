@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,7 @@ struct JointCommand {
   double kp{};
   double kd{};
   double torque_ff{};
+  std::optional<double> posvel_torque_limit_nm;
 };
 
 struct MotionFeedback {

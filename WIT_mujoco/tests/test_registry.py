@@ -32,7 +32,7 @@ def test_products_are_explicitly_separated() -> None:
 
 def test_backend_never_claims_direct_hardware_access() -> None:
     declaration = yaml.safe_load(
-        (load_product("dm_rebot_v1").models["simple"].path.parents[2] / "platform/mujoco.yaml")
+        (load_product("dm_rebot_v1").models["simple"].path.parents[2] / "platform/Wit_Rebot_MuJoCo.yaml")
         .read_text(encoding="utf-8")
     )
     assert declaration["direct_hardware_access"] is False

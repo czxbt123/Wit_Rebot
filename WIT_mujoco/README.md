@@ -6,8 +6,8 @@
 
 | 产品标识 | 电机版本 | 模型目录 | 默认模型 |
 |---|---|---|---|
-| `panthera_ht_rebot_v1` | Panthera-HT 版本 | `models/panthera_ht_rebot_v1/` | `scene` |
-| `dm_rebot_v1` | 达妙电机版本 | `models/dm_rebot_v1/` | `colored` |
+| `panthera_ht_rebot_v1` | Panthera-HT 版本 | `models/Wit_Rebot_HT/` | `scene` |
+| `dm_rebot_v1` | 达妙电机版本 | `models/Wit_Rebot_DM/` | `colored` |
 
 两个电机版本统一组合 [WIT公共工作环境](models/common/wit_workcell.xml)。地面网格、工作台、边界、任务方块、圆柱、灯光和相机只有一份来源；`--product` 用于选择对应的电机/执行器模型与资源。
 

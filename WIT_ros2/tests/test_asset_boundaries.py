@@ -10,9 +10,9 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 def test_moveit_configuration_stays_in_ros2_not_camera_or_vision() -> None:
     moveit_config = REPOSITORY_ROOT / (
-        "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/panthera_moveit_config"
+        "WIT_ros2/workspaces/Wit_Rebot_HT/src/panthera_moveit_config"
     )
-    assert (moveit_config / "config/panthera_ht_ros_description.srdf").is_file()
+    assert (moveit_config / "config/Wit_Rebot_HT.srdf").is_file()
     assert (moveit_config / "config/kinematics.yaml").is_file()
 
     vision_root = REPOSITORY_ROOT / "WIT_vision"
@@ -26,11 +26,11 @@ def test_moveit_configuration_stays_in_ros2_not_camera_or_vision() -> None:
 def test_both_moveit_products_reuse_canonical_pinocchio_solver() -> None:
     configs = (
         REPOSITORY_ROOT / (
-            "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
+            "WIT_ros2/workspaces/Wit_Rebot_HT/src/"
             "panthera_moveit_config/config/kinematics.yaml"
         ),
         REPOSITORY_ROOT / (
-            "WIT_ros2/workspaces/dm_rebot_v1/src/"
+            "WIT_ros2/workspaces/Wit_Rebot_DM/src/"
             "rebotarm_moveit_config/config/kinematics.yaml"
         ),
     )
@@ -44,8 +44,8 @@ def test_both_moveit_products_reuse_canonical_pinocchio_solver() -> None:
 
     dm_srdf = ET.parse(
         REPOSITORY_ROOT
-        / "WIT_ros2/workspaces/dm_rebot_v1/src/"
-        / "rebotarm_moveit_config/config/rebotarm.srdf"
+        / "WIT_ros2/workspaces/Wit_Rebot_DM/src/"
+        / "rebotarm_moveit_config/config/Wit_Rebot_DM.srdf"
     ).getroot()
     dm_chain = dm_srdf.find("./group[@name='arm']/chain")
     assert dm_chain is not None
@@ -55,16 +55,16 @@ def test_both_moveit_products_reuse_canonical_pinocchio_solver() -> None:
 def test_moveit_launches_use_the_humble_shutdown_compatibility_wrapper() -> None:
     launches = (
         REPOSITORY_ROOT
-        / "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
+        / "WIT_ros2/workspaces/Wit_Rebot_HT/src/"
         / "panthera_moveit_config/launch/demo.launch.py",
         REPOSITORY_ROOT
-        / "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
+        / "WIT_ros2/workspaces/Wit_Rebot_HT/src/"
         / "panthera_moveit_config/launch/witd_moveit.launch.py",
         REPOSITORY_ROOT
-        / "WIT_ros2/workspaces/dm_rebot_v1/src/"
+        / "WIT_ros2/workspaces/Wit_Rebot_DM/src/"
         / "rebotarm_moveit_config/launch/demo.launch.py",
         REPOSITORY_ROOT
-        / "WIT_ros2/workspaces/dm_rebot_v1/src/"
+        / "WIT_ros2/workspaces/Wit_Rebot_DM/src/"
         / "rebotarm_moveit_config/launch/witd_moveit.launch.py",
     )
     for launch in launches:
@@ -88,7 +88,7 @@ def test_ros_gravity_entry_defaults_to_the_interactive_mode_menu() -> None:
         / "launch/gravity.launch.py"
     ).read_text(encoding="utf-8")
     script = (
-        REPOSITORY_ROOT / "WIT_ros2/scripts/panthera_ht.sh"
+        REPOSITORY_ROOT / "WIT_ros2/scripts/Wit_Rebot_HT.sh"
     ).read_text(encoding="utf-8")
 
     assert '"mode", default_value="menu"' in launch
@@ -107,59 +107,60 @@ def test_interactive_ros_entries_bind_prompts_directly_to_the_terminal() -> None
         assert "emulate_tty=True" not in source
 
 
-def test_high_torque_obj_assets_have_one_canonical_source() -> None:
-    canonical = REPOSITORY_ROOT / "WIT_description/meshes/panthera_ht_rebot_v1"
-    visual = {path.name for path in (canonical / "visual").glob("*.obj")}
-    collision = {path.name for path in (canonical / "collision").glob("*.obj")}
+def test_panthera_sim_and_runtime_load_the_same_cad_meshes():
+    directory = REPOSITORY_ROOT / "WIT_description/meshes/Wit_Rebot_HT/cad2"
+    meshes = {path.name for path in directory.glob("*.stl")}
+    runtime = ET.parse(REPOSITORY_ROOT / "WIT_description/urdf/Wit_Rebot_HT.urdf")
+    scene = ET.parse(REPOSITORY_ROOT / "WIT_mujoco/models/Wit_Rebot_HT/Wit_Rebot_HT.xml")
+    assert meshes
+    assert {Path(mesh.get("filename")).name for mesh in runtime.findall(".//mesh")} == meshes
+    assert {mesh.get("file") for mesh in scene.findall("asset/mesh")} == meshes
 
-    assert len(visual) == 18
-    assert len(collision) == 10
-    assert not (REPOSITORY_ROOT / "WIT_mujoco/models/panthera_ht_rebot_v1/meshes").exists()
-    assert not (
-        REPOSITORY_ROOT
-        / "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/panthera_ht_description"
-    ).exists()
 
-    source_stl = {path.name for path in (canonical / "source_stl").glob("*.STL")}
-    assert source_stl == {
-        "L_finger.STL",
-        "R_finger.STL",
-        "base_link.STL",
-        "gripper_center.STL",
-        "link1.STL",
-        "link2.STL",
-        "link3.STL",
-        "link4.STL",
-        "link5.STL",
-        "link6.STL",
-        "link6_ttb.STL",
-    }
+def test_panthera_ros_adapter_matches_runtime_arm_and_camera_payload() -> None:
+    import yaml
 
-    scene = ET.parse(
-        REPOSITORY_ROOT / "WIT_mujoco/models/panthera_ht_rebot_v1/scene.xml"
-    ).getroot()
-    referenced = {
-        Path(mesh.get("file", "")).name for mesh in scene.findall(".//mesh[@file]")
-    }
-    assert referenced == visual | collision
+    models = REPOSITORY_ROOT / "WIT_description/urdf"
+    runtime = ET.parse(models / "Wit_Rebot_HT.urdf")
+    ros = ET.parse(models / "Wit_Rebot_HT.xacro")
+    for name in ("base_link", *(f"link{i}" for i in range(1, 7))):
+        for prop in ("origin", "mass", "inertia"):
+            path = f".//link[@name='{name}']/inertial/{prop}"
+            assert runtime.find(path).attrib == ros.find(path).attrib
+    for name in (*(f"joint{i}" for i in range(1, 7)), "camera_joint", "tcp_joint", "tool_joint"):
+        path = f".//joint[@name='{name}']"
+        assert [(e.tag, e.attrib) for e in runtime.find(path)] == [
+            (e.tag, e.attrib) for e in ros.find(path)
+        ]
+    payload = yaml.safe_load((REPOSITORY_ROOT / "configs/payloads/Wit_Rebot_HT_camera_cad.yaml").read_text())
+    path = f".//link[@name='{payload['frame']}']/inertial"
+    assert runtime.find(path) is None
+    camera = ros.find(path)
+    assert float(camera.find("mass").get("value")) == payload["mass_kg"]
+    assert list(map(float, camera.find("origin").get("xyz").split())) == payload["center_of_mass_m"]
+    tensor = camera.find("inertia")
+    for i, axis_i in enumerate("xyz"):
+        for j, axis_j in enumerate("xyz"):
+            key = "i" + "".join(sorted((axis_i, axis_j)))
+            assert float(tensor.get(key)) == payload["inertia_kg_m2"][i][j]
 
 
 def test_ros_description_references_common_canonical_mesh_package() -> None:
-    description = REPOSITORY_ROOT / "WIT_description/urdf/ReBot_Arm_Panthera_HT.xacro"
+    description = REPOSITORY_ROOT / "WIT_description/urdf/Wit_Rebot_HT.xacro"
     assert description.is_file()
     urdf_sources = description.read_text(encoding="utf-8")
     assert "package://panthera_ht_description/meshes/" not in urdf_sources
-    assert "package://wit_description_ros/meshes/panthera_ht_rebot_v1/source_stl/" in urdf_sources
+    assert "package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/" in urdf_sources
 
     moveit_config = REPOSITORY_ROOT / (
-        "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/panthera_moveit_config"
+        "WIT_ros2/workspaces/Wit_Rebot_HT/src/panthera_moveit_config"
     )
     moveit_sources = "\n".join(
         path.read_text(encoding="utf-8")
         for path in (moveit_config / "config").glob("*.xacro")
     )
     assert "$(find panthera_ht_description)" not in moveit_sources
-    assert "$(find wit_description_ros)/urdf/ReBot_Arm_Panthera_HT.xacro" in moveit_sources
+    assert "$(find wit_description_ros)/urdf/Wit_Rebot_HT.xacro" in moveit_sources
 
     manifest = (moveit_config / "package.xml").read_text(encoding="utf-8")
     assert "<exec_depend>panthera_ht_description</exec_depend>" not in manifest
@@ -167,15 +168,14 @@ def test_ros_description_references_common_canonical_mesh_package() -> None:
 
     visual_compat = (
         REPOSITORY_ROOT
-        / "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/panthera_moveit_config/launch/panthera_visual_compat.py"
+        / "WIT_ros2/workspaces/Wit_Rebot_HT/src/panthera_moveit_config/launch/Wit_Rebot_HT_visual_compat.py"
     ).read_text(encoding="utf-8")
     assert "package://panthera_ht_description/meshes/" not in visual_compat
-    assert "package://wit_description_ros/meshes/panthera_ht_rebot_v1/visual/" in visual_compat
 
 
 def test_panthera_physical_links_keep_collision_geometry_and_tcp_is_a_frame() -> None:
     """MoveIt owns planning, but its geometry must come from the canonical model."""
-    description = REPOSITORY_ROOT / "WIT_description/urdf/ReBot_Arm_Panthera_HT.xacro"
+    description = REPOSITORY_ROOT / "WIT_description/urdf/Wit_Rebot_HT.xacro"
     root = ET.parse(description).getroot()
     links = {link.get("name"): link for link in root.findall("link")}
 
@@ -193,11 +193,7 @@ def test_panthera_physical_links_keep_collision_geometry_and_tcp_is_a_frame() ->
     }
     for name in physical_links:
         link = links[name]
-        collision_macros = [
-            child for child in link
-            if child.tag.rsplit("}", 1)[-1] == "panthera_collision"
-        ]
-        assert collision_macros, f"{name} lost its canonical collision geometry"
+        assert link.findall(".//collision/geometry/mesh"), name
 
     # tool_link/tcp_link are coordinate frames, not duplicate physical bodies.
     assert not list(links["tool_link"])
@@ -208,12 +204,12 @@ def test_panthera_physical_links_keep_collision_geometry_and_tcp_is_a_frame() ->
     assert joints["tcp_joint"].find("child").get("link") == "tcp_link"
 
     for srdf_name in (
-        "panthera_ht_ros_description.srdf",
-        "panthera_ht_ros_description_gripper.srdf",
+        "Wit_Rebot_HT.srdf",
+        "Wit_Rebot_HT_gripper.srdf",
     ):
         srdf = ET.parse(
             REPOSITORY_ROOT
-            / "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
+            / "WIT_ros2/workspaces/Wit_Rebot_HT/src/"
             / "panthera_moveit_config/config"
             / srdf_name
         ).getroot()
@@ -224,7 +220,7 @@ def test_panthera_physical_links_keep_collision_geometry_and_tcp_is_a_frame() ->
 
 
 def test_panthera_gripper_has_one_ros2_control_dof_and_one_mimic_joint() -> None:
-    description = REPOSITORY_ROOT / "WIT_description/urdf/ReBot_Arm_Panthera_HT.xacro"
+    description = REPOSITORY_ROOT / "WIT_description/urdf/Wit_Rebot_HT.xacro"
     root = ET.parse(description).getroot()
     joints = {joint.get("name"): joint for joint in root.findall("joint")}
     mimic = joints["R_finger_joint"].find("mimic")
@@ -233,8 +229,8 @@ def test_panthera_gripper_has_one_ros2_control_dof_and_one_mimic_joint() -> None
     assert mimic.get("multiplier") == "-1"
 
     fake_control = REPOSITORY_ROOT / (
-        "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
-        "panthera_moveit_config/config/panthera_ht_ros_description.ros2_control.xacro"
+        "WIT_ros2/workspaces/Wit_Rebot_HT/src/"
+        "panthera_moveit_config/config/Wit_Rebot_HT_mock.ros2_control.xacro"
     )
     control_root = ET.parse(fake_control).getroot()
     controlled_joints = {
@@ -246,7 +242,7 @@ def test_panthera_gripper_has_one_ros2_control_dof_and_one_mimic_joint() -> None
 
 def test_panthera_moveit_launches_keep_both_visual_parts_visible() -> None:
     launch_root = REPOSITORY_ROOT / (
-        "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
+        "WIT_ros2/workspaces/Wit_Rebot_HT/src/"
         "panthera_moveit_config/launch"
     )
     for launch_name in (
@@ -258,37 +254,38 @@ def test_panthera_moveit_launches_keep_both_visual_parts_visible() -> None:
 
     compat = SourceFileLoader(
         "panthera_visual_compat_test",
-        str(launch_root / "panthera_visual_compat.py"),
+        str(launch_root / "Wit_Rebot_HT_visual_compat.py"),
     ).load_module()
-    source = """<robot name="test">
-      <link name="base_link"><visual /></link>
-      <link name="link1"><visual /></link>
-      <link name="link2"><visual /></link>
-      <link name="link3"><visual /></link>
-      <link name="link4"><visual /></link>
-      <link name="link5"><visual /></link>
-      <link name="link6"><visual /></link>
-      <link name="gripper_center"><visual /></link>
-      <link name="L_finger"><visual /></link>
-      <link name="R_finger"><visual /></link>
+    prefix = "package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/"
+    source = f"""<robot name="test">
+      <material name="panthera_silver"><color rgba="0.796078432 0.823529412 0.937254902 1"/></material>
+      <link name="link3">
+        <visual><geometry><mesh filename="{prefix}link3_cover.STL"/></geometry></visual>
+        <visual>
+          <origin xyz="0 0 0.001" rpy="0 0 0"/>
+          <geometry><mesh filename="{prefix}link3_body.STL"/></geometry>
+          <material name="panthera_silver"/>
+        </visual>
+      </link>
+      <link name="camera_link">
+        <visual><geometry><mesh filename="{prefix}camera_mount.STL"/></geometry></visual>
+        <visual><geometry><mesh filename="{prefix}camera_body.STL"/></geometry></visual>
+      </link>
     </robot>"""
 
     result = ET.fromstring(compat.make_panthera_visuals(source))
-    silver_children = {
-        link.get("name")
-        for link in result.findall("link")
-        if link.get("name", "").endswith("__panthera_silver_visual")
-    }
-    assert "link2__panthera_silver_visual" in silver_children
-    assert "link3__panthera_silver_visual" in silver_children
-    assert "0.831373 0.847059 0.831373 1" in ET.tostring(
-        result, encoding="unicode"
-    )
+    silver = result.find("./link[@name='link3__panthera_silver_visual']/visual")
+    assert silver.find("geometry/mesh").get("filename") == prefix + "link3_body.STL"
+    assert silver.find("origin").get("xyz") == "0 0 0.001"
+    assert silver.find("material/color").get("rgba") == "0.796078432 0.823529412 0.937254902 1"
+    camera = result.find("./link[@name='camera_link__panthera_1_visual']/visual/geometry/mesh")
+    assert camera.get("filename") == prefix + "camera_body.STL"
+
 
 
 def test_dm_rviz_compat_makes_relative_meshes_ros_resolvable() -> None:
     compat_path = REPOSITORY_ROOT / (
-        "WIT_ros2/workspaces/dm_rebot_v1/src/rebotarm_bringup/launch/"
+        "WIT_ros2/workspaces/Wit_Rebot_DM/src/rebotarm_bringup/launch/"
         "rviz_urdf_compat.py"
     )
     compat = SourceFileLoader("dm_rviz_urdf_compat", str(compat_path)).load_module()
@@ -308,7 +305,7 @@ def test_dm_rviz_compat_makes_relative_meshes_ros_resolvable() -> None:
 
 def test_panthera_rviz_loads_drawing_marker_without_looping_trajectories() -> None:
     config = REPOSITORY_ROOT / (
-        "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
+        "WIT_ros2/workspaces/Wit_Rebot_HT/src/"
         "panthera_moveit_config/config/moveit.rviz"
     )
     source = config.read_text(encoding="utf-8")
@@ -333,8 +330,7 @@ def test_panthera_rviz_loads_drawing_marker_without_looping_trajectories() -> No
 
 def test_panthera_shape_drawing_uses_thin_blue_trace_and_readable_front_axis() -> None:
     source_path = REPOSITORY_ROOT / (
-        "WIT_ros2/workspaces/panthera_ht_rebot_v1/src/"
-        "panthera_moveit_commander/examples/shape_drawing.cpp"
+        "WIT_commissioning/demos/Wit_Rebot_HT/src/shape_drawing.cpp"
     )
     source = source_path.read_text(encoding="utf-8")
 

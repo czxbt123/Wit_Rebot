@@ -22,7 +22,7 @@ def test_default_profile_follows_active_yaml(monkeypatch):
 
 
 def test_environment_profile_explicitly_overrides_active_yaml(monkeypatch):
-    dm_profile = PROJECT_ROOT / "configs/robots/dm_rebot_v1.yaml"
+    dm_profile = PROJECT_ROOT / "configs/robots/Wit_Rebot_DM_v1.yaml"
     monkeypatch.setenv("WIT_ROBOT_PROFILE", str(dm_profile))
 
     assert robot_model._resolve_profile_path() == dm_profile.resolve()

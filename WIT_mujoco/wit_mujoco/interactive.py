@@ -32,12 +32,12 @@ class ActionMenuItem:
 
 
 ACTION_MENU = (
-    ActionMenuItem("1", "回到 Home 姿态", "01_home_pose.py"),
-    ActionMenuItem("2", "单关节位置测试", "02_single_joint_step.py"),
-    ActionMenuItem("3", "单关节正弦运动", "03_joint_sine.py"),
-    ActionMenuItem("4", "多点关节轨迹", "04_joint_sequence.py"),
-    ActionMenuItem("5", "重力补偿对比", "05_gravity_compensation.py"),
-    ActionMenuItem("6", "方块接触测试", "06_contact_test.py"),
+    ActionMenuItem("1", "回到 Home 姿态", "01_Wit_rebot_home_pose.py"),
+    ActionMenuItem("2", "单关节位置测试", "02_Wit_rebot_single_joint_step.py"),
+    ActionMenuItem("3", "单关节正弦运动", "03_Wit_rebot_joint_sine.py"),
+    ActionMenuItem("4", "多点关节轨迹", "04_Wit_rebot_joint_sequence.py"),
+    ActionMenuItem("5", "重力补偿对比", "05_Wit_rebot_gravity_compensation.py"),
+    ActionMenuItem("6", "方块接触测试", "06_Wit_rebot_contact_test.py"),
 )
 
 def _choose(
@@ -157,8 +157,8 @@ def _action_arguments(item: ActionMenuItem, product_id: str, port: int) -> list[
         duration = _prompt_float("输入运动时间(s)，直接回车使用默认值", minimum=0.1, default=2.0)
         return ["--joint", joint_name, "--target", str(math.radians(target_deg)), "--duration", str(duration)]
 
-    home = _load_action_config("home.yaml")["products"][product_id]["joints"]
-    sine = _load_action_config("sine.yaml")
+    home = _load_action_config("Wit_Rebot_home.yaml")["products"][product_id]["joints"]
+    sine = _load_action_config("Wit_Rebot_sine.yaml")
     default_center_deg = math.degrees(float(home[joint_index]))
     center_margin_deg = 0.1
     center_deg = _prompt_float(

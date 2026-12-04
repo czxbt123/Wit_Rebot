@@ -1,0 +1,466 @@
+#usda 1.0
+(
+    defaultPrim = "Panthera"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "Panthera" (
+    prepend apiSchemas = ["PhysicsArticulationRootAPI"]
+)
+{
+    def Xform "base_link" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (0.000017484, -0.00030745, 0.0075661)
+        float3 physics:diagonalInertia = (0.0005721945, 0.00058144546, 0.0011476)
+        float physics:mass = 0.37792
+        quatf physics:principalAxes = (0.999926, 0.00001873263, 0.000006160224, 0.012169178)
+        double3 xformOp:translate = (0, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Mesh "base_link_silver" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</base_link_silver>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "base_cover_black" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</base_cover_black>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+    }
+
+    def "Joints"
+    {
+        def PhysicsFixedJoint "mount_base_link"
+        {
+            rel physics:body1 = </Panthera/base_link>
+            point3f physics:localPos0 = (0, 0, 0)
+        }
+
+        def PhysicsRevoluteJoint "joint1" (
+            prepend apiSchemas = ["PhysicsDriveAPI:angular"]
+        )
+        {
+            uniform token physics:axis = "X"
+            rel physics:body0 = </Panthera/base_link>
+            rel physics:body1 = </Panthera/link1>
+            point3f physics:localPos0 = (0, -0.00049448, 0.0584)
+            quatf physics:localRot0 = (0.70710677, 0, -0.70710677, 0)
+            quatf physics:localRot1 = (0.70710677, 0, -0.70710677, 0)
+            float physics:lowerLimit = -137.50987
+            float physics:upperLimit = 137.50987
+        }
+
+        def PhysicsRevoluteJoint "joint2" (
+            prepend apiSchemas = ["PhysicsDriveAPI:angular"]
+        )
+        {
+            uniform token physics:axis = "X"
+            rel physics:body0 = </Panthera/link1>
+            rel physics:body1 = </Panthera/link2>
+            point3f physics:localPos0 = (0.018199, -0.0007812, 0.0535)
+            quatf physics:localRot0 = (0.70710677, 0, 0, -0.70710677)
+            quatf physics:localRot1 = (0.70710677, 0, 0, -0.70710677)
+            float physics:lowerLimit = -183.3465
+            float physics:upperLimit = -0
+        }
+
+        def PhysicsRevoluteJoint "joint3" (
+            prepend apiSchemas = ["PhysicsDriveAPI:angular"]
+        )
+        {
+            uniform token physics:axis = "X"
+            rel physics:body0 = </Panthera/link2>
+            rel physics:body1 = </Panthera/link3>
+            point3f physics:localPos0 = (-0.26, 0, 0)
+            quatf physics:localRot0 = (0.70710677, -0, 0, 0.70710677)
+            quatf physics:localRot1 = (0.70710677, -0, 0, 0.70710677)
+            float physics:lowerLimit = -229.18312
+            float physics:upperLimit = -0
+        }
+
+        def PhysicsRevoluteJoint "joint4" (
+            prepend apiSchemas = ["PhysicsDriveAPI:angular"]
+        )
+        {
+            uniform token physics:axis = "X"
+            rel physics:body0 = </Panthera/link3>
+            rel physics:body1 = </Panthera/link4>
+            point3f physics:localPos0 = (0.23, 0, 0.06)
+            quatf physics:localRot0 = (0.70710677, 0, 0, -0.70710677)
+            quatf physics:localRot1 = (0.70710677, 0, 0, -0.70710677)
+            float physics:lowerLimit = -91.67325
+            float physics:upperLimit = 91.67325
+        }
+
+        def PhysicsRevoluteJoint "joint5" (
+            prepend apiSchemas = ["PhysicsDriveAPI:angular"]
+        )
+        {
+            uniform token physics:axis = "X"
+            rel physics:body0 = </Panthera/link4>
+            rel physics:body1 = </Panthera/link5>
+            point3f physics:localPos0 = (0.07, 0, 0.034989)
+            quatf physics:localRot0 = (0.70710677, -0, 0.70710677, 0)
+            quatf physics:localRot1 = (0.70710677, -0, 0.70710677, 0)
+            float physics:lowerLimit = -97.402824
+            float physics:upperLimit = 97.402824
+        }
+
+        def PhysicsRevoluteJoint "joint6" (
+            prepend apiSchemas = ["PhysicsDriveAPI:angular"]
+        )
+        {
+            uniform token physics:axis = "X"
+            rel physics:body0 = </Panthera/link5>
+            rel physics:body1 = </Panthera/link6>
+            point3f physics:localPos0 = (0.02332, 0, -0.0375)
+            quatf physics:localRot0 = (1, 0, 0, 0)
+            quatf physics:localRot1 = (1, 0, 0, 0)
+            float physics:lowerLimit = -143.23946
+            float physics:upperLimit = 143.23946
+        }
+
+        def PhysicsPrismaticJoint "gripper_L_joint" (
+            prepend apiSchemas = ["PhysicsDriveAPI:linear"]
+        )
+        {
+            uniform token physics:axis = "X"
+            rel physics:body0 = </Panthera/link6>
+            rel physics:body1 = </Panthera/gripper_L_link>
+            point3f physics:localPos0 = (0.165, 0, 0)
+            quatf physics:localRot0 = (0.70710677, 0, 0, -0.70710677)
+            quatf physics:localRot1 = (0.70710677, 0, 0, -0.70710677)
+            float physics:lowerLimit = -0.04
+            float physics:upperLimit = -0
+        }
+
+        def PhysicsPrismaticJoint "gripper_R_joint" (
+            prepend apiSchemas = ["PhysicsDriveAPI:linear"]
+        )
+        {
+            uniform token physics:axis = "X"
+            rel physics:body0 = </Panthera/link6>
+            rel physics:body1 = </Panthera/gripper_R_link>
+            point3f physics:localPos0 = (0.165, 0, 0)
+            quatf physics:localRot0 = (0.70710677, 0, 0, -0.70710677)
+            quatf physics:localRot1 = (0.70710677, 0, 0, -0.70710677)
+            float physics:lowerLimit = 0
+            float physics:upperLimit = 0.04
+        }
+
+        def PhysicsFixedJoint "mount_camera_link"
+        {
+            rel physics:body0 = </Panthera/link6>
+            rel physics:body1 = </Panthera/camera_link>
+            point3f physics:localPos0 = (0.07632, -0.00035446, 0.09256)
+        }
+    }
+
+    def Xform "link1" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (0.0038622, -0.00099672, 0.027308)
+        float3 physics:diagonalInertia = (0.00021309916, 0.0003432339, 0.00042112693)
+        float physics:mass = 0.29409
+        quatf physics:principalAxes = (0.6117444, -0.33155376, -0.30816892, 0.6487471)
+        double3 xformOp:translate = (0, -0.00049448, 0.0584)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Mesh "link1_silver" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</link1_silver>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+    }
+
+    def Xform "link2" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (-0.12736, 0.00042917, 0.00041684)
+        float3 physics:diagonalInertia = (0.0004469498, 0.022610454, 0.022721196)
+        float physics:mass = 1.5165
+        quatf physics:principalAxes = (0.013276577, 0.99991095, -0.00070815487, 0.0011398841)
+        double3 xformOp:translate = (0.018199, -0.00127568, 0.1119)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Mesh "link2_silver_elbow" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</link2_silver_elbow>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "link2_silver_shoulder" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</link2_silver_shoulder>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "link2_blue" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</link2_blue>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "link2_black" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</link2_black>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "link2_fasteners_silver" (
+            prepend references = @./cad_meshes.usdc@</link2_fasteners_silver>
+        )
+        {
+        }
+    }
+
+    def Xform "link3" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (0.11227, 0.0014817, 0.046256)
+        float3 physics:diagonalInertia = (0.000510704, 0.0053833625, 0.0054345233)
+        float physics:mass = 0.42785
+        quatf physics:principalAxes = (0.9902134, 0.11930023, -0.07168252, 0.010320965)
+        double3 xformOp:translate = (-0.24180100000000002, -0.00127568, 0.1119)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Mesh "link3_silver" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</link3_silver>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "link3_black" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</link3_black>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "link3_blue" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</link3_blue>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "link3_fasteners_silver" (
+            prepend references = @./cad_meshes.usdc@</link3_fasteners_silver>
+        )
+        {
+        }
+    }
+
+    def Xform "link4" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (0.031985, -0.0011918, 0.025111)
+        float3 physics:diagonalInertia = (0.00012393021, 0.00039515863, 0.00048332117)
+        float physics:mass = 0.3078
+        quatf physics:principalAxes = (0.9464957, -0.006352849, -0.32182714, 0.023083182)
+        double3 xformOp:translate = (-0.011801000000000006, -0.00127568, 0.1719)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Mesh "link4_silver" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</link4_silver>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "link4_fasteners_silver" (
+            prepend references = @./cad_meshes.usdc@</link4_fasteners_silver>
+        )
+        {
+        }
+    }
+
+    def Xform "link5" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (0.0054121, -0.000034528, -0.031051)
+        float3 physics:diagonalInertia = (0.00003349846, 0.000048151443, 0.000057730096)
+        float physics:mass = 0.2371
+        quatf physics:principalAxes = (0.50323105, -0.5018741, -0.49831626, -0.49654993)
+        double3 xformOp:translate = (0.058199, -0.00127568, 0.206889)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Mesh "link5_silver" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</link5_silver>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "link5_fasteners_silver" (
+            prepend references = @./cad_meshes.usdc@</link5_fasteners_silver>
+        )
+        {
+        }
+    }
+
+    def Xform "link6" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (0.075198725, -0.000037968788, 0.00007936076)
+        float3 physics:diagonalInertia = (0.000571036, 0.0006514453, 0.0011685637)
+        float physics:mass = 0.32036787
+        quatf physics:principalAxes = (0.015967581, 0.76023656, 0.6493159, -0.013201415)
+        double3 xformOp:translate = (0.08151900000000001, -0.00127568, 0.16938899999999998)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Mesh "link6_silver" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</link6_silver>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Xform "gripper_center_link"
+        {
+            double3 xformOp:translate = (0.165, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def Mesh "gripper_center_black" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+                prepend references = @./cad_meshes.usdc@</gripper_center_black>
+            )
+            {
+                uniform token physics:approximation = "convexHull"
+            }
+
+            def Mesh "gripper_center_silver" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+                prepend references = @./cad_meshes.usdc@</gripper_center_silver>
+            )
+            {
+                uniform token physics:approximation = "convexHull"
+            }
+        }
+    }
+
+    def Xform "gripper_L_link" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (-0.06722255, 0.017608732, 0.00006553796)
+        float3 physics:diagonalInertia = (0.000012529464, 0.00003307955, 0.00003685004)
+        float physics:mass = 0.05808106
+        quatf physics:principalAxes = (-0.7008309, 0.70871985, -0.0417167, 0.069368325)
+        double3 xformOp:translate = (0.24651900000000002, -0.0012756800000000013, 0.16938899999999998)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Mesh "finger_left_link_silver" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</finger_left_link_silver>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "finger_left_link_black" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</finger_left_link_black>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "finger_left_link_white" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</finger_left_link_white>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+    }
+
+    def Xform "gripper_R_link" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (-0.06722255, -0.017610805, 0.00016560081)
+        float3 physics:diagonalInertia = (0.00001249604, 0.000033095872, 0.000036836216)
+        float physics:mass = 0.05808106
+        quatf physics:principalAxes = (-0.69692856, 0.71241266, 0.03875347, -0.07250473)
+        double3 xformOp:translate = (0.24651900000000002, -0.0012756800000000013, 0.16938899999999998)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Mesh "finger_right_link_silver" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</finger_right_link_silver>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "finger_right_link_black" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</finger_right_link_black>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+
+        def Mesh "finger_right_link_white" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</finger_right_link_white>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+    }
+
+    def Xform "camera_link" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (-0.02441731, -0.00024735974, -0.024359072)
+        float3 physics:diagonalInertia = (0.000009788417, 0.00003668398, 0.000043428277)
+        float physics:mass = 0.07233
+        quatf physics:principalAxes = (0.82939285, 0.0036784525, -0.5586478, -0.0025525962)
+        double3 xformOp:translate = (0.157839, -0.00163014, 0.261949)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Mesh "camera_link_black" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = @./cad_meshes.usdc@</camera_link_black>
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+        }
+    }
+}
+

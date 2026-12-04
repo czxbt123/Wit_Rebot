@@ -134,3 +134,26 @@ def test_waypoints_retreat_against_approach_and_lift_from_support():
         waypoints.base_from_tcp_pregrasp[:3, 3], [-0.08, 0.0, 0.0]
     )
     assert np.allclose(waypoints.base_from_tcp_lift[:3, 3], [0.0, 0.0, 0.10])
+
+
+def test_panthera_grasp_sweep_checks_self_collision_and_scene_boxes():
+    from pathlib import Path
+
+    from wit_vision.grasping.collision import CollisionSweep
+
+    urdf = (Path(__file__).resolve().parents[2]
+            / "WIT_description/urdf/Wit_Rebot_HT.urdf")
+    home = np.zeros(6)
+    sweep = CollisionSweep(urdf, {}, {}, {}, 0.05)
+    assert len(sweep.geometry.collisionPairs) > 0
+    assert sweep.check([home, home]) > 0
+    colliding = np.array([0.3468, 1.4808, 0.2643, -0.8625, -0.6327, -0.019])
+    with pytest.raises(RuntimeError, match="sampled robot self-collision"):
+        sweep.check([colliding, colliding])
+
+    scene = {"scene_boxes": [
+        {"name": "fixture", "center_m": [0.06, 0, 0.02], "size_m": [0.04] * 3},
+    ]}
+    sweep = CollisionSweep(urdf, {}, {}, scene, 0.05)
+    with pytest.raises(RuntimeError, match="sampled scene collision.*fixture"):
+        sweep.check([home, home])

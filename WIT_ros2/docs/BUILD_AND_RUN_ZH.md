@@ -29,8 +29,8 @@ sudo apt install ros-humble-joint-state-publisher \
 ```bash
 rosdep install --from-paths \
   WIT_ros2/workspaces/common/src \
-  WIT_ros2/workspaces/panthera_ht_rebot_v1/src \
-  WIT_ros2/workspaces/dm_rebot_v1/src \
+  WIT_ros2/workspaces/Wit_Rebot_HT/src \
+  WIT_ros2/workspaces/Wit_Rebot_DM/src \
   --ignore-src -r -y --rosdistro humble
 ```
 
@@ -122,7 +122,7 @@ python WIT_ros2/run.py runtime
 ```bash
 source /opt/ros/humble/setup.bash
 source WIT_ros2/workspaces/common/install/setup.bash
-source WIT_ros2/workspaces/panthera_ht_rebot_v1/install/setup.bash
+source WIT_ros2/workspaces/Wit_Rebot_HT/install/setup.bash
 
 ros2 node list
 ros2 control list_controllers
@@ -139,13 +139,13 @@ Mock 模式下 `joint_state_broadcaster`、`arm_controller` 和 Panthera 的
 Panthera 只安装会规划并执行运动的 MoveIt 应用 Demo。查看当前清单：
 
 ```bash
-./WIT_ros2/scripts/panthera_ht.sh examples
+./WIT_ros2/scripts/Wit_Rebot_HT.sh examples
 ```
 
 运行时使用完整编号名称：
 
 ```bash
-./WIT_ros2/scripts/panthera_ht.sh example 04_run_move_home
+./WIT_ros2/scripts/Wit_Rebot_HT.sh example 10_Wit_rebot_cartesian_sine
 ```
 
 完整功能表和 ROS2 运行方式见 [ROS2 应用 Demo](EXAMPLES_ZH.md)。

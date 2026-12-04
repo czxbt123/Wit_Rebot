@@ -2,12 +2,12 @@
 
 本目录管理同一套 **ReBot机械臂平台** 的ROS2适配。`达妙`与`Panthera-HT`只区分runtime后端；ROS2不加载厂商SDK、不打开串口/CAN，真机统一由`WIT_runtime/witd`拥有。
 
-产品专用消息、MoveIt和显示包放在`workspaces/<product_id>/src/`；共享描述安装器和`witd`桥接放在`workspaces/common/src/`。不要提交`build/`、`install/`、`log/`、厂商SDK或嵌套`.git/`。
+产品专用消息、MoveIt和显示包放在`workspaces/Wit_Rebot_HT/src/` 或 `workspaces/Wit_Rebot_DM/src/`；共享描述安装器和`witd`桥接放在`workspaces/common/src/`。不要提交`build/`、`install/`、`log/`、厂商SDK或嵌套`.git/`。
 
 | 产品标识 | 机械臂平台 | 电机版本 | 工作区 | ROS包数 |
 |---|---|---|---|---:|
-| `panthera_ht_rebot_v1` | ReBot机械臂 | Panthera-HT电机 | `workspaces/panthera_ht_rebot_v1/` | 3 |
-| `dm_rebot_v1` | ReBot机械臂 | 达妙电机 | `workspaces/dm_rebot_v1/` | 4 |
+| `panthera_ht_rebot_v1` | ReBot机械臂 | Panthera-HT电机 | `workspaces/Wit_Rebot_HT/` | 3 |
+| `dm_rebot_v1` | ReBot机械臂 | 达妙电机 | `workspaces/Wit_Rebot_DM/` | 3 |
 
 公共工作区包含四个薄适配包：
 
@@ -30,10 +30,15 @@ python WIT_ros2/run.py runtime
 python WIT_ros2/run.py gravity
 python WIT_ros2/run.py mit
 python WIT_ros2/run.py posvel
+python WIT_ros2/run.py demo --list
 ```
 
 在独立终端执行 `python WIT_ros2/run.py monitor` 可查看实时电机反馈。
 HT 供电后可从失能状态直接开始监测，随后自动跟随 ROS2 或 Python 启动的控制会话。
+
+通用调试入口位于 `WIT_commissioning/demos/`，两种机器人共用。同目录下的
+`panthera_ht/` 提供 HT 的 MoveIt 应用示例。MoveIt 启动后，从另一终端运行
+`python WIT_ros2/run.py demo 10_Wit_rebot_cartesian_sine`。
 
 `run.py` 会自动使用仓库的 `wit-rebot` Python 环境，并在子进程内部依次加载
 `/opt/ros/humble/setup.bash`、公共安装空间和活动产品安装空间。环境仅属于启动的
@@ -42,8 +47,8 @@ ROS进程，不污染当前终端。
 直接调试重力补偿或运动学时不需要ROS，可继续运行：
 
 ```bash
-python WIT_commissioning/console/gravity_console.py
-python WIT_commissioning/console/kinematics_console.py
+python WIT_commissioning/demos/01_Wit_rebot_gravity_compensation.py
+python WIT_commissioning/demos/02_Wit_rebot_kinematics.py
 ```
 
 活动工作区不包含真机SDK，因此构建ROS2不会引入串口或CAN依赖。
@@ -87,8 +92,7 @@ python WIT_ros2/run.py posvel
 两条入口共用同一URDF、`tcp_link`、Pinocchio IK算法和默认求解参数；调用方传入的种子或
 MoveIt碰撞约束不同时，同一末端目标仍可能得到不同但都有效的关节解。
 
-连接真机时先单独启动`witd --serve`，再运行`runtime`入口。ROS2进程退出或
-RPC连接中断时，`witd`按统一策略立即失能。
+连接真机时先单独启动 `witd --serve`，再运行 `runtime` 入口。正常退出由 ROS2 请求受控回零。命令超时或 RPC 意外断开时，电机反馈有效的整机 POS_VEL 会话进入 `protective_hold`，保持使能并等待显式回零或失能指令。
 
 详细说明：
 

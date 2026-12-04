@@ -28,7 +28,7 @@ from wit_visualization.meshcat import (  # noqa: E402
 )
 
 
-URDF = PROJECT_ROOT / "WIT_description/urdf/ReBot_Arm_DM.urdf"
+URDF = PROJECT_ROOT / "WIT_description/urdf/Wit_Rebot_DM.urdf"
 
 
 @unittest.skipIf("test double" in pin.__version__, "Requires native Pinocchio")
@@ -62,7 +62,7 @@ class MeshcatViewerMappingTests(unittest.TestCase):
                 patch.object(fk_viewer.time, "sleep"), \
                 patch.dict(os.environ, {
                     "WIT_ROBOT_PROFILE": str(
-                        PROJECT_ROOT / "configs/robots/dm_rebot_v1.yaml"
+                        PROJECT_ROOT / "configs/robots/Wit_Rebot_DM_v1.yaml"
                     )
                 }), \
                 patch("builtins.input", side_effect=[

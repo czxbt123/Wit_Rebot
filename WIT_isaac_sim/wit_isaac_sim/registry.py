@@ -9,7 +9,11 @@ import yaml
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 MONOREPO_ROOT = PACKAGE_ROOT.parent
-PRODUCT_IDS = ("panthera_ht_rebot_v1", "dm_rebot_v1")
+PRODUCT_CONFIGS = {
+    "panthera_ht_rebot_v1": "Wit_Rebot_HT.yaml",
+    "dm_rebot_v1": "Wit_Rebot_DM.yaml",
+}
+PRODUCT_IDS = tuple(PRODUCT_CONFIGS)
 DEFAULT_PRODUCT_ID = "panthera_ht_rebot_v1"
 _REFERENCE_PATTERN = re.compile(r"@([^@]+)@")
 
@@ -64,7 +68,7 @@ class ProductSpec:
 def load_product(product_id: str) -> ProductSpec:
     if product_id not in PRODUCT_IDS:
         raise ValueError(f"未知产品 {product_id!r}；可选值: {', '.join(PRODUCT_IDS)}")
-    config_path = PACKAGE_ROOT / "config" / f"{product_id}.yaml"
+    config_path = PACKAGE_ROOT / "config" / PRODUCT_CONFIGS[product_id]
     data = _load_yaml(config_path)
     if data.get("schema_version") != 1 or data.get("product_id") != product_id:
         raise ValueError(f"产品配置标识不正确: {config_path}")
@@ -157,7 +161,7 @@ def load_product(product_id: str) -> ProductSpec:
 
 def _check_usd_references(path: Path, visited: set[Path], errors: list[str]) -> None:
     path = path.resolve()
-    if path in visited or path.suffix == ".usd":
+    if path in visited or path.suffix in {".usd", ".usdc"}:
         return
     visited.add(path)
     try:

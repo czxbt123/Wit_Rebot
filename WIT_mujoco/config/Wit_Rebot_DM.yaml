@@ -1,0 +1,34 @@
+schema_version: 1
+product_id: dm_rebot_v1
+display_name: 机械臂（达妙电机版本）
+default_model: colored
+environment: models/common/wit_workcell.xml
+
+models:
+  colored:
+    path: models/Wit_Rebot_DM/Wit_Rebot_DM_colored.xml
+  stl:
+    path: models/Wit_Rebot_DM/Wit_Rebot_DM_stl.xml
+  kinematic:
+    path: models/Wit_Rebot_DM/Wit_Rebot_DM_kinematic.xml
+  simple:
+    path: models/Wit_Rebot_DM/Wit_Rebot_DM_simple.xml
+
+# 达妙模型引用的 Mesh 由 WIT_description 统一维护，避免在后端重复保存。
+mesh_search_roots:
+  - WIT_description/meshes/visual
+  - WIT_description/meshes/collision
+  - WIT_description/meshes/shared
+  - WIT_description/meshes/mujoco_collision
+
+required_joints:
+  - joint1
+  - joint2
+  - joint3
+  - joint4
+  - joint5
+  - joint6
+
+joint_maps:
+  default: config/Wit_Rebot_DM/joint_map_kinematic.yaml
+  legacy: config/Wit_Rebot_DM/joint_map.yaml

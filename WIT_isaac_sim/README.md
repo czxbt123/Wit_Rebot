@@ -10,8 +10,8 @@ URDF/Mesh 源文件或完整 Isaac Sim 安装包。
 
 | 产品 ID | 电机版本 | USD 入口 |
 |---|---|---|
-| `panthera_ht_rebot_v1` | Panthera-HT 版本 | `assets/panthera_ht_rebot_v1/panthera_ht_isaac.usda` |
-| `dm_rebot_v1` | 达妙电机版本 | `assets/dm_rebot_v1/reBot_B601_DM.usda` |
+| `panthera_ht_rebot_v1` | Panthera-HT 版本 | `assets/Wit_Rebot_HT/Wit_Rebot_HT.usda` |
+| `dm_rebot_v1` | 达妙电机版本 | `assets/Wit_Rebot_DM/Wit_Rebot_DM.usda` |
 
 两个版本共用 `config/common/workcell.yaml` 中的地面网格、灯光、相机和仿真频率，
 运行时只替换机器人 USD、关节映射和夹爪映射。

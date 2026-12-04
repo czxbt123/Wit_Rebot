@@ -1,9 +1,9 @@
 # Robot profiles
 
-`dm_rebot_v1.yaml` 记录 DM 产品的七轴拓扑、J4340P/J4310 分配、机械限位、
+`Wit_Rebot_DM_v1.yaml` 记录 DM 产品的七轴拓扑、J4340P/J4310 分配、机械限位、
 线协议量程和 DM URDF 引用。
 
-`panthera_ht_v1.yaml` 是高擎 Panthera-HT 产品配置，型号、ID、机械限位
+`Wit_Rebot_HT_v1.yaml` 是高擎 Panthera-HT 产品配置，型号、ID、机械限位
 和串口板拓扑来自官方 SDK/Host（审查提交见文件内 `hardware_profile.source`）。
 其方向、零偏、5047_36 力矩系数硬件版本和夹爪映射仍需逐台实机确认。
 

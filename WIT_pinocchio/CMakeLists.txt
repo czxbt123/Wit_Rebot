@@ -50,7 +50,7 @@ if(WIT_BUILD_TESTS)
   add_executable(wit_pinocchio_test tests/cpp/test_pinocchio_models.cpp)
   target_link_libraries(wit_pinocchio_test PRIVATE WIT::pinocchio)
   target_compile_definitions(wit_pinocchio_test PRIVATE
-    WIT_TEST_URDF_PATH="${CMAKE_SOURCE_DIR}/WIT_description/urdf/ReBot_Arm_DM.urdf"
+    WIT_TEST_URDF_PATH="${CMAKE_SOURCE_DIR}/WIT_description/urdf/Wit_Rebot_DM.urdf"
   )
   add_test(NAME wit_pinocchio_test COMMAND wit_pinocchio_test)
 endif()

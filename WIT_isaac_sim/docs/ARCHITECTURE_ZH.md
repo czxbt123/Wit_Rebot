@@ -12,11 +12,11 @@
 WIT_isaac_sim/
 ├── assets/
 │   ├── common/                         # 共享地面纹理
-│   ├── panthera_ht_rebot_v1/*.usda     # Panthera-HT USD
-│   └── dm_rebot_v1/*.usda              # 达妙 USD
+│   ├── Wit_Rebot_HT/*.usda     # Panthera-HT USD
+│   └── Wit_Rebot_DM/*.usda              # 达妙 USD
 ├── config/
 │   ├── common/workcell.yaml            # 物理频率、地面、灯光和相机
-│   └── <product_id>.yaml                # USD、URDF、关节、驱动和网络
+│   └── Wit_Rebot_{HT,DM}.yaml                # USD、URDF、关节、驱动和网络
 ├── wit_isaac_sim/
 │   ├── registry.py                      # 产品配置和资产校验
 │   ├── cli.py                           # 统一命令入口
@@ -24,7 +24,7 @@ WIT_isaac_sim/
 │   ├── protocol.py                      # version 1 UDP JSON 协议
 │   ├── control_client.py                # 最小加加速度轨迹客户端
 │   └── kinematics.py                    # 基于规范 URDF 的六轴 FK/IK
-├── tools/convert_panthera_visuals.py    # Panthera 视觉资产转换工具
+├── tools/convert_Wit_Rebot_HT_visuals.py    # Panthera 视觉资产转换工具
 └── tests/                               # 注册、协议、轨迹和运动学测试
 ```
 

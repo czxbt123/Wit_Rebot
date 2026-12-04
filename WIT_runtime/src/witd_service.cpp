@@ -200,9 +200,13 @@ std::string WitdService::dispatch(
         << escapeJson(capabilities.motion_protocol) << "\"}";
     return out.str();
   }
-  if (method == "SNAPSHOT") return snapshotJson(true);
+  if (method == "SNAPSHOT") return snapshotJson(control_owner_ == client_id);
   // Monitoring must never extend the lifetime of a controller's commands.
   if (method == "TELEMETRY") return snapshotJson(false, true);
+  if (runtime_.state() == RuntimeState::protective_hold &&
+      method != "EXIT" && method != "RELEASE") {
+    throw std::logic_error("protective hold is active; use EXIT home or EXIT disable");
+  }
   if (method == "MOVE_ARM_POSVEL") {
     claimControl(client_id);
     // One request updates J1..J6 atomically at the service boundary.  This
@@ -308,14 +312,15 @@ std::string WitdService::dispatch(
       return snapshotJson(false);
     }
 
-    // EXIT home is a normal-exit action and requires active motor ownership.
-    if (runtime_.state() != RuntimeState::active)
+    // An explicit return can also take over a locally held arm.
+    const auto state = runtime_.state();
+    if (state != RuntimeState::active && state != RuntimeState::protective_hold)
     {
       throw std::logic_error("return-home requires an active runtime");
     }
 
     // Direct RPC callers may override the speed. Python launchers normally
-    // pass the value configured in commissioning.yaml.
+    // pass the value configured in Wit_Rebot_commissioning.yaml.
     const auto velocity_limit = args.size() == 3
         ? number(args[2])
         : kDefaultSafeHomeVelocityLimitRadS;
@@ -390,7 +395,8 @@ std::string WitdService::dispatch(
     }
     auto order = witArmEnableOrder();
     order.push_back(7);
-    runtime_.activate(order);
+    // Only the full-arm POS_VEL session can hold itself on command loss.
+    runtime_.activate(order, CommandLossPolicy::hold_position);
     return snapshotJson(true);
   }
   if (args.size() < 2) throw std::invalid_argument("RPC method requires a motor ID");
@@ -485,7 +491,11 @@ std::string WitdService::handle(
 void WitdService::clientDisconnected(std::uint64_t client_id) noexcept {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!control_owner_.has_value() || *control_owner_ != client_id) return;
-  try { runtime_.deactivateAll(); } catch (...) {}
+  try {
+    if (!runtime_.tryProtectiveHold()) {
+      runtime_.deactivateAll();
+    }
+  } catch (...) {}
   control_owner_.reset();
 }
 

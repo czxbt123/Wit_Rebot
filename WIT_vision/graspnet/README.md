@@ -5,7 +5,7 @@
 输入，因此先用这组权重做迁移验证；它不是 AnyGrasp，也不是目标分类模型。
 
 该模块只生成候选抓取位姿，不直接连接 `witd`、不使能电机，也不会执行抓取。
-当前已经提供只读的 `grasp_plan_preview.py`，用于完成手眼坐标变换、三段 IK 和
+当前已经提供只读的 `Wit_Rebot_grasp_plan_preview.py`，用于完成手眼坐标变换、三段 IK 和
 MeshCat 预演；它仍不是执行器，不能把生成的 JSON 直接发送给机械臂。
 
 ## 目录
@@ -16,12 +16,12 @@ graspnet/
 ├── checkpoints/               # 权重，不提交 Git
 ├── env/                       # 独立 Python/CUDA 环境，不提交 Git
 ├── records/                   # 输入快照和候选结果，不提交 Git
-├── tools/infer.py             # 单帧离线/实机推理入口
-├── tools/grasp_plan_preview.py# 安全候选的只读 IK/MeshCat 预演
+├── tools/Wit_Rebot_infer.py             # 单帧离线/实机推理入口
+├── tools/Wit_Rebot_grasp_plan_preview.py# 安全候选的只读 IK/MeshCat 预演
 ├── vendor/graspnet-baseline/  # 固定版本官方源码，不提交 Git
 ├── vendor/graspnetAPI/        # 固定版本官方 API，不提交 Git
 ├── wit_graspnet/              # WIT 坐标和运行时适配层
-└── run.sh                     # 固定环境启动器
+└── Wit_Rebot_run.sh                     # 固定环境启动器
 ```
 
 ## 当前相机几何
@@ -37,19 +37,19 @@ Gemini Pro Plus 当前深度流为 1280×800，程序把厂家 640×400 深度�
 
 ```bash
 cd /home/baitian/WIT_rebot/WIT_vision/graspnet
-./run.sh tools/infer.py --example
+./Wit_Rebot_run.sh tools/Wit_Rebot_infer.py --example
 ```
 
 Gemini Pro Plus 单帧推理（只读相机）：
 
 ```bash
-./run.sh tools/infer.py --live
+./Wit_Rebot_run.sh tools/Wit_Rebot_infer.py --live
 ```
 
 指定物体的完整链路（YOLOE 分割 → RGB-D 掩膜映射 → GraspNet）：
 
 ```bash
-./run.sh tools/infer.py --live \
+./Wit_Rebot_run.sh tools/Wit_Rebot_infer.py --live \
   --target-class banana \
   --yolo-class banana \
   --yolo-class cup \
@@ -65,7 +65,7 @@ Gemini Pro Plus 单帧推理（只读相机）：
 
 ```bash
 cd /home/baitian/WIT_rebot/WIT_vision/yolo
-./run.sh tools/live_viewer.py --target-class banana
+./Wit_Rebot_run.sh tools/Wit_Rebot_live_viewer.py --target-class banana
 ```
 
 按 `G` 冻结当前帧并在后台运行 GraspNet，窗口会显示累计耗时并保持响应。推理完成后
@@ -78,7 +78,7 @@ cd /home/baitian/WIT_rebot/WIT_vision/yolo
 
 ```bash
 cd /home/baitian/WIT_rebot/WIT_vision/yolo
-./run.sh tools/observe_and_detect.py --target-class banana
+./Wit_Rebot_run.sh tools/Wit_Rebot_observe_and_detect.py --target-class banana
 ```
 
 该入口只在运动学控制台人工确认后移动机械臂，到位后使用当前单帧 RGB-D 生成候选。
@@ -106,7 +106,7 @@ MeshCat 模型加载完成后，需要在终端按 `Enter` 才开始播放。轨
 ```bash
 cd /home/baitian/WIT_rebot
 miniforge3/envs/wit-pinocchio/bin/python \
-  WIT_vision/graspnet/tools/grasp_plan_preview.py \
+  WIT_vision/graspnet/tools/Wit_Rebot_grasp_plan_preview.py \
   --input WIT_vision/graspnet/records/live_grasp_YYYYMMDD_HHMMSS.json
 ```
 
@@ -114,7 +114,7 @@ miniforge3/envs/wit-pinocchio/bin/python \
 
 ```bash
 cd /home/baitian/WIT_rebot/WIT_vision/yolo
-./run.sh tools/observe_and_detect.py --target-class banana --skip-plan-preview
+./Wit_Rebot_run.sh tools/Wit_Rebot_observe_and_detect.py --target-class banana --skip-plan-preview
 ```
 
 当前不是把“纯目标点云”直接重复到固定点数。流程会截取目标中心 6 cm 范围的局部
@@ -178,7 +178,7 @@ NumPy 实现，不依赖额外的 `grasp_nms` 编译扩展。局部半径、目�
 `color_from_depth`：
 
 ```bash
-./run.sh tools/infer.py --input records/capture.npz
+./Wit_Rebot_run.sh tools/Wit_Rebot_infer.py --input records/capture.npz
 ```
 
 结果同时保存 JSON 与 NPZ，并明确列出 `depth_optical_frame` 和

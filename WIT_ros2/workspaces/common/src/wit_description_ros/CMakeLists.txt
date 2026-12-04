@@ -8,7 +8,7 @@ get_filename_component(
   "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../WIT_description"
   ABSOLUTE
 )
-if(NOT EXISTS "${WIT_DESCRIPTION_ROOT}/urdf/ReBot_Arm_DM.urdf")
+if(NOT EXISTS "${WIT_DESCRIPTION_ROOT}/urdf/Wit_Rebot_DM.urdf")
   message(FATAL_ERROR "Canonical WIT_description is missing: ${WIT_DESCRIPTION_ROOT}")
 endif()
 

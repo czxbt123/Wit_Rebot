@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -122,6 +123,32 @@ int main()
       {0.0, 0.0}, {0.01, 0.0}, {0.0, -1.0}, upper);
   assert(boundary_result.updated);
   assert(std::abs(boundary_trim.trim()[0] + 0.01) < 1.0e-12);
+
+  // A stuck encoder at the lower stop must not carry a hidden negative
+  // correction into a subsequent move, regardless of the requested speed.
+  wit::control::CartesianEndpointTrim bounded({0.01, 0.0002, 0.1, 0.0007});
+  const std::vector<double> low{0.0};
+  const std::vector<double> high{2.0};
+  for (const auto speed : {0.5, 0.7, 0.8, 1.0, 1.5})
+  {
+    bounded.reset(1);
+    for (int sample = 0; sample < 1000; ++sample)
+    {
+      bounded.updateJointTracking(low, {0.0012}, low, high);
+      bounded.limitTrimToCommandBounds(low, low, high);
+    }
+    bounded.limitTrimToCommandBounds({speed * 0.005}, low, high);
+    if (bounded.trim().front() != 0.0)
+    {
+      throw std::runtime_error("saturated position accumulated hidden tracking trim");
+    }
+  }
+  bounded.applySelectedDelta(low, {-0.04}, low, high);
+  bounded.limitTrimToCommandBounds({0.015}, low, high);
+  if (std::abs(bounded.trim().front() + 0.015) > 1.0e-12)
+  {
+    throw std::runtime_error("command bound discarded usable feed-forward cancellation");
+  }
 
   // The same bounded controller also works while the nominal target moves.
   // Runtime supplies the instantaneous target pose on every update, so the

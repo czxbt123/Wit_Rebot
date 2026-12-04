@@ -2,35 +2,35 @@ find_package(Threads REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 set(WIT_ROBOT_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/robots/dm_rebot_v1.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/robots/Wit_Rebot_DM_v1.yaml"
   CACHE FILEPATH "Canonical robot product profile"
 )
 set(WIT_GRAVITY_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/controllers/dm/gravity.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/controllers/Wit_Rebot_DM/gravity.yaml"
   CACHE FILEPATH "Gravity controller profile"
 )
 set(WIT_MIT_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/controllers/dm/mit.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/controllers/Wit_Rebot_DM/mit.yaml"
   CACHE FILEPATH "MIT controller profile"
 )
 set(WIT_POSVEL_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/controllers/dm/posvel.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/controllers/Wit_Rebot_DM/posvel.yaml"
   CACHE FILEPATH "POS_VEL controller profile"
 )
 set(WIT_CALIBRATION_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/calibrations/dm_arm.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/calibrations/Wit_Rebot_DM_arm.yaml"
   CACHE FILEPATH "Per-arm calibration profile"
 )
 set(WIT_SAFETY_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/controllers/dm/safety.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/controllers/Wit_Rebot_DM/safety.yaml"
   CACHE FILEPATH "Safety controller profile"
 )
 set(WIT_DEPLOYMENT_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/deployments/development_linux.yaml"
+  "${CMAKE_SOURCE_DIR}/configs/deployments/Wit_Rebot_DM_linux.yaml"
   CACHE FILEPATH "Host deployment profile"
 )
 set(WIT_DEFAULT_URDF_PATH
-  "${CMAKE_SOURCE_DIR}/WIT_description/urdf/ReBot_Arm_DM.urdf"
+  "${CMAKE_SOURCE_DIR}/WIT_description/urdf/Wit_Rebot_DM.urdf"
   CACHE FILEPATH "URDF used by witd FK/IK and gravity models"
 )
 set(WIT_GENERATED_PROFILE_CPP
@@ -103,19 +103,19 @@ if(WIT_BUILD_TESTS)
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/generate_wit_profile.py"
             --robot
-            "${CMAKE_SOURCE_DIR}/configs/robots/panthera_ht_v1.yaml"
+            "${CMAKE_SOURCE_DIR}/configs/robots/Wit_Rebot_HT_v1.yaml"
             --calibration
-            "${CMAKE_SOURCE_DIR}/configs/calibrations/panthera_ht_arm.yaml"
+            "${CMAKE_SOURCE_DIR}/configs/calibrations/Wit_Rebot_HT_arm.yaml"
             --gravity
-            "${CMAKE_SOURCE_DIR}/configs/controllers/panthera_ht/gravity.yaml"
+            "${CMAKE_SOURCE_DIR}/configs/controllers/Wit_Rebot_HT/gravity.yaml"
             --mit
-            "${CMAKE_SOURCE_DIR}/configs/controllers/panthera_ht/mit.yaml"
+            "${CMAKE_SOURCE_DIR}/configs/controllers/Wit_Rebot_HT/mit.yaml"
             --posvel
-            "${CMAKE_SOURCE_DIR}/configs/controllers/panthera_ht/posvel.yaml"
+            "${CMAKE_SOURCE_DIR}/configs/controllers/Wit_Rebot_HT/posvel.yaml"
             --safety
-            "${CMAKE_SOURCE_DIR}/configs/controllers/panthera_ht/safety.yaml"
+            "${CMAKE_SOURCE_DIR}/configs/controllers/Wit_Rebot_HT/safety.yaml"
             --deployment
-            "${CMAKE_SOURCE_DIR}/configs/deployments/panthera_ht_linux.yaml"
+            "${CMAKE_SOURCE_DIR}/configs/deployments/Wit_Rebot_HT_linux.yaml"
             --output
             "${CMAKE_CURRENT_BINARY_DIR}/generated/panthera_ht_profile_test.cpp"
   )

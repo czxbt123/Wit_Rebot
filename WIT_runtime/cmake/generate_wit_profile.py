@@ -65,6 +65,24 @@ def generate(
     if set(arm_names) - set(by_name):
         raise ValueError("arm_joint_names references an unknown joint")
 
+    gripper = description.get("gripper_mapping")
+    if not isinstance(gripper, dict) or gripper.get("motor_joint") not in by_name:
+        raise ValueError("gripper_mapping must name the configured gripper")
+    gripper_joint = by_name[gripper["motor_joint"]]
+    gripper_closed = float(gripper["motor_closed"])
+    gripper_open = float(gripper["motor_open"])
+    if (
+        gripper_joint["motor_id"] != 7
+        or gripper_closed == gripper_open
+        or not all(
+            float(gripper_joint["position_min"])
+            <= position
+            <= float(gripper_joint["position_max"])
+            for position in (gripper_closed, gripper_open)
+        )
+    ):
+        raise ValueError("gripper_mapping endpoints must be distinct and inside J7 limits")
+
     calibration_joints = calibration.get("joints")
     if calibration.get("profile") != robot.get("robot_model"):
         raise ValueError("calibration profile does not match robot_model")
@@ -274,6 +292,9 @@ def generate(
     continuous_tracking_step = float(
         continuous_tracking.get("maximum_step_rad", 0.0001)
     )
+    continuous_tracking_streamed_step = float(
+        continuous_tracking.get("streamed_maximum_step_rad", continuous_tracking_step)
+    )
     continuous_tracking_total = float(
         continuous_tracking.get("maximum_total_rad", 0.1)
     )
@@ -296,8 +317,11 @@ def generate(
         or continuous_tracking_gain <= 0.0
         or continuous_tracking_gain > 1.0
         or continuous_tracking_step <= 0.0
+        or not math.isfinite(continuous_tracking_streamed_step)
+        or continuous_tracking_streamed_step <= 0.0
         or continuous_tracking_total <= 0.0
         or continuous_tracking_step > continuous_tracking_total
+        or continuous_tracking_streamed_step > continuous_tracking_total
         or continuous_tracking_delay < 0.0
         or continuous_tracking_start_fraction < 0.0
         or continuous_tracking_start_fraction > 1.0
@@ -307,6 +331,26 @@ def generate(
         or len(set(continuous_tracking_motor_ids)) != len(continuous_tracking_motor_ids)
     ):
         raise ValueError("POS_VEL continuous tracking compensation is invalid")
+    streamed_velocity = posvel.get("streamed_velocity_feedforward", {})
+    if not isinstance(streamed_velocity, dict):
+        raise ValueError("POS_VEL streamed_velocity_feedforward must be a mapping")
+    streamed_positive_lead = numeric_vector(
+        streamed_velocity, "positive_lead_s", 6
+    ) if streamed_velocity else [0.0] * 6
+    streamed_negative_lead = numeric_vector(
+        streamed_velocity, "negative_lead_s", 6
+    ) if streamed_velocity else [0.0] * 6
+    streamed_velocity_offset = numeric_vector(
+        streamed_velocity, "maximum_offset_rad", 6
+    ) if streamed_velocity else [0.0] * 6
+    streamed_velocity_filter = float(streamed_velocity.get("filter_time_constant_s", 0.035))
+    if (
+        not math.isfinite(streamed_velocity_filter) or streamed_velocity_filter <= 0.0
+        or any(not math.isfinite(value) or value < 0.0 for value in (
+            streamed_positive_lead + streamed_negative_lead + streamed_velocity_offset
+        ))
+    ):
+        raise ValueError("POS_VEL streamed velocity feedforward is invalid")
     quantized_endpoint = posvel.get("quantized_endpoint_selection", {})
     if not isinstance(quantized_endpoint, dict):
         raise ValueError("POS_VEL quantized_endpoint_selection must be a mapping")
@@ -433,6 +477,9 @@ std::vector<std::uint8_t> witArmEnableOrder() {{
   return {{{", ".join(str(int(value)) for value in enable_order)}}};
 }}
 
+double witGripperClosedPositionRad() {{ return {number(gripper_closed)}; }}
+double witGripperOpenPositionRad() {{ return {number(gripper_open)}; }}
+
 wit::control::GravityClosedLoopConfig witGravityControllerConfig() {{
   wit::control::GravityClosedLoopConfig config;
   config.kp = {cpp_vector(kp)};
@@ -482,11 +529,16 @@ const PosVelCompensationProfile& witPosVelCompensationProfile() {{
       {number(continuous_tracking_rate)},
       {number(continuous_tracking_gain)},
       {number(continuous_tracking_step)},
+      {number(continuous_tracking_streamed_step)},
       {number(continuous_tracking_total)},
       {cpp_vector(continuous_tracking_deadbands)},
       {number(continuous_tracking_delay)},
       {number(continuous_tracking_start_fraction)},
       {number(continuous_tracking_velocity_gate)},
+      {cpp_vector(streamed_positive_lead)},
+      {cpp_vector(streamed_negative_lead)},
+      {cpp_vector(streamed_velocity_offset)},
+      {number(streamed_velocity_filter)},
       {str(quantized_endpoint_enabled).lower()},
       {cpp_vector(posvel_feedback_quantum)},
       {quantized_search_radius},

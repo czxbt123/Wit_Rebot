@@ -354,6 +354,9 @@ int main() {
   const auto transition_duration = MinimumJerkTransition::requiredDuration(
       {0.0, -0.4}, {1.0, 0.0}, {0.5, 0.2}, 1.0);
   assert(std::abs(transition_duration - 3.75) < 1e-12);
+  const auto acceleration_limited_duration = MinimumJerkTransition::requiredDuration(
+      {0.0, -0.4}, {1.0, 0.0}, {0.5, 0.2}, 1.0, 0.25);
+  assert(std::abs(acceleration_limited_duration - std::sqrt(40.0 / std::sqrt(3.0))) < 1e-12);
   MinimumJerkTransition transition(
       {0.0, -0.4}, {1.0, 0.0}, transition_duration);
   const auto transition_start = transition.sample(0.0);

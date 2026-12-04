@@ -1,0 +1,148 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mujoco model="Panthera-HT-2">
+  <compiler angle="radian" />
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072" />
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3" markrgb="0.8 0.8 0.8" width="300" height="300" />
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.2" />
+    <mesh name="base_link_silver" file="base_link_silver.stl" />
+    <mesh name="camera_link_black" file="camera_link_black.stl" />
+    <mesh name="finger_left_link_black" file="finger_left_link_black.stl" />
+    <mesh name="finger_left_link_silver" file="finger_left_link_silver.stl" />
+    <mesh name="finger_left_link_white" file="finger_left_link_white.stl" />
+    <mesh name="finger_right_link_black" file="finger_right_link_black.stl" />
+    <mesh name="finger_right_link_silver" file="finger_right_link_silver.stl" />
+    <mesh name="finger_right_link_white" file="finger_right_link_white.stl" />
+    <mesh name="gripper_center_black" file="gripper_center_black.stl" />
+    <mesh name="gripper_center_silver" file="gripper_center_silver.stl" />
+    <mesh name="link1_silver" file="link1_silver.stl" />
+    <mesh name="link2_black" file="link2_black.stl" />
+    <mesh name="link2_blue" file="link2_blue.stl" />
+    <mesh name="link2_silver_elbow" file="link2_silver_elbow.stl" />
+    <mesh name="link2_silver_shoulder" file="link2_silver_shoulder.stl" />
+    <mesh name="link3_black" file="link3_black.stl" />
+    <mesh name="link3_blue" file="link3_blue.stl" />
+    <mesh name="link3_silver" file="link3_silver.stl" />
+    <mesh name="link4_silver" file="link4_silver.stl" />
+    <mesh name="link5_silver" file="link5_silver.stl" />
+    <mesh name="link6_silver" file="link6_silver.stl" />
+    <mesh name="base_cover_black" file="base_cover_black.stl" />
+    <mesh name="link2_fasteners_silver" file="link2_fasteners_silver.stl" />
+    <mesh name="link4_fasteners_silver" file="link4_fasteners_silver.stl" />
+    <mesh name="link5_fasteners_silver" file="link5_fasteners_silver.stl" />
+    <mesh name="link3_fasteners_silver" file="link3_fasteners_silver.stl" />
+  </asset>
+  <worldbody>
+    <body name="base_link">
+      <body name="link1" pos="0 -0.00049448 0.0584">
+        <joint name="joint1" pos="0 0 0" axis="0 0 1" range="-2.4 2.4" actuatorfrcrange="-21 21" damping="1.0" armature="0.01" />
+        <body name="link2" pos="0.018199 -0.0007812 0.0535">
+          <joint name="joint2" pos="0 0 0" axis="0 1 0" range="0.0 3.2" actuatorfrcrange="-36 36" damping="1.0" armature="0.01" />
+          <body name="link3" pos="-0.26 0 0">
+            <joint name="joint3" pos="0 0 0" axis="0 -1 0" range="0.0 4.0" actuatorfrcrange="-36 36" damping="1.0" armature="0.01" />
+            <body name="link4" pos="0.23 0 0.06">
+              <joint name="joint4" pos="0 0 0" axis="0 -1 0" range="-1.6 1.6" actuatorfrcrange="-21 21" damping="1.0" armature="0.01" />
+              <body name="link5" pos="0.07 0 0.034989">
+                <joint name="joint5" pos="0 0 0" axis="0 0 -1" range="-1.7 1.7" actuatorfrcrange="-10 10" damping="1.0" armature="0.01" />
+                <body name="link6" pos="0.02332 0 -0.0375">
+                  <joint name="joint6" pos="0 0 0" axis="1 0 0" range="-2.5 2.5" actuatorfrcrange="-10 10" damping="1.0" armature="0.01" />
+                  <body name="gripper_center_link" pos="0.165 0 0">
+                    <body name="gripper_L_link" pos="0 0.04 0">
+                      <joint name="L_finger_joint" type="slide" axis="0 -1 0" range="0 0.04" damping="2" />
+                      <inertial pos="-0.0672225536104 0.017608732603 6.55379612457e-05" mass="0.05808105985627025" fullinertia="1.31572316283e-05 3.62546652629e-05 3.30471529722e-05 3.75501441013e-06 -8.13002689026e-07 9.80870187887e-08" />
+                      <geom type="mesh" mesh="finger_left_link_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+                      <geom type="mesh" mesh="finger_left_link_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+                      <geom type="mesh" mesh="finger_left_link_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
+                      <geom type="mesh" mesh="finger_left_link_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+                      <geom type="mesh" mesh="finger_left_link_white" contype="0" conaffinity="0" group="1" density="0" rgba="0.988235295 0.988235295 0.988235295 1" />
+                      <geom type="mesh" mesh="finger_left_link_white" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+                    </body>
+                    <body name="gripper_R_link" pos="0 -0.04 0">
+                      <joint name="R_finger_joint" type="slide" axis="0 1 0" range="0 0.04" damping="2" />
+                      <inertial pos="-0.0672225530226 -0.0176108057452 0.000165600812674" mass="0.05808105986138521" fullinertia="1.31417696924e-05 3.62393132719e-05 3.30470445916e-05 -3.75680533192e-06 1.01226752941e-06 9.19535091239e-08" />
+                      <geom type="mesh" mesh="finger_right_link_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+                      <geom type="mesh" mesh="finger_right_link_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+                      <geom type="mesh" mesh="finger_right_link_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
+                      <geom type="mesh" mesh="finger_right_link_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+                      <geom type="mesh" mesh="finger_right_link_white" contype="0" conaffinity="0" group="1" density="0" rgba="0.988235295 0.988235295 0.988235295 1" />
+                      <geom type="mesh" mesh="finger_right_link_white" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+                    </body>
+                    <geom type="mesh" mesh="gripper_center_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
+                    <geom type="mesh" mesh="gripper_center_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+                    <geom type="mesh" mesh="gripper_center_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+                    <geom type="mesh" mesh="gripper_center_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+                  </body>
+                  <body name="camera_link" pos="0.07632 -0.00035446 0.09256">
+                    <inertial pos="-0.0244173085613 -0.000247359734812 -0.0243590715942" mass="0.07233" fullinertia="3.86771593894e-05 3.66821807008e-05 1.45413364558e-05 1.04650501319e-07 -1.17150709567e-05 1.99724226251e-07" />
+                    <geom type="mesh" mesh="camera_link_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
+                    <geom type="mesh" mesh="camera_link_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+                  </body>
+                  <inertial pos="0.0751987253573 -3.79687880324e-05 7.93607614273e-05" mass="0.3203678802823445" fullinertia="0.000649477908011 0.000574024781777 0.00116754227716 -1.24271217999e-05 1.7043163151e-07 2.46399289257e-05" />
+                  <geom type="mesh" mesh="link6_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+                  <geom type="mesh" mesh="link6_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+                </body>
+                <inertial pos="0.0054121 -3.4528e-05 -0.031051" mass="0.2371" fullinertia="4.815e-05 5.773e-05 3.35e-05 -3e-08 -1.5e-07 -1e-08" />
+                <geom type="mesh" mesh="link5_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+                <geom type="mesh" mesh="link5_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+                <geom type="mesh" mesh="link5_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+              </body>
+              <inertial pos="0.031985 -0.0011918 0.025111" mass="0.3078" fullinertia="0.00025787 0.00039454 0.00035 -1.011e-05 -0.00017337 -8.09e-06" />
+              <geom type="mesh" mesh="link4_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+              <geom type="mesh" mesh="link4_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+              <geom type="mesh" mesh="link4_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+            </body>
+            <inertial pos="0.11227 0.0014817 0.046256" mass="0.42785" fullinertia="0.00061339 0.0053862 0.005329 -1.439e-05 -0.00070321 -1.404e-05" />
+            <geom type="mesh" mesh="link3_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+            <geom type="mesh" mesh="link3_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+            <geom type="mesh" mesh="link3_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
+            <geom type="mesh" mesh="link3_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+            <geom type="mesh" mesh="link3_blue" contype="0" conaffinity="0" group="1" density="0" rgba="0.250980 0.560784 0.721569 1" />
+            <geom type="mesh" mesh="link3_blue" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+            <geom type="mesh" mesh="link3_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+          </body>
+          <inertial pos="-0.12736 0.00042917 0.00041684" mass="1.5165" fullinertia="0.00044711 0.02261049 0.022721 3.071e-05 -5.119e-05 3.01e-06" />
+          <geom type="mesh" mesh="link2_silver_elbow" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+          <geom type="mesh" mesh="link2_silver_shoulder" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+          <geom type="mesh" mesh="link2_silver_elbow" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+          <geom type="mesh" mesh="link2_silver_shoulder" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+          <geom type="mesh" mesh="link2_blue" contype="0" conaffinity="0" group="1" density="0" rgba="0.250980 0.560784 0.721569 1" />
+          <geom type="mesh" mesh="link2_blue" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+          <geom type="mesh" mesh="link2_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
+          <geom type="mesh" mesh="link2_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+          <geom type="mesh" mesh="link2_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+        </body>
+        <inertial pos="0.0038622 -0.00099672 0.027308" mass="0.29409" fullinertia="0.00039386 0.0002136 0.00037 3.75e-06 -3.733e-05 7.17e-06" />
+        <geom type="mesh" mesh="link1_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+        <geom type="mesh" mesh="link1_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+      </body>
+      <inertial pos="1.7484e-05 -0.00030745 0.0075661" mass="0.37792" fullinertia="0.0005722 0.00058144 0.0011476 -2.2507e-07 7.3426e-09 -2.1122e-08" />
+      <geom type="mesh" mesh="base_link_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+      <geom type="mesh" mesh="base_link_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+      <geom type="mesh" mesh="base_cover_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
+      <geom type="mesh" mesh="base_cover_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
+    </body>
+    <light pos="0 -1 2" dir="0 1 -2" directional="false" cutoff="40" castshadow="true" ambient="0.15 0.15 0.15" diffuse="0.9 0.9 0.9" specular="0.3 0.3 0.3" />
+    <light name="fill" pos="0 0 2" dir="0 0 -1" directional="true" castshadow="false" ambient="0.2 0.2 0.2" diffuse="0.35 0.35 0.35" specular="0 0 0" />
+    <geom name="floor" type="plane" size="0 0 0.05" pos="0 0 -0.002" material="groundplane" contype="1" conaffinity="2" />
+  </worldbody>
+  <option timestep="0.001" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" iterations="100" noslip_iterations="20" />
+  <visual>
+    <quality shadowsize="2048" />
+    <map znear="0.03" zfar="50" shadowscale="1" />
+  </visual>
+  <actuator>
+    <motor name="joint1_torque" joint="joint1" gear="1" ctrllimited="true" ctrlrange="-21 21" />
+    <motor name="joint2_torque" joint="joint2" gear="1" ctrllimited="true" ctrlrange="-36 36" />
+    <motor name="joint3_torque" joint="joint3" gear="1" ctrllimited="true" ctrlrange="-36 36" />
+    <motor name="joint4_torque" joint="joint4" gear="1" ctrllimited="true" ctrlrange="-21 21" />
+    <motor name="joint5_torque" joint="joint5" gear="1" ctrllimited="true" ctrlrange="-10 10" />
+    <motor name="joint6_torque" joint="joint6" gear="1" ctrllimited="true" ctrlrange="-10 10" />
+    <position name="gripper_position" joint="L_finger_joint" kp="400" ctrllimited="true" ctrlrange="0 0.04" forcelimited="true" forcerange="-100 100" />
+  </actuator>
+  <equality>
+    <joint name="gripper_mimic" joint1="R_finger_joint" joint2="L_finger_joint" polycoef="0 1 0 0 0" solref="0.002 1" />
+  </equality>
+  <keyframe>
+    <key name="home" qpos="0.27 0.12 0.055 0.97629611 0 0 0.21643914 0.37 -0.04 0.048 0.95371602 0 0 -0.30070875 0.25 -0.14 0.065 0.84339085 0 0 0.53730054 0 0 0 0 0 0 0.04 0.04" />
+  </keyframe>
+</mujoco>

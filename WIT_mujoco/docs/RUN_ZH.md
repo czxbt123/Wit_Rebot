@@ -55,7 +55,7 @@ PYTHONPATH=WIT_mujoco python3 -m wit_mujoco menu --product dm_rebot_v1
 | `1` | Home | 平滑回到配置的 Home 姿态 |
 | `2` | 单关节位置 | 按提示选择关节、目标和时长，运动后报告误差 |
 | `3` | 单关节正弦 | 按提示输入关节、振幅、频率和时长 |
-| `4` | 多点轨迹 | 执行 `config/actions/joint_sequence.yaml` |
+| `4` | 多点轨迹 | 执行 `config/actions/Wit_Rebot_joint_sequence.yaml` |
 | `5` | 重力补偿对比 | 切换控制并观察有/无保持的差异 |
 | `6` | 方块接触 | Panthera 场景中执行夹爪与红色方块接触测试 |
 
@@ -114,14 +114,14 @@ MuJoCo 控制服务已启动：tcp://127.0.0.1:8765
 
 ```bash
 cd /path/to/WIT_rebot
-PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/01_home_pose.py
-PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/02_single_joint_step.py \
+PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/01_Wit_rebot_home_pose.py
+PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/02_Wit_rebot_single_joint_step.py \
   --joint joint1 --target 0.3 --duration 2
-PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/03_joint_sine.py \
+PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/03_Wit_rebot_joint_sine.py \
   --joint joint1 --amplitude 0.3 --frequency 0.5 --duration 10
-PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/04_joint_sequence.py
-PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/05_gravity_compensation.py
-PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/06_contact_test.py
+PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/04_Wit_rebot_joint_sequence.py
+PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/05_Wit_rebot_gravity_compensation.py
+PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/06_Wit_rebot_contact_test.py
 ```
 
 动作脚本退出不会停止服务，可以继续发送下一条命令。最后在终端 1 按 `Ctrl+C`。

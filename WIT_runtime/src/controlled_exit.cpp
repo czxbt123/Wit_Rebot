@@ -43,6 +43,7 @@ ReturnHomeResult ControlledExitExecutor::returnHome(const ReturnHomeOptions& opt
     }
   }
 
+  const bool from_protective_hold = runtime_.state() == RuntimeState::protective_hold;
   // Capture one coherent starting position for the minimum-jerk trajectory.
   const auto feedback = runtime_.feedbackSnapshot();
   std::vector<double> start;
@@ -157,9 +158,17 @@ ReturnHomeResult ControlledExitExecutor::returnHome(const ReturnHomeOptions& opt
     }
     result.completed = true;
     result.accepted = result.maximum_error_rad <= options.acceptance_rad;
-    if (options.disable_after)
+    if (options.disable_after && (!from_protective_hold || result.accepted))
     {
       runtime_.deactivateAll();
+    }
+    else if (from_protective_hold)
+    {
+      // If recovery stopped short of home, keep supporting the arm locally.
+      if (!runtime_.tryProtectiveHold())
+      {
+        throw std::runtime_error("cannot hold after the return-home transition");
+      }
     }
     else
     {
@@ -169,12 +178,15 @@ ReturnHomeResult ControlledExitExecutor::returnHome(const ReturnHomeOptions& opt
   }
   catch (...)
   {
-    // Any unexpected failure takes the conservative immediate-disable path.
+    // A failed recovery can fall back to local hold only with healthy feedback.
     if (runtime_.state() != RuntimeState::fault)
     {
       try
       {
-        runtime_.deactivateAll();
+        if (!from_protective_hold || !runtime_.tryProtectiveHold())
+        {
+          runtime_.deactivateAll();
+        }
       }
       catch (...)
       {

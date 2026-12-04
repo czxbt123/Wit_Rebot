@@ -134,7 +134,7 @@
 
   const loader = new URDFLoader();
   loader.load(
-    '/description/urdf/ReBot_Arm_DM.urdf',
+    '/description/urdf/Wit_Rebot_DM.urdf',
     (loadedRobot) => {
       robot = loadedRobot;
       robot.traverse((child) => {

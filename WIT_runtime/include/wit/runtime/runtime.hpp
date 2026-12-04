@@ -16,7 +16,8 @@
 
 namespace wit::runtime {
 
-enum class RuntimeState { stopped, ready, active, transitioning, fault };
+enum class RuntimeState { stopped, ready, active, transitioning, protective_hold, fault };
+enum class CommandLossPolicy { disable, hold_position };
 
 struct RuntimeConfig {
   bool hardware_enabled{false};
@@ -69,6 +70,8 @@ struct RuntimeFeedback {
   double source_interval_s{};
   std::size_t reported_overspeed_samples{};
   std::size_t derived_overspeed_samples{};
+  // 电机回读原始角度，供设零复核。motion.position 使用标定后的关节坐标。
+  double motor_position_rad{};
 };
 
 class RuntimeCore final {
@@ -102,9 +105,11 @@ class RuntimeCore final {
   std::map<std::uint8_t, RuntimeFeedback> prepareGravityControl(
       std::chrono::milliseconds timeout = std::chrono::milliseconds(250),
       const std::vector<std::uint8_t>& auxiliary_motor_ids = {});
-  void activate(const std::vector<std::uint8_t>& motor_ids);
+  void activate(const std::vector<std::uint8_t>& motor_ids,
+                CommandLossPolicy command_loss_policy = CommandLossPolicy::disable);
   void beginControlledTransition();
   void completeControlledTransition();
+  bool tryProtectiveHold();
   void deactivate(const std::vector<std::uint8_t>& motor_ids);
   void deactivateAll();
   void heartbeat(Clock::time_point now = Clock::now());
@@ -114,6 +119,8 @@ class RuntimeCore final {
   void sendPositionVelocity(std::uint8_t motor_id,
                             double position,
                             double velocity_limit);
+  void sendPositionVelocity(std::uint8_t motor_id, double position,
+                            double velocity_limit, std::optional<double> torque_limit_nm);
   void sendVelocity(std::uint8_t motor_id, double velocity);
   void clearMotorError(std::uint8_t motor_id);
   void setMotorZero(std::uint8_t motor_id);
@@ -156,6 +163,7 @@ class RuntimeCore final {
       std::chrono::milliseconds timeout);
   double unwrapPositionLocked(std::uint8_t motor_id, double raw_position) const;
   void tickLocked(Clock::time_point now) noexcept;
+  bool tryHoldPositionLocked(Clock::time_point now) noexcept;
   void disableActiveLocked() noexcept;
   void enterFaultLocked(const std::string& message) noexcept;
 
@@ -164,6 +172,7 @@ class RuntimeCore final {
   PeriodicLoop control_loop_;
   mutable std::mutex mutex_;
   RuntimeState state_{RuntimeState::stopped};
+  CommandLossPolicy command_loss_policy_{CommandLossPolicy::disable};
   std::vector<std::uint8_t> active_motors_;
   std::map<std::uint8_t, LatchedCommand> latched_commands_;
   std::map<std::uint8_t, wit::core::MotionLimits> motion_limits_;

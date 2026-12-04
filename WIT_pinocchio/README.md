@@ -14,8 +14,8 @@
 这里没有“DM 运动学”和“HT 运动学”两份算法。产品通过各自 URDF、受控关节名、
 零点/方向映射和负载参数构造同一套 Pinocchio 实现：
 
-- DM：`../WIT_description/urdf/ReBot_Arm_DM.urdf`；
-- Panthera-HT：`../WIT_description/urdf/Panthera_HT_kinematics.urdf`。
+- DM：`../WIT_description/urdf/Wit_Rebot_DM.urdf`；
+- Panthera-HT：`../WIT_description/urdf/Wit_Rebot_HT.urdf`。
 
 机器人事实来自 `../configs/robots/`，实机硬件由 `WIT_runtime/witd` 独占，
 MeshCat 位于独立的 `WIT_visualization` 包。任何电机协议和厂家 SDK 都不得进入本包。

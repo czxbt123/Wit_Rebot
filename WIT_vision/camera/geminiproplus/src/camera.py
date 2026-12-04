@@ -22,6 +22,7 @@ from pyorbbecsdk import (
     OBAlignMode,
     OBError,
     OBFormat,
+    OBPropertyID,
     OBSensorType,
     Pipeline,
 )
@@ -132,8 +133,41 @@ class GeminiProPlusCamera(CameraBackend):
                 print(f"Frame sync is unavailable; continuing without it: {error}")
 
         pipeline.start(sdk_config)
+        self._apply_color_controls(pipeline)
         self.pipeline = pipeline
         self._started = True
+
+    def _apply_color_controls(self, pipeline: Pipeline) -> None:
+        """Apply optional, reproducible RGB controls after the stream starts."""
+        controls = self.settings.get("color_controls") or {}
+        if not controls:
+            return
+
+        device = pipeline.get_device()
+        try:
+            if "auto_exposure" in controls:
+                device.set_bool_property(
+                    OBPropertyID.OB_PROP_COLOR_AUTO_EXPOSURE_BOOL,
+                    bool(controls["auto_exposure"]),
+                )
+            if not bool(controls.get("auto_exposure", True)):
+                if "exposure" in controls:
+                    device.set_int_property(
+                        OBPropertyID.OB_PROP_COLOR_EXPOSURE_INT,
+                        int(controls["exposure"]),
+                    )
+                if "gain" in controls:
+                    device.set_int_property(
+                        OBPropertyID.OB_PROP_COLOR_GAIN_INT,
+                        int(controls["gain"]),
+                    )
+            if "auto_white_balance" in controls:
+                device.set_bool_property(
+                    OBPropertyID.OB_PROP_COLOR_AUTO_WHITE_BALANCE_BOOL,
+                    bool(controls["auto_white_balance"]),
+                )
+        except OBError as error:
+            raise RuntimeError(f"failed to apply Gemini RGB controls: {error}") from error
 
     def read(self, timeout_ms: int | None = None) -> FrameBundle | None:
         if not self._started or self.pipeline is None:

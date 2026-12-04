@@ -71,6 +71,7 @@ enum class Mode {
   status,
   self_test,
   probe_disabled,
+  motor_zero,
   gravity_test,
   fk_preview,
   kinematics_test,
@@ -105,6 +106,8 @@ struct Options {
   bool rate_hz_explicit{false};
   double duration_s{10.0};
   int probe_timeout_ms{500};
+  std::uint8_t zero_motor_id{0};
+  bool zero_preview{false};
   std::vector<std::uint8_t> motors{4};
   std::string urdf_path{WIT_DEFAULT_URDF_PATH};
   // Optional rigid load selected by the launcher. It augments the URDF model
@@ -167,7 +170,7 @@ struct Options {
   double settle_s{1.0};
   double console_settle_timeout_s{8.0};
   // Normal-exit safe-home speed. Python launchers override this from
-  // WIT_commissioning/config/commissioning.yaml.
+  // WIT_commissioning/config/Wit_Rebot_commissioning.yaml.
   double safe_home_velocity_limit_rad_s{
       wit::runtime::kDefaultSafeHomeVelocityLimitRadS};
   bool safe_home_on_console_exit{false};
@@ -281,8 +284,9 @@ void usage(std::ostream& output) {
       << "       [--device /dev/ttyACM0] "
          "[--rpc-port 8765]\n"
       << "       [--vendor-config configs/vendors/high_torque/"
-         "panthera_ht_follower_sdk.yaml]\n"
+         "Wit_Rebot_HT_follower_sdk.yaml]\n"
       << "  witd --probe-disabled [--device /dev/ttyACM0] [--baud 921600]\n"
+      << "  witd --set-motor-zero <1..6> [--zero-preview] (Panthera-HT/Linux)\n"
       << "  witd --monitor-disabled [--rpc-port 8765] (Panthera-HT/Linux)\n"
       << "  witd --gravity-test --confirm-supported --motors 4 "
          "[--rate-hz 25] [--duration-s 10] [--csv]\n"
@@ -468,6 +472,15 @@ Options parseOptions(int argc, char** argv) {
       options.mode = Mode::self_test;
     } else if (argument == "--probe-disabled") {
       options.mode = Mode::probe_disabled;
+    } else if (argument == "--set-motor-zero") {
+      const auto joint = requireValue(argc, argv, index);
+      if (joint.size() != 1 || joint.front() < '1' || joint.front() > '6') {
+        throw std::invalid_argument("set-motor-zero requires one joint in J1..J6");
+      }
+      options.mode = Mode::motor_zero;
+      options.zero_motor_id = static_cast<std::uint8_t>(joint.front() - '0');
+    } else if (argument == "--zero-preview") {
+      options.zero_preview = true;
     } else if (argument == "--monitor-disabled") {
       options.mode = Mode::monitor_disabled;
     } else if (argument == "--gravity-test") {
@@ -927,6 +940,12 @@ Options parseOptions(int argc, char** argv) {
   {
     throw std::invalid_argument(
         "high_torque backend requires --vendor-config");
+  }
+  if (options.zero_preview && options.mode != Mode::motor_zero) {
+    throw std::invalid_argument("--zero-preview requires --set-motor-zero");
+  }
+  if (options.mode == Mode::motor_zero && !high_torque_selection) {
+    throw std::invalid_argument("set-motor-zero requires a Panthera-HT build");
   }
   if (options.duration_s < 0.0 || options.duration_s > 3600.0) {
     throw std::invalid_argument("duration-s must be in [0, 3600]");
@@ -1588,17 +1607,36 @@ class StreamedPosVelController final {
 
     double maximum_target_speed = 0.0;
     bool handoff = false;
+    std::array<double, 6> target_velocity{};
     if (last_nominal_.size() == 6 && dt > 0.0) {
       for (std::size_t index = 0; index < 6; ++index) {
         const auto delta = nominal[index] - last_nominal_[index];
+        target_velocity[index] = delta / dt;
         maximum_target_speed = std::max(
-            maximum_target_speed, std::abs(delta) / dt);
+            maximum_target_speed, std::abs(target_velocity[index]));
         // JointTrajectoryController initializes a new goal from encoder
         // feedback. Under load that can differ from the previous wire hold.
         // Preserve the composite wire command across that discontinuity.
         const auto expected_step = std::max(
             0.005, 2.0 * velocity_limits[index] * dt);
         handoff = handoff || std::abs(delta) > expected_step;
+      }
+    }
+    // 采用规划速度而非编码器速度，避免将反馈的格点和跳变放大到命令里。
+    if (handoff || dt > 0.05) {
+      filtered_target_velocity_.fill(0.0);
+    } else if (dt > 0.0) {
+      const double weight = dt / (profile_.streamed_velocity_filter_time_constant_s + dt);
+      for (std::size_t index = 0; index < 6; ++index) {
+        const double limit = velocity_limits[index];
+        const double target = std::clamp(target_velocity[index], -limit, limit);
+        auto& filtered = filtered_target_velocity_[index];
+        filtered += weight * (target - filtered);
+        const double lead = filtered >= 0.0
+            ? profile_.streamed_positive_lead_s[index]
+            : profile_.streamed_negative_lead_s[index];
+        const double max_offset = profile_.streamed_velocity_maximum_offset_rad[index];
+        base_command[index] += std::clamp(lead * filtered, -max_offset, max_offset);
       }
     }
     if (handoff && last_command_.size() == 6) {
@@ -1626,10 +1664,18 @@ class StreamedPosVelController final {
           nominal, actual, lower_limits_, upper_limits_);
       const auto period = std::chrono::duration<double>(
           1.0 / profile_.continuous_tracking_rate_hz);
-      next_tracking_update_ = now +
-          std::chrono::duration_cast<Clock::duration>(period);
+      const auto ticks = std::chrono::duration_cast<Clock::duration>(period);
+      // Keep the update phase across normal RPC jitter. After a longer gap,
+      // rebase the schedule so skipped steps cannot accumulate.
+      next_tracking_update_ += ticks;
+      if (next_tracking_update_ + ticks <= now) {
+        next_tracking_update_ = now + ticks;
+      }
     }
 
+    // A hard stop can leave a persistent encoder residual even with a correct
+    // position command. Keep only trim that can affect the composed command.
+    tracking_.limitTrimToCommandBounds(base_command, lower_limits_, upper_limits_);
     auto command = base_command;
     const auto& trim = tracking_.trim();
     for (std::size_t index = 0; index < command.size(); ++index) {
@@ -1653,7 +1699,7 @@ class StreamedPosVelController final {
       enabled.at(static_cast<std::size_t>(motor_id - 1)) = true;
     }
     return {profile.continuous_tracking_gain,
-            profile.continuous_tracking_maximum_step_rad,
+            profile.continuous_tracking_streamed_maximum_step_rad,
             profile.continuous_tracking_maximum_total_rad,
             0.0,
             enabled,
@@ -1666,6 +1712,7 @@ class StreamedPosVelController final {
   wit::control::CartesianEndpointTrim tracking_;
   std::vector<double> lower_limits_;
   std::vector<double> upper_limits_;
+  std::array<double, 6> filtered_target_velocity_{};
   std::vector<double> last_nominal_;
   std::vector<double> last_command_;
   Clock::time_point started_;
@@ -1873,6 +1920,84 @@ int runDisabledProbe(const Options& options) {
   std::cout << "WIT disabled-state probe passed; no motor was enabled.\n";
   printFeedback(feedback);
   runtime.shutdown();
+  return 0;
+}
+
+int runMotorZero(const Options& options)
+{
+  const auto motor_id = options.zero_motor_id;
+  const auto label = "J" + std::to_string(motor_id);
+  const auto arm_profiles = wit::runtime::witArmJointProfiles();
+  const auto joint = std::find_if(arm_profiles.begin(), arm_profiles.end(),
+      [motor_id](const auto& profile) { return profile.motor_id == motor_id; });
+  if (joint == arm_profiles.end()) {
+    throw std::invalid_argument(label + " 不在当前机械臂配置中");
+  }
+  if (!options.zero_preview && joint->zero_offset_rad != 0.0) {
+    throw std::logic_error(label + " 使用软件零偏 " +
+        std::to_string(joint->zero_offset_rad) + " rad，须先核对零位标定");
+  }
+
+  std::vector<std::uint8_t> motor_ids;
+  for (const auto& profile : wit::runtime::witAllJointProfiles()) {
+    motor_ids.push_back(profile.motor_id);
+  }
+  // 设零前检查整机失能和所选轴静止，反馈来自现有 RuntimeCore 探测。
+  constexpr double kStationarySpeedRadS = 0.05;
+  constexpr double kMaximumDriftRad = 0.01;
+  constexpr double kZeroToleranceRad = 0.005;
+  const auto timeout = std::chrono::milliseconds(options.probe_timeout_ms);
+  wit::runtime::RuntimeCore runtime(hardwareRuntimeConfig(options.rate_hz),
+                                    openHardware(options));
+  configureProfiles(runtime, true);
+  runtime.start();
+  const auto stationary_sample = [&runtime, motor_id, timeout, &label](
+      const std::vector<std::uint8_t>& ids) {
+    const auto sample = runtime.probeDisabledFeedback(ids, timeout).at(motor_id);
+    if (!std::isfinite(sample.motor_position_rad) ||
+        !std::isfinite(sample.safety_speed_rad_s)) {
+      throw std::runtime_error(label + " 反馈角度或速度无效");
+    }
+    if (sample.safety_speed_rad_s > kStationarySpeedRadS) {
+      throw std::runtime_error(label + " 仍在运动，请固定机械臂再试");
+    }
+    return sample;
+  };
+
+  const auto before = stationary_sample(motor_ids);
+  std::cout << std::fixed << std::setprecision(6)
+            << label << " 电机角 " << before.motor_position_rad
+            << " rad，关节角 " << before.motion.position << " rad，软件零偏 "
+            << joint->zero_offset_rad << " rad\n";
+  if (options.zero_preview) return 0;
+
+  const auto confirmation = "ZERO " + label;
+  std::cout << "请保持机械臂固定在参考姿态。确认设零请输入 "
+            << confirmation << "，直接回车取消 > " << std::flush;
+  std::string answer;
+  if (!std::getline(std::cin, answer) || answer != confirmation) {
+    std::cout << "已取消设零。\n";
+    return 0;
+  }
+  const auto confirmed = stationary_sample(motor_ids);
+  if (std::abs(confirmed.motor_position_rad - before.motor_position_rad) >
+      kMaximumDriftRad) {
+    throw std::runtime_error(label + " 在确认期间发生位移，请重新对齐参考姿态");
+  }
+
+  std::cout << "正在设置 " << label << " 的电机零位……\n" << std::flush;
+  try {
+    runtime.setMotorZero(motor_id);
+    const auto after = stationary_sample({motor_id}).motor_position_rad;
+    if (std::abs(after) > kZeroToleranceRad) {
+      throw std::runtime_error("回读角度为 " + std::to_string(after) + " rad");
+    }
+    std::cout << label << " 设零完成，回读角度 " << after << " rad\n";
+  } catch (const std::exception& error) {
+    std::cerr << label << " 设零结果未能确认，请保持失能并回读角度。"
+              << error.what() << '\n';
+    return 1;
+  }
   return 0;
 }
 
@@ -3025,9 +3150,17 @@ std::filesystem::path openKinematicsLog(
            << motor << "_final_ff_nm,j" << motor << "_ff_saturated,j"
            << motor << "_mos_c,j" << motor << "_motor_c";
   }
-  output << ",x_m,y_m,z_m\n";
+  output << ",x_m,y_m,z_m,j7_target_rad,j7_command_rad,j7_actual_rad,"
+         << "j7_v_rad_s,j7_tau_nm,j7_control_mode,gripper_contact_state\n";
   return path;
 }
+
+struct GripperLogSample {
+  double target;
+  double command;
+  const char* mode;
+  const char* contact_state;
+};
 
 void appendKinematicsLog(
     std::ofstream& output, double elapsed, const std::string& phase,
@@ -3039,7 +3172,8 @@ void appendKinematicsLog(
     const std::vector<double>& pre_integral_ff,
     const std::vector<double>& hold_integral,
     const std::vector<double>& final_ff,
-    const std::vector<double>& torque_limits) {
+    const std::vector<double>& torque_limits,
+    const GripperLogSample* gripper = nullptr) {
   output << std::setprecision(9) << elapsed << ',' << phase;
   for (std::uint8_t motor = 1; motor <= 6; ++motor) {
     const auto found = feedback.find(motor);
@@ -3063,7 +3197,21 @@ void appendKinematicsLog(
   }
   output << ',' << actual_pose.translation[0] << ','
          << actual_pose.translation[1] << ','
-         << actual_pose.translation[2] << '\n';
+         << actual_pose.translation[2];
+  if (!gripper) {
+    output << ",,,,,,,\n";
+    return;
+  }
+  output << ',' << gripper->target << ',' << gripper->command;
+  const auto j7 = feedback.find(7);
+  if (j7 == feedback.end()) {
+    output << ",,,";
+  } else {
+    const auto& motion = j7->second.motion;
+    output << ',' << motion.position << ',' << motion.velocity
+           << ',' << motion.torque;
+  }
+  output << ',' << gripper->mode << ',' << gripper->contact_state << '\n';
 }
 
 double directionSafeBias(double requested, double model_torque) {
@@ -3899,7 +4047,34 @@ struct ConsoleMotionRequest
 {
   Options options;
   ConsoleMotionKind motion_kind{ConsoleMotionKind::move_joint};
+  std::optional<double> acceleration_limit_rad_s2{};
+  std::optional<double> tcp_velocity_limit_m_s{};
 };
+
+double jointTransitionTcpSpeed(
+    wit::control::IKinematicsModel& kinematics,
+    const std::vector<double>& start, const std::vector<double>& target,
+    double duration_s)
+{
+  const wit::control::MinimumJerkTransition transition(start, target, duration_s);
+  double peak_speed = 0.0;
+  constexpr int intervals = 100;
+  for (int sample = 0; sample <= intervals; ++sample)
+  {
+    const auto state = transition.sample(duration_s * sample / intervals);
+    const auto jacobian = kinematics.jacobian(state.position);
+    std::array<double, 3> velocity{};
+    for (std::size_t row = 0; row < velocity.size(); ++row)
+    {
+      for (std::size_t axis = 0; axis < state.velocity.size(); ++axis)
+      {
+        velocity[row] += jacobian.at(row, axis) * state.velocity[axis];
+      }
+    }
+    peak_speed = std::max(peak_speed, std::hypot(velocity[0], velocity[1], velocity[2]));
+  }
+  return peak_speed;
+}
 
 class SampledJointTransition final
 {
@@ -4100,8 +4275,27 @@ ConsoleMotionRequest consoleTargetRequest(
     request.options = std::move(target);
     return request;
   }
-  if (command == "jr" || command == "joint-rad" || command == "movejr") {
+  const bool limited_joint_move = command == "jr-limited";
+  if (command == "jr" || command == "joint-rad" || command == "movejr" || limited_joint_move) {
     values = parseConsoleNumbers(input);
+    if (limited_joint_move)
+    {
+      if (values.size() != 9 ||
+          values[0] <= 0.0 || values[1] <= 0.0 || values[2] <= 0.0)
+      {
+        throw std::invalid_argument(
+            "jr-limited requires positive joint speed, joint acceleration, TCP speed, and six joint radians");
+      }
+      auto limits = jointVelocityLimits(base);
+      for (auto& limit : limits)
+      {
+        limit = std::min(limit, values[0]);
+      }
+      target.joint_velocity_limits_rad_s = std::move(limits);
+      request.acceleration_limit_rad_s2 = values[1];
+      request.tcp_velocity_limit_m_s = values[2];
+      values.erase(values.begin(), values.begin() + 3);
+    }
     if (values.size() != 6) {
       throw std::invalid_argument(
           "joint-rad command requires 6 joint angles in radians");
@@ -4206,10 +4400,11 @@ void printKinematicsConsoleHelp(const Options& options) {
       << "\n运动命令（输入后校验并执行）\n"
       << "  movej J1 J2 J3 J4 J5 J6     关节目标（°），也可直接输入六个数\n"
       << "  jr J1 J2 J3 J4 J5 J6        关节目标（rad）\n"
+      << "  jr-limited v a tcp J1..J6   关节速度、加速度和 TCP 速度上限（rad/s、rad/s²、m/s）\n"
       << "  p x y z [roll pitch yaw]    IK 点到点（m、°），省略姿态则保持当前姿态\n"
       << "  movel x y z [roll pitch yaw] TCP 直线（m、°）\n"
       << "  jog x|y|z 距离 / d dx dy dz 基座坐标点动 / 相对 IK（m，每步 ≤20 mm）\n"
-      << "  g 位置 / grasp              J7 夹爪位置（rad）/ 自动闭合\n"
+      << "  g 位置 / grasp [soft|standard]  J7 夹爪位置（rad）/ 接触闭合\n"
       << "  state / help                查看当前关节和 TCP / 显示帮助\n"
       << "  home / z / q                 回零保持 / 返回上层 / 退出\n"
       << "  stop                        立即失能并退出\n\n";
@@ -4383,8 +4578,30 @@ int runKinematicsConsole(const Options& options) {
       }
     }
     constexpr double gripper_velocity_limit_rad_s = 0.15;
-    runtime.sendPositionVelocity(
-        7, initial_gripper, gripper_velocity_limit_rad_s);
+    if (options.backend == "high_torque" &&
+        options.kinematics_control_mode == KinematicsControlMode::mit)
+    {
+      // One Panthera CAN-FD port cannot contain mixed MIT/POS_VEL commands.
+      // Preload J7 in the same MIT mode as J1--J6 before it is enabled, so a
+      // later gripper activation cannot introduce either a position step or
+      // a mixed-mode packet.
+      wit::core::JointCommand command;
+      command.motor_id = 7;
+      command.mode = wit::core::ControlMode::mit;
+      command.position = initial_gripper;
+      command.velocity = 0.0;
+      command.kp = 6.0;
+      command.kd = 0.50;
+      command.torque_ff = 0.0;
+      runtime.sendMit(
+          7, command,
+          wit::runtime::witAllJointProfiles().back().wire_limits);
+    }
+    else
+    {
+      runtime.sendPositionVelocity(
+          7, initial_gripper, gripper_velocity_limit_rad_s);
+    }
 
     std::ofstream log;
     const auto log_path = openKinematicsLog(options, log);
@@ -4477,6 +4694,17 @@ int runKinematicsConsole(const Options& options) {
              std::vector<double>{})});
     tracking_compensation.reset(6);
 
+    // Set only while a Panthera MIT gripper command is being executed.  The
+    // arm hold and J7 minimum-jerk target are then emitted in the same 200 Hz
+    // control loop, keeping every motor in the CAN packet in MIT mode.
+    std::optional<std::array<double, 2>> pending_gripper_mit_transition;
+
+    double commanded_gripper = initial_gripper;
+    double gripper_target = initial_gripper;
+    bool gripper_active = false;
+    bool gripper_mit_hold = false;
+    const char* gripper_contact_state = "IDLE";
+
     auto run_phase = [&](const std::string& phase,
                          const std::vector<double>& from,
                          const std::vector<double>& to,
@@ -4497,6 +4725,15 @@ int runKinematicsConsole(const Options& options) {
                              nullptr) -> bool {
       const wit::control::MinimumJerkTransition transition(
           from, to, duration);
+      std::optional<wit::control::MinimumJerkTransition>
+          gripper_mit_transition;
+      if (pending_gripper_mit_transition.has_value())
+      {
+        gripper_mit_transition.emplace(
+            std::vector<double>{pending_gripper_mit_transition->at(0)},
+            std::vector<double>{pending_gripper_mit_transition->at(1)},
+            duration);
+      }
       const auto phase_started = std::chrono::steady_clock::now();
       std::vector<double> positive_breakaway_elapsed_s(6, 0.0);
       std::vector<double> positive_breakaway_boost_nm(6, 0.0);
@@ -5001,13 +5238,36 @@ int runKinematicsConsole(const Options& options) {
             runtime.sendMit(motor_id, command, profiles[index].wire_limits);
           }
         }
+        double gripper_command_for_log = commanded_gripper;
+        if (gripper_mit_transition.has_value())
+        {
+          const auto gripper_sample =
+              gripper_mit_transition->sample(phase_elapsed);
+          wit::core::JointCommand command;
+          command.motor_id = 7;
+          command.mode = wit::core::ControlMode::mit;
+          command.position = gripper_sample.position.at(0);
+          gripper_command_for_log = command.position;
+          command.velocity = gripper_sample.velocity.at(0);
+          command.kp = 6.0;
+          command.kd = 0.50;
+          command.torque_ff = 0.0;
+          runtime.sendMit(
+              7, command,
+              wit::runtime::witAllJointProfiles().back().wire_limits);
+        }
         runtime.heartbeat(now);
+        const GripperLogSample gripper_log{
+            gripper_target, gripper_command_for_log,
+            !gripper_active ? "disabled"
+                : (gripper_mit_hold || gripper_mit_transition ? "mit" : "posvel"),
+            gripper_contact_state};
         appendKinematicsLog(
             log, execution_elapsed, phase, target, command_position,
             feedback, actual_pose,
             model_gravity, pre_integral_ff, mit_hold_integral_nm,
             command_torque_ff,
-            gravity_config.torque_limits);
+            gravity_config.torque_limits, &gripper_log);
         if (now >= next_log_flush) {
           log.flush();
           next_log_flush = now + std::chrono::milliseconds(500);
@@ -5110,15 +5370,16 @@ int runKinematicsConsole(const Options& options) {
     // last commanded endpoint preserves C0/C1 continuity; measured feedback
     // is still used below for IK seeding, validation, and acceptance.
     std::vector<double> commanded_hold = initial;
-    double commanded_gripper = initial_gripper;
-    bool gripper_active = false;
-    // ``grasp`` drives J7 in MIT mode.  A later ordinary ``g`` command uses
-    // POS_VEL and must explicitly recycle J7 enable once so the motor accepts
-    // the mode change instead of continuing the old MIT contact hold.
-    bool gripper_mit_hold = false;
+    std::string next_phase;
+    std::size_t command_index = 0;
+    const auto command_phase = [&] {
+      ++command_index;
+      return next_phase.empty()
+          ? "command_" + std::to_string(command_index)
+          : std::exchange(next_phase, {});
+    };
     std::cout << "CSV 记录文件：" << log_path << '\n';
     printKinematicsConsoleHelp(options);
-    std::size_t command_index = 0;
     bool back_to_menu = false;
     bool normal_exit_requested = false;
     while (complete && !interrupted.load()) {
@@ -5150,6 +5411,18 @@ int runKinematicsConsole(const Options& options) {
       if (options.console_two_point_target &&
           line != "1" && line != "2" && line != "state" && line != "fk") {
         std::cout << "请输入 1、2、state、help、q 或 stop。\n";
+        continue;
+      }
+      if (line.rfind("phase ", 0) == 0) {
+        const auto label = line.substr(6);
+        const auto allowed = "abcdefghijklmnopqrstuvwxyz0123456789_";
+        if (label.empty() || label.size() > 48 ||
+            label.find_first_not_of(allowed) != std::string::npos) {
+          std::cout << "Phase rejected: use up to 48 lowercase letters, digits or underscores.\n";
+        } else {
+          next_phase = label;
+          std::cout << "Phase set: " << label << '\n';
+        }
         continue;
       }
       if (line == "home") {
@@ -5193,23 +5466,40 @@ int runKinematicsConsole(const Options& options) {
         continue;
       }
 
-      if (line == "grasp") {
+      if (line == "grasp" || line == "grasp soft" || line == "grasp standard") {
+        const auto phase = command_phase();
+        const bool soft = line != "grasp standard";
+        const bool mit_gripper =
+            options.kinematics_control_mode == KinematicsControlMode::mit;
+        const bool ht_posvel = !mit_gripper && options.backend == "high_torque";
+        const std::optional<double> drive_torque_cap = ht_posvel
+            ? std::optional<double>{soft ? 0.25 : 0.50} : std::nullopt;
+        bool close_started = false;
         try {
-          // GraspNet width is an opening/feasibility hint, not a final jaw
-          // position.  Close J7 toward its calibrated mechanical zero using a
-          // damped MIT velocity command, then distinguish real contact from an
-          // empty close at the hard stop.
-          constexpr double close_velocity_rad_s = 0.60;
+          if (!gripper_active) {
+            throw std::runtime_error("use g to preopen and enable J7 before grasp");
+          }
+          // Width sets the preopening. Close toward the robot profile's
+          // endpoint and use fresh drive feedback to confirm object contact.
+          const double closed_position = wit::runtime::witGripperClosedPositionRad();
+          const double open_position = wit::runtime::witGripperOpenPositionRad();
+          const double open_direction = std::copysign(1.0, open_position - closed_position);
+          const double close_velocity_rad_s = options.backend != "high_torque"
+              ? 0.60 : (mit_gripper ? 0.22 : (soft ? 0.12 : 0.20));
+          // Keep the target within a small distance of fresh J7 feedback.
+          const double max_lead_rad = soft ? 0.014 : 0.024;
+          const double contact_lag_rad = soft ? 0.005 : 0.008;
+          const double hard_torque_nm = soft ? 0.35 : 0.65;
           constexpr double close_kd = 0.50;
           constexpr double close_torque_ff_nm = 0.05;
           constexpr double hold_kp = 6.0;
           constexpr double hold_kd = 0.50;
-          constexpr double hold_torque_nm = 0.15;
+          const double hold_torque_nm = soft ? 0.10 : 0.15;
           constexpr double contact_velocity_rad_s = 0.03;
           constexpr double contact_torque_nm = 0.10;
-          constexpr double minimum_travel_rad = 0.10;
-          constexpr double empty_position_rad = -0.10;
-          constexpr double close_timeout_s = 12.0;
+          const double minimum_travel_rad = mit_gripper ? 0.10 : 0.0;
+          constexpr double empty_distance_rad = 0.04;
+          const double close_timeout_s = soft && !mit_gripper ? 22.0 : 12.0;
           constexpr double contact_confirm_s = 0.12;
 
           const auto before = runtime.feedbackSnapshot();
@@ -5217,14 +5507,21 @@ int runKinematicsConsole(const Options& options) {
           if (before_found == before.end()) {
             throw std::runtime_error("J7 feedback is unavailable");
           }
-          const double start_position =
-              before_found->second.motion.position;
-          const double initial_torque =
-              std::abs(before_found->second.motion.torque);
+          const double preview_position = before_found->second.motion.position;
+          if (open_direction * (preview_position - closed_position) <= empty_distance_rad)
+          {
+            throw std::runtime_error("J7 must be opened before contact-close");
+          }
           std::cout
-              << "J7 contact-close plan: start=" << start_position
-              << " rad -> mechanical zero 0 rad; velocity<="
-              << close_velocity_rad_s << " rad/s, low MIT torque\n"
+              << "J7 contact-close plan: start=" << preview_position
+              << " rad -> closed position " << closed_position << " rad; velocity<="
+              << close_velocity_rad_s << " rad/s, "
+              << (mit_gripper
+                      ? "low MIT torque"
+                      : "incremental POS_VEL contact detection")
+              << "; drive torque cap="
+              << (drive_torque_cap ? std::to_string(*drive_torque_cap) + " Nm" : "unavailable")
+              << "\n"
               << "Execute this gripper grasp? [y/N] " << std::flush;
           std::string answer;
           if (!waitConsoleLine(answer)) {
@@ -5237,84 +5534,157 @@ int runKinematicsConsole(const Options& options) {
             continue;
           }
 
-          if (!gripper_active) {
-            // Activate at the already-latched measured POS_VEL hold before
-            // switching to MIT, so enabling J7 cannot create a position step.
-            runtime.activate({7});
-            gripper_active = true;
+          const auto confirmed_feedback = runtime.feedbackSnapshot();
+          const auto confirmed_j7 = confirmed_feedback.find(7);
+          if (confirmed_j7 == confirmed_feedback.end() ||
+              std::chrono::steady_clock::now() - confirmed_j7->second.received_at >
+                  std::chrono::milliseconds(100) ||
+              !std::isfinite(confirmed_j7->second.motion.position) ||
+              !std::isfinite(confirmed_j7->second.motion.torque)) {
+            throw std::runtime_error("J7 feedback is stale or invalid before contact-close");
           }
-
+          const double start_position = confirmed_j7->second.motion.position;
+          const double initial_torque = std::abs(confirmed_j7->second.motion.torque);
+          if (open_direction * (start_position - closed_position) <= empty_distance_rad ||
+              initial_torque >= hard_torque_nm) {
+            throw std::runtime_error("J7 is already closed or above the contact torque limit");
+          }
           const auto& gripper_profile =
               wit::runtime::witAllJointProfiles().back();
-          wit::core::JointCommand closing;
-          closing.motor_id = 7;
-          closing.mode = wit::core::ControlMode::mit;
-          closing.position = 0.0;
-          closing.velocity = close_velocity_rad_s;
-          closing.kp = 0.0;
-          closing.kd = close_kd;
-          closing.torque_ff = close_torque_ff_nm;
-          runtime.sendMit(7, closing, gripper_profile.wire_limits);
+          gripper_target = closed_position;
+          gripper_contact_state = "CLOSING";
+          if (mit_gripper) {
+            wit::core::JointCommand closing;
+            closing.motor_id = 7;
+            closing.mode = wit::core::ControlMode::mit;
+            closing.position = closed_position;
+            closing.velocity = -open_direction * close_velocity_rad_s;
+            closing.kp = 0.0;
+            closing.kd = close_kd;
+            closing.torque_ff = -open_direction * close_torque_ff_nm;
+            runtime.sendMit(7, closing, gripper_profile.wire_limits);
+          } else {
+            // Panthera sends every enabled motor on a CAN port in one packet,
+            // so J7 cannot switch to MIT while J1-J6 remain in POS_VEL.  Start
+            // at the measured opening and advance the target in small steps;
+            // this bounds the position-loop penetration when contact occurs.
+            runtime.sendPositionVelocity(
+                7, confirmed_j7->second.motion.position, close_velocity_rad_s, drive_torque_cap);
+          }
 
+          close_started = true;
           const auto started = std::chrono::steady_clock::now();
+          auto previous_close_update = started;
+          double posvel_close_target = confirmed_j7->second.motion.position;
           std::optional<std::chrono::steady_clock::time_point> contact_started;
+          auto last_feedback_time = confirmed_j7->second.received_at;
           std::string result = "FAULT";
-          double final_position = start_position;
+          double final_position = posvel_close_target;
           double final_torque = 0.0;
+          // Arm commands remain latched during grasp. Only log feed-forward
+          // values on cycles where the arm controller actually recomputes them.
+          const std::vector<double> unavailable(6, std::numeric_limits<double>::quiet_NaN());
+          const auto log_gripper = [&](const std::string& suffix,
+                                       const auto& feedback, double target,
+                                       double command, const char* state) {
+            const GripperLogSample gripper_log{
+                target, command, mit_gripper ? "mit" : "posvel", state};
+            appendKinematicsLog(
+                log, std::chrono::duration<double>(
+                    std::chrono::steady_clock::now() - execution_started).count(),
+                phase + suffix, commanded_hold, unavailable, feedback,
+                kinematics.forward(armPositions(feedback)),
+                unavailable, unavailable, unavailable, unavailable,
+                gravity_config.torque_limits, &gripper_log);
+          };
           while (!interrupted.load()) {
             const auto now = std::chrono::steady_clock::now();
-            const auto elapsed =
-                std::chrono::duration<double>(now - started).count();
             const auto feedback = runtime.feedbackSnapshot();
             const auto found = feedback.find(7);
-            if (found == feedback.end()) {
-              throw std::runtime_error(
-                  "J7 feedback disappeared during contact-close");
+            if (found == feedback.end() || runtime.state() != wit::runtime::RuntimeState::active ||
+                now - found->second.received_at > std::chrono::milliseconds(100) ||
+                !std::isfinite(found->second.motion.position) ||
+                !std::isfinite(found->second.motion.velocity) ||
+                !std::isfinite(found->second.motion.torque)) {
+              log_gripper("_close", feedback, gripper_target,
+                          mit_gripper ? closed_position : posvel_close_target, "FEEDBACK_LOST");
+              throw std::runtime_error("J7 feedback disappeared during contact-close");
             }
             final_position = found->second.motion.position;
-            const double velocity =
-                std::abs(found->second.motion.velocity);
+            const double velocity = std::abs(found->second.motion.velocity);
             final_torque = std::abs(found->second.motion.torque);
-            const bool moved =
-                std::abs(final_position - start_position) >= minimum_travel_rad;
-
-            // Check the calibrated closed stop before contact.  Reaching zero
-            // without stopping on an object is an honest empty grasp.
-            if (final_position >= empty_position_rad) {
-              result = "EMPTY";
-              break;
-            }
-
+            const double remaining = open_direction * (final_position - closed_position);
+            const double lag = open_direction * (final_position - posvel_close_target);
             const bool contact_candidate =
-                moved && velocity <= contact_velocity_rad_s &&
-                final_torque >=
-                    std::max(contact_torque_nm, initial_torque + 0.05);
-            if (contact_candidate) {
-              if (!contact_started.has_value()) contact_started = now;
-              const auto stable = std::chrono::duration<double>(
-                  now - *contact_started).count();
-              if (stable >= contact_confirm_s) {
-                result = "HELD";
-                break;
+                open_direction * (start_position - final_position) >= minimum_travel_rad &&
+                velocity <= contact_velocity_rad_s &&
+                final_torque >= std::max(contact_torque_nm, initial_torque + 0.05) &&
+                (mit_gripper || lag >= contact_lag_rad);
+            if (final_torque >= hard_torque_nm) {
+              result = "FORCE_LIMIT";
+            } else if (remaining <= empty_distance_rad) {
+              result = "EMPTY";
+            } else if (now - started >= std::chrono::duration<double>(close_timeout_s)) {
+              result = "TIMEOUT";
+            } else if (found->second.received_at > last_feedback_time) {
+              if (!contact_candidate ||
+                  found->second.received_at - last_feedback_time > std::chrono::milliseconds(50)) {
+                contact_started.reset();
               }
-            } else {
-              contact_started.reset();
+              if (contact_candidate) {
+                if (!contact_started) contact_started = found->second.received_at;
+                if (found->second.received_at - *contact_started >=
+                    std::chrono::duration<double>(contact_confirm_s)) {
+                  result = "HELD";
+                }
+              }
+              last_feedback_time = found->second.received_at;
             }
-            if (elapsed >= close_timeout_s) break;
+            if (result == "FAULT" && !mit_gripper) {
+              const auto step_s = std::clamp(
+                  std::chrono::duration<double>(now - previous_close_update).count(), 0.0, 0.05);
+              const double advance = contact_candidate ? 0.0 : close_velocity_rad_s * step_s;
+              const double next_remaining = std::clamp(
+                  open_direction * (posvel_close_target - closed_position) - advance,
+                  std::max(0.0, remaining - max_lead_rad), remaining);
+              posvel_close_target = closed_position + open_direction * next_remaining;
+              runtime.sendPositionVelocity(
+                  7, posvel_close_target, close_velocity_rad_s, drive_torque_cap);
+            }
+            previous_close_update = now;
+            log_gripper("_close", feedback, gripper_target,
+                        mit_gripper ? closed_position : posvel_close_target,
+                        result != "FAULT" ? result.c_str()
+                            : (contact_candidate ? "CONFIRMING" : "CLOSING"));
+            if (result != "FAULT") break;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
           }
 
-          wit::core::JointCommand hold;
-          hold.motor_id = 7;
-          hold.mode = wit::core::ControlMode::mit;
-          hold.position = result == "EMPTY" ? 0.0 : final_position;
-          hold.velocity = 0.0;
-          hold.kp = hold_kp;
-          hold.kd = hold_kd;
-          hold.torque_ff = result == "HELD" ? hold_torque_nm : 0.0;
-          runtime.sendMit(7, hold, gripper_profile.wire_limits);
-          commanded_gripper = hold.position;
-          gripper_mit_hold = true;
+          if (mit_gripper) {
+            wit::core::JointCommand hold;
+            hold.motor_id = 7;
+            hold.mode = wit::core::ControlMode::mit;
+            hold.position = final_position;
+            hold.velocity = 0.0;
+            hold.kp = hold_kp;
+            hold.kd = hold_kd;
+            hold.torque_ff =
+                result == "HELD" ? -open_direction * hold_torque_nm : 0.0;
+            runtime.sendMit(7, hold, gripper_profile.wire_limits);
+            commanded_gripper = hold.position;
+            gripper_mit_hold = true;
+          } else {
+            runtime.sendPositionVelocity(
+                7, result == "HELD" ? posvel_close_target : final_position,
+                gripper_velocity_limit_rad_s, drive_torque_cap);
+            commanded_gripper = result == "HELD" ? posvel_close_target : final_position;
+            gripper_mit_hold = false;
+          }
+          gripper_target = commanded_gripper;
+          gripper_contact_state = result == "HELD" ? "HELD" : "STOPPED";
+          log_gripper("_hold", runtime.feedbackSnapshot(), gripper_target,
+                      commanded_gripper, result.c_str());
+          log.flush();
           std::cout << "J7 grasp result: " << result
                     << " position=" << final_position
                     << " rad torque=" << final_torque << " Nm\n";
@@ -5322,30 +5692,46 @@ int runKinematicsConsole(const Options& options) {
           // Never leave a velocity-like closing command latched after an
           // exception.  Fall back to a zero-torque position hold at the latest
           // measured J7 position before returning control to the console.
-          if (gripper_active) {
+          if (close_started) {
             try {
               const auto feedback = runtime.feedbackSnapshot();
               const auto found = feedback.find(7);
-              if (found != feedback.end()) {
-                wit::core::JointCommand recovery_hold;
-                recovery_hold.motor_id = 7;
-                recovery_hold.mode = wit::core::ControlMode::mit;
-                recovery_hold.position = found->second.motion.position;
-                recovery_hold.velocity = 0.0;
-                recovery_hold.kp = 6.0;
-                recovery_hold.kd = 0.50;
-                recovery_hold.torque_ff = 0.0;
-                runtime.sendMit(
-                    7, recovery_hold,
-                    wit::runtime::witAllJointProfiles().back().wire_limits);
-                commanded_gripper = recovery_hold.position;
-                gripper_mit_hold = true;
+              if (found == feedback.end() ||
+                  std::chrono::steady_clock::now() - found->second.received_at >
+                      std::chrono::milliseconds(100) ||
+                  !std::isfinite(found->second.motion.position)) {
+                throw std::runtime_error("no fresh J7 hold position");
+              }
+              {
+                commanded_gripper = found->second.motion.position;
+                if (options.kinematics_control_mode ==
+                    KinematicsControlMode::mit) {
+                  wit::core::JointCommand recovery_hold;
+                  recovery_hold.motor_id = 7;
+                  recovery_hold.mode = wit::core::ControlMode::mit;
+                  recovery_hold.position = commanded_gripper;
+                  recovery_hold.velocity = 0.0;
+                  recovery_hold.kp = 6.0;
+                  recovery_hold.kd = 0.50;
+                  recovery_hold.torque_ff = 0.0;
+                  runtime.sendMit(
+                      7, recovery_hold,
+                      wit::runtime::witAllJointProfiles().back().wire_limits);
+                  gripper_mit_hold = true;
+                } else {
+                  runtime.sendPositionVelocity(
+                      7, commanded_gripper,
+                      gripper_velocity_limit_rad_s, drive_torque_cap);
+                  gripper_mit_hold = false;
+                }
               }
             } catch (...) {
               runtime.deactivate({7});
               gripper_active = false;
             }
           }
+          gripper_target = commanded_gripper;
+          gripper_contact_state = "STOPPED";
           std::cout << "Gripper grasp rejected: " << error.what()
                     << "\nJ7 contact-close stopped.\n";
         }
@@ -5353,6 +5739,8 @@ int runKinematicsConsole(const Options& options) {
       }
 
       if (line.rfind("g ", 0) == 0 || line.rfind("gripper ", 0) == 0) {
+        const auto prefix = command_phase();
+        const auto phase = prefix.rfind("command_", 0) == 0 ? prefix + "_gripper" : prefix;
         try {
           std::istringstream input(line);
           std::string command;
@@ -5395,7 +5783,10 @@ int runKinematicsConsole(const Options& options) {
             runtime.activate({7});
             gripper_active = true;
           }
-          if (gripper_mit_hold) {
+          const bool unified_mit_gripper =
+              options.backend == "high_torque" &&
+              options.kinematics_control_mode == KinematicsControlMode::mit;
+          if (gripper_mit_hold && !unified_mit_gripper) {
             // WIT motors retain their active control mode.  Recycling only J7
             // is required before returning from MIT contact hold to POS_VEL.
             // J1--J6 remain enabled and continue their existing hold.
@@ -5406,13 +5797,37 @@ int runKinematicsConsole(const Options& options) {
             gripper_active = true;
             gripper_mit_hold = false;
           }
-          runtime.sendPositionVelocity(
-              7, target, gripper_velocity_limit_rad_s);
-          ++command_index;
-          complete = run_phase(
-              "command_" + std::to_string(command_index) + "_gripper",
-              commanded_hold, commanded_hold, duration,
-              nullptr, nullptr, false, true);
+          gripper_target = target;
+          gripper_contact_state = phase == "release" || phase == "emergency_release"
+              ? "RELEASING" : "POSITIONING";
+          if (unified_mit_gripper)
+          {
+            pending_gripper_mit_transition =
+                std::array<double, 2>{commanded_gripper, target};
+            try
+            {
+              complete = run_phase(
+                  phase, commanded_hold, commanded_hold, duration,
+                  nullptr, nullptr, false, true);
+            }
+            catch (...)
+            {
+              pending_gripper_mit_transition.reset();
+              throw;
+            }
+            pending_gripper_mit_transition.reset();
+            gripper_mit_hold = true;
+          }
+          else
+          {
+            runtime.sendPositionVelocity(
+                7, target, gripper_velocity_limit_rad_s);
+            commanded_gripper = target;
+            complete = run_phase(
+                phase,
+                commanded_hold, commanded_hold, duration,
+                nullptr, nullptr, false, true);
+          }
           if (!complete) break;
           const auto final_feedback = runtime.feedbackSnapshot();
           const auto found = final_feedback.find(7);
@@ -5430,6 +5845,7 @@ int runKinematicsConsole(const Options& options) {
                 "J7 did not reach the requested position tolerance");
           }
           commanded_gripper = target;
+          gripper_contact_state = "IDLE";
         } catch (const std::exception& error) {
           std::cout << "Gripper target rejected: " << error.what()
                     << "\nCurrent hold remains active.\n";
@@ -5437,6 +5853,7 @@ int runKinematicsConsole(const Options& options) {
         continue;
       }
 
+      const auto prefix = command_phase();
       try {
         const auto feedback = runtime.feedbackSnapshot();
         const auto start = armPositions(feedback);
@@ -5444,7 +5861,7 @@ int runKinematicsConsole(const Options& options) {
         auto command_options = request.options;
         const auto draft_plan = makeKinematicsPlan(
             command_options, kinematics, start);
-        const auto command_velocity_limits = jointVelocityLimits(options);
+        const auto command_velocity_limits = jointVelocityLimits(command_options);
         std::optional<wit::control::JerkLimitedTransition>
             jerk_limited_transition;
         std::optional<SampledJointTransition> sampled_joint_transition;
@@ -5470,7 +5887,8 @@ int runKinematicsConsole(const Options& options) {
                 "MoveL final IK verification exceeds 0.5 mm");
           }
         }
-        else if (options.posvel_jerk_limited_trajectory &&
+        else if (!request.tcp_velocity_limit_m_s &&
+            options.posvel_jerk_limited_trajectory &&
             options.kinematics_control_mode ==
                 KinematicsControlMode::position_velocity)
         {
@@ -5487,7 +5905,20 @@ int runKinematicsConsole(const Options& options) {
           command_duration =
               wit::control::MinimumJerkTransition::requiredDuration(
                   commanded_hold, draft_plan.target,
-                  command_velocity_limits, options.move_duration_s);
+                  command_velocity_limits, options.move_duration_s,
+                  request.acceleration_limit_rad_s2);
+          if (request.tcp_velocity_limit_m_s)
+          {
+            // Retiming keeps the previously checked joint path and makes the
+            // sampled peak TCP speed at least 2% below the requested limit.
+            const auto peak = jointTransitionTcpSpeed(
+                kinematics, commanded_hold, draft_plan.target, command_duration);
+            command_duration *= std::max(1.0, 1.02 * peak / *request.tcp_velocity_limit_m_s);
+            if (!std::isfinite(command_duration) || command_duration > 120.0)
+            {
+              throw std::invalid_argument("limited joint move would exceed 120 seconds");
+            }
+          }
         }
         command_options.move_duration_s = command_duration;
         if (request.motion_kind != ConsoleMotionKind::move_linear)
@@ -5525,8 +5956,6 @@ int runKinematicsConsole(const Options& options) {
                   << std::flush;
         if (interrupted.load()) break;
 
-        ++command_index;
-        const auto prefix = "command_" + std::to_string(command_index);
         const bool zero_transit_target =
             plan.target_kind == KinematicsTargetKind::joint_target &&
             std::all_of(
@@ -5694,9 +6123,15 @@ int main(int argc, char** argv) {
 
     const auto handoff_deadline = std::chrono::steady_clock::now() +
                                   std::chrono::seconds(8);
+    // 设零确认期间独占仓库内的硬件会话，防止另一控制器同时启动。
+    const bool setting_zero = options.mode == Mode::motor_zero;
+    const auto hardware_lock = setting_zero ? LOCK_EX : LOCK_SH;
     while (true) {
-      if (priority.tryLock(LOCK_SH) && hardware.tryLock(LOCK_SH)) break;
+      if (priority.tryLock(LOCK_SH) && hardware.tryLock(hardware_lock)) break;
       if (std::chrono::steady_clock::now() >= handoff_deadline) {
+        if (setting_zero) {
+          throw std::runtime_error("设零需要独占硬件，请先正常退出实机控制会话");
+        }
         throw std::runtime_error("等待失能监测释放串口超时");
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -5706,12 +6141,18 @@ int main(int argc, char** argv) {
       checkHighTorqueSerialAvailability(options.device);
     }
 #else
+    if (options.mode == Mode::motor_zero) {
+      throw std::runtime_error("电机设零 Demo 需要 Linux");
+    }
     if (options.mode == Mode::monitor_disabled) {
       throw std::runtime_error("失能监测需要 Linux");
     }
 #endif
     if (options.mode == Mode::probe_disabled) {
       return runDisabledProbe(options);
+    }
+    if (options.mode == Mode::motor_zero) {
+      return runMotorZero(options);
     }
     if (options.mode == Mode::serve) {
       return runRpcServer(options);

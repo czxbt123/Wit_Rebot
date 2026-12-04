@@ -237,7 +237,8 @@ MotorBackendCapabilities HighTorqueMotorClient::capabilities() const
       true,
       true,
       true,
-      false};
+      false,
+      true};
 }
 
 void HighTorqueMotorClient::configureMotor(
@@ -323,8 +324,18 @@ void HighTorqueMotorClient::sendPositionVelocity(
     throw std::logic_error(
         "HighTorque POS_VEL command requires configured motor limits");
   }
-  impl_->latest_commands[motor_id] =
-      Impl::PendingCommand{command, configured->second};
+  auto limits = configured->second;
+  if (command.posvel_torque_limit_nm)
+  {
+    const double requested = *command.posvel_torque_limit_nm;
+    if (!std::isfinite(requested) || requested <= 0.0 || requested > limits.torque_max)
+    {
+      throw std::invalid_argument("HighTorque POS_VEL torque limit is outside the configured range");
+    }
+    // The SDK sends this maximum torque with the position and velocity.
+    limits.torque_max = requested;
+  }
+  impl_->latest_commands[motor_id] = Impl::PendingCommand{command, limits};
   impl_->control_dirty = true;
 }
 

@@ -1,4 +1,5 @@
 #include "wit/core/vendors/dm/motor_client.hpp"
+#include "wit/control/kinematics/cartesian_endpoint_trim.hpp"
 #include "wit/runtime/runtime.hpp"
 #include "wit/runtime/controlled_exit.hpp"
 #include "wit/runtime/wit_profile.hpp"
@@ -159,10 +160,145 @@ double float32LittleEndian(
   return value;
 }
 
+void testFullArmProtectiveHold(bool disconnect) {
+  using namespace wit;
+  using namespace std::chrono_literals;
+  const auto require = [](bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+  };
+
+  auto transport = std::make_unique<FakeTransport>(true);
+  auto* bus = transport.get();
+  runtime::RuntimeCore arm(
+      {true, 80ms, 200.0, 50ms, 100ms, 64},
+      std::make_unique<core::DmMotorClient>(std::move(transport)));
+  const double measured_position = disconnect ? 0.0 : 0.20;
+  const core::MotionLimits limits{12.5, 10.0, 28.0};
+  for (std::uint8_t id = 1; id <= 7; ++id) {
+    bus->motion_limits[id] = limits;
+    bus->positions[id] = id == 4 ? measured_position : 0.0;
+    arm.configureJoint(id, 0x10 + id, limits, {-2.0, 2.0, 3.0, 70.0, 60.0, 0.02});
+  }
+  arm.start();
+  runtime::WitdService service(arm);
+  require(service.handle(1, "HOLD 0.5").find("\"ok\":true") != std::string::npos,
+          "full-arm POS_VEL activation failed");
+  const auto waitForState = [&arm, &service](runtime::RuntimeState state) {
+    const auto deadline = runtime::RuntimeCore::Clock::now() + 400ms;
+    while (arm.state() != state && runtime::RuntimeCore::Clock::now() < deadline) {
+      // A second client polling state must not keep the motion lease alive.
+      service.handle(2, "SNAPSHOT");
+      std::this_thread::sleep_for(2ms);
+    }
+    return arm.state() == state;
+  };
+  const auto enabled_deadline = runtime::RuntimeCore::Clock::now() + 250ms;
+  while (runtime::RuntimeCore::Clock::now() < enabled_deadline) {
+    const auto feedback = arm.feedbackSnapshot();
+    if (feedback.size() == 7 &&
+        std::all_of(feedback.begin(), feedback.end(), [](const auto& entry) {
+          return entry.second.motion.status_code == 1;
+        })) {
+      break;
+    }
+    service.handle(1, "SNAPSHOT");
+    std::this_thread::sleep_for(2ms);
+  }
+
+  constexpr auto move = "MOVE_ARM_POSVEL 0 0 0 0.4 0 0 0.5 0.5 0.5 0.5 0.5 0.5";
+  require(service.handle(1, move).find("\"ok\":true") != std::string::npos,
+          "failed to set a moving target before protective hold");
+  if (disconnect) service.clientDisconnected(1);
+  require(waitForState(runtime::RuntimeState::protective_hold),
+          "controller loss with healthy feedback did not hold the arm");
+  require(service.handle(1, move).find("protective hold") != std::string::npos,
+          "a trajectory command resumed a protective hold");
+  if (!disconnect) service.clientDisconnected(1);
+
+  // Run past another complete watchdog interval without a controlling client.
+  std::this_thread::sleep_for(100ms);
+  const auto frames = bus->snapshot();
+  const auto stop = [](const core::CanFrame& frame) {
+    return frame.data.size() == 8 && frame.data.back() == 0xFD &&
+           std::all_of(frame.data.begin(), frame.data.end() - 1,
+                       [](std::uint8_t value) { return value == 0xFF; });
+  };
+  const auto j4 = std::find_if(frames.rbegin(), frames.rend(), [](const auto& frame) {
+    return frame.arbitration_id == 0x104;
+  });
+  require(j4 != frames.rend() &&
+          std::abs(float32LittleEndian(*j4, 0) - measured_position) < 0.001,
+          "protective hold is retaining a stale trajectory target");
+  require(arm.activeMotorIds().size() == 7 &&
+          std::none_of(frames.begin(), frames.end(), stop),
+          "protective hold disabled an axis");
+  require(service.handle(3, move).find("protective hold") != std::string::npos,
+          "a different client can send motion while protection is latched");
+
+  const auto home = service.handle(2, "EXIT home 1");
+  require(home.find("\"completed\":true") != std::string::npos,
+          "an operator could not request home from protective hold");
+  if (disconnect) {
+    require(home.find("\"accepted\":true") != std::string::npos &&
+            arm.state() == runtime::RuntimeState::ready && arm.activeMotorIds().empty(),
+            "a verified return home did not disable the arm");
+    return;
+  }
+  require(home.find("\"accepted\":false") != std::string::npos &&
+          arm.state() == runtime::RuntimeState::protective_hold && arm.activeMotorIds().size() == 7,
+          "an unverified return home did not fall back to protective hold");
+
+  bus->dropFutureReplies();
+  require(waitForState(runtime::RuntimeState::fault) && arm.activeMotorIds().empty() &&
+          arm.fault().find("feedback became stale") != std::string::npos,
+          "protective hold masked an actual motor feedback fault");
+  const auto fault_frames = bus->snapshot();
+  require(std::count_if(fault_frames.begin(), fault_frames.end(), stop) == 7,
+          "motor feedback loss did not disable every active axis");
+}
+
+void testStreamedTrackingStep(const wit::runtime::PosVelCompensationProfile& profile) {
+  const auto settlingTime = [&profile](double maximum_step) {
+    wit::control::CartesianEndpointTrim tracking(
+        {profile.continuous_tracking_gain, maximum_step,
+         profile.continuous_tracking_maximum_total_rad, 0.0007});
+    tracking.reset(1);
+    constexpr double load_error = 0.12;
+    constexpr double goal_tolerance = 0.025;
+    for (int sample = 0; sample < 1000; ++sample) {
+      const auto residual = load_error - tracking.trim().front();
+      if (residual <= goal_tolerance) {
+        return sample / profile.continuous_tracking_rate_hz;
+      }
+      tracking.updateJointTracking({1.0}, {1.0 - residual}, {0.0}, {2.0});
+    }
+    throw std::runtime_error("bounded tracking did not settle under a simulated constant load");
+  };
+  const auto regular_time = settlingTime(profile.continuous_tracking_maximum_step_rad);
+  const auto streamed_time = settlingTime(profile.continuous_tracking_streamed_maximum_step_rad);
+  if (streamed_time > regular_time * 0.51) {
+    throw std::runtime_error("streamed compensation does not converge faster on large errors");
+  }
+
+  for (const auto maximum_step : {profile.continuous_tracking_maximum_step_rad,
+                                  profile.continuous_tracking_streamed_maximum_step_rad}) {
+    wit::control::CartesianEndpointTrim tracking(
+        {profile.continuous_tracking_gain, maximum_step,
+         profile.continuous_tracking_maximum_total_rad, 0.0007});
+    tracking.updateJointTracking({1.0}, {0.995}, {0.0}, {2.0});
+    if (std::abs(tracking.trim().front() - 0.00005) > 1.0e-12) {
+      throw std::runtime_error("streamed step limit changed the small-error correction");
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
   using namespace wit;
+
+  testFullArmProtectiveHold(false);
+  testFullArmProtectiveHold(true);
 
   const auto profiles = runtime::witAllJointProfiles();
   assert(profiles.size() == 7);
@@ -256,6 +392,7 @@ int main() {
          std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_posvel.continuous_tracking_enabled == !dm_profile);
   if (!dm_profile) {
+    testStreamedTrackingStep(production_posvel);
     assert(production_posvel.continuous_tracking_motor_ids ==
            std::vector<std::uint8_t>({1, 2, 3, 4, 5, 6}));
     assert(production_posvel.continuous_tracking_rate_hz == 200.0);
@@ -334,6 +471,15 @@ int main() {
   pos_vel_runtime.start();
   const auto pos_vel_probe = pos_vel_runtime.probeDisabledFeedback({4});
   assert(pos_vel_probe.at(4).motion.status_code == 0);
+  bool rejected_unsupported_torque_limit = false;
+  try {
+    pos_vel_runtime.sendPositionVelocity(4, 0.1, 0.05, 0.25);
+  } catch (const std::invalid_argument&) {
+    rejected_unsupported_torque_limit = true;
+  }
+  if (!rejected_unsupported_torque_limit) {
+    throw std::runtime_error("a backend without POS_VEL torque limits accepted one");
+  }
   pos_vel_runtime.sendPositionVelocity(4, 0.1, 0.05);
   pos_vel_runtime.activate({4});
   const auto pos_vel_deadline = std::chrono::steady_clock::now() +

@@ -14,15 +14,15 @@ from wit_pinocchio.mapping import (
 
 
 ROOT = Path(__file__).resolve().parents[2]
-URDF = ROOT.parent / "WIT_description/urdf/ReBot_Arm_DM.urdf"
-DEPLOYMENT = ROOT.parent / "configs/deployments/development_linux.yaml"
+URDF = ROOT.parent / "WIT_description/urdf/Wit_Rebot_DM.urdf"
+DEPLOYMENT = ROOT.parent / "configs/deployments/Wit_Rebot_DM_linux.yaml"
 
 
 class DmJointMappingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.model = load_robot_model(str(URDF))
-        with (ROOT.parent / "configs/robots/dm_rebot_v1.yaml").open(
+        with (ROOT.parent / "configs/robots/Wit_Rebot_DM_v1.yaml").open(
             encoding="utf-8"
         ) as stream:
             cls.config = yaml.safe_load(stream)

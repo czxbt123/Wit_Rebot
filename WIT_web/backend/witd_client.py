@@ -282,9 +282,8 @@ class WitdClientController:
     def safe_exit(self, policy: str = "home", velocity_limit: float = 0.2) -> dict:
         """Request an explicit controlled exit from the hardware-owning runtime.
 
-        A transport disconnect is intentionally not treated as a home request:
-        witd immediately disables on disconnect because communication state is
-        no longer trustworthy.
+        A client disconnect can enter protective hold during arm POS_VEL.
+        Returning home requires an explicit request.
         """
         if policy not in {"home", "disable"}:
             raise ValueError("退出策略必须是 home 或 disable")
@@ -292,7 +291,6 @@ class WitdClientController:
             f"EXIT home {float(velocity_limit):.12g}"
         )
         response = self._rpc(command)
-        self.arm_mode = False
         self._apply_snapshot(response)
         return response
 

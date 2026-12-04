@@ -39,7 +39,7 @@ ctest --test-dir build/cpp-pinocchio --output-on-failure
 ```
 
 未显式传入产品 profile 时，该测试使用 CMake 的 DM 默认值；Panthera-HT 完整
-构建参数见 `vendors/high_torque/PANTHERA_ADAPTER_ZH.md`。两种构建都会真实加载
+构建参数见 `vendors/high_torque/Wit_Rebot_HT_ADAPTER_ZH.md`。两种构建都会真实加载
 对应 URDF 并计算一次有限的重力向量，但不会创建 CAN/串口连接。
 
 ## 检查 200 Hz runtime 调度
@@ -66,7 +66,7 @@ build/cpp/WIT_runtime/witd --self-test
 ```bash
 ./build/panthera-ht/WIT_runtime/witd \
   --serve --instance-id panthera_ht --backend high_torque \
-  --vendor-config configs/vendors/high_torque/panthera_ht_follower_sdk.yaml \
+  --vendor-config configs/vendors/high_torque/Wit_Rebot_HT_follower_sdk.yaml \
   --rpc-host 127.0.0.1 --rpc-port 8765
 ```
 

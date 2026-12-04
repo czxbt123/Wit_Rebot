@@ -21,6 +21,7 @@ struct MotorBackendCapabilities
   bool velocity{false};
   bool vendor_parameter_access{false};
   bool temperature_feedback{true};
+  bool posvel_torque_limit{false};
 };
 
 // Common motor-bus boundary. One backend owns exactly one physical adapter.

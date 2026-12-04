@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="ReBot_Arm_DM">
+  <xacro:arg name="initial_positions_file" default="$(find rebotarm_moveit_config)/config/initial_positions.yaml"/>
+
+  <xacro:include filename="$(find wit_description_ros)/urdf/Wit_Rebot_DM.urdf"/>
+  <xacro:include filename="$(find rebotarm_moveit_config)/config/Wit_Rebot_DM_mock.ros2_control.xacro"/>
+
+  <xacro:rebotarm_ros2_control name="RebotArmMockSystem" initial_positions_file="$(arg initial_positions_file)"/>
+</robot>

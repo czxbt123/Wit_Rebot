@@ -9,23 +9,23 @@ yolo/
 ├── config/yoloe.yaml       # 模型、提示词、阈值和相机配置
 ├── models/                 # YOLOE与MobileCLIP权重，不提交Git
 ├── records/                # 标注图与检测JSON，不提交Git
-├── tools/detect.py         # 图片/相机单帧检测
-├── tools/observe_and_detect.py # 到固定观察位后启动识别
+├── tools/Wit_Rebot_detect.py         # 图片/相机单帧检测
+├── tools/Wit_Rebot_observe_and_detect.py # 到固定观察位后启动识别
 ├── wit_yolo/runtime.py     # YOLOE适配器
-└── run.sh                  # 复用GraspNet GPU环境
+└── Wit_Rebot_run.sh                  # 复用GraspNet GPU环境
 ```
 
 只读相机测试：
 
 ```bash
 cd /home/baitian/WIT_rebot/WIT_vision/yolo
-./run.sh tools/detect.py --live --class cup --class banana
+./Wit_Rebot_run.sh tools/Wit_Rebot_detect.py --live --class cup --class banana
 ```
 
 持续实时窗口：
 
 ```bash
-./run.sh tools/live_viewer.py --target-class banana
+./Wit_Rebot_run.sh tools/Wit_Rebot_live_viewer.py --target-class banana
 ```
 
 窗口按键：
@@ -49,7 +49,7 @@ GraspNet 完成后不会自动打开阻塞式 3D 窗口。按 `V` 后，3D窗口
 
 ```bash
 cd /home/baitian/WIT_rebot/WIT_vision/yolo
-./run.sh tools/observe_and_detect.py --target-class banana
+./Wit_Rebot_run.sh tools/Wit_Rebot_observe_and_detect.py --target-class banana
 ```
 
 程序默认使用 MIT 和手眼标定阶段保存的 `ready_pose.yaml`。现有运动学控制台会检查
@@ -61,13 +61,13 @@ cd /home/baitian/WIT_rebot/WIT_vision/yolo
 只检查姿态和即将发送的关节命令，不使能电机：
 
 ```bash
-./run.sh tools/observe_and_detect.py --target-class banana --dry-run
+./Wit_Rebot_run.sh tools/Wit_Rebot_observe_and_detect.py --target-class banana --dry-run
 ```
 
 指定本次选择的目标：
 
 ```bash
-./run.sh tools/detect.py --live \
+./Wit_Rebot_run.sh tools/Wit_Rebot_detect.py --live \
   --class "blue coffee cup" \
   --class "water bottle" \
   --target-class "blue coffee cup"
@@ -80,7 +80,7 @@ cd /home/baitian/WIT_rebot/WIT_vision/yolo
 
 ```bash
 cd /home/baitian/WIT_rebot/WIT_vision/graspnet
-./run.sh tools/infer.py --live \
+./Wit_Rebot_run.sh tools/Wit_Rebot_infer.py --live \
   --target-class banana \
   --yolo-class banana \
   --yolo-class cup \

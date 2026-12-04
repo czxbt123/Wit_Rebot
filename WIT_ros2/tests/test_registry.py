@@ -34,7 +34,7 @@ def test_dm_workspace_registry() -> None:
     assert product.robot_platform == "ReBot机械臂"
     assert product.motor_vendor == "达妙"
     assert product.config_product == "DM_REBOT_V1"
-    assert len(product.packages) == 4
+    assert len(product.packages) == 3
     assert not validate_product(product)
 
 
@@ -48,10 +48,10 @@ def test_wit_workspace_registry() -> None:
     assert not validate_product(product)
 
 
-def test_products_expose_same_entrypoint_interface() -> None:
+def test_products_share_control_and_visualization_entrypoints() -> None:
     dm = load_product("dm_rebot_v1")
     wit = load_product("panthera_ht_rebot_v1")
-    assert set(dm.entrypoints) == set(wit.entrypoints) == {
+    shared = {
         "display",
         "fake",
         "runtime",
@@ -59,6 +59,31 @@ def test_products_expose_same_entrypoint_interface() -> None:
         "gravity",
         "kinematics",
     }
+    assert set(dm.entrypoints) == shared
+    assert set(wit.entrypoints) == shared | {"demo"}
+
+
+def test_demo_catalog_keeps_selected_numbers_and_legacy_names() -> None:
+    from WIT_commissioning.common.moveit_demo import DEMOS, demo_script
+
+    product_id = "panthera_ht_rebot_v1"
+    assert set(DEMOS) == {product_id}
+    assert tuple(DEMOS[product_id]) == (
+        "10_Wit_rebot_cartesian_sine",
+        "12_Wit_rebot_draw_heart",
+        "13_Wit_rebot_draw_text",
+    )
+    for name, (target, _) in DEMOS[product_id].items():
+        script = demo_script(product_id, name)
+        assert script.is_file()
+        assert demo_script(product_id, target) == script
+        assert demo_script(product_id, name.replace("_Wit_rebot_", "_", 1)) == script
+        assert script.with_name("src").joinpath(f"{name}.cpp").is_file()
+
+    with pytest.raises(ValueError):
+        demo_script(product_id, "03_move_home")
+    with pytest.raises(ValueError):
+        demo_script("dm_rebot_v1", "10_Wit_rebot_cartesian_sine")
 
 
 def test_ros_product_guard_rejects_a_mismatched_active_profile(monkeypatch) -> None:

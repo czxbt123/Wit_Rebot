@@ -26,8 +26,8 @@ def test_web_view_uses_dm_identity_and_calibration():
 
 def test_root_profiles_are_dm_profiles():
     assert load_robot_profile()["_profile_path"].endswith(
-        "configs/robots/dm_rebot_v1.yaml"
+        "configs/robots/Wit_Rebot_DM_v1.yaml"
     )
     assert load_calibration_profile()["_profile_path"].endswith(
-        "configs/calibrations/dm_arm.yaml"
+        "configs/calibrations/Wit_Rebot_DM_arm.yaml"
     )

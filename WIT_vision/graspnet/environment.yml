@@ -5,6 +5,7 @@ channels:
   - conda-forge
 dependencies:
   - python=3.10
+  - pexpect=4.9
   - pip
   - cmake
   - ninja

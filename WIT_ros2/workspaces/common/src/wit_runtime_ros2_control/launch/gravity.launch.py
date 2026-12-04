@@ -20,7 +20,7 @@ def _repository_root() -> Path:
             return root
         raise RuntimeError(f"WIT_REBOT_ROOT 不包含 WIT_commissioning: {root}")
     for candidate in (Path.cwd().resolve(), *Path(__file__).resolve().parents):
-        if (candidate / "WIT_commissioning" / "console" / "gravity_console.py").is_file():
+        if (candidate / "WIT_commissioning" / "demos" / "01_Wit_rebot_gravity_compensation.py").is_file():
             return candidate
     raise RuntimeError("找不到仓库根目录；请设置 WIT_REBOT_ROOT")
 
@@ -58,7 +58,7 @@ def _launch_setup(context):
     root = _repository_root()
     command = [
         str(_python_executable(root)),
-        str(root / "WIT_commissioning" / "console" / "gravity_console.py"),
+        str(root / "WIT_commissioning" / "demos" / "01_Wit_rebot_gravity_compensation.py"),
         "--mode", mode,
         "--motors", motors,
     ]

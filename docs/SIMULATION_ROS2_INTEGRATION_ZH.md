@@ -29,11 +29,11 @@ Isaac Sim。三个上层模块之间也不互相导入。
 ## 模型统一策略
 
 - 实机、Pinocchio 和 Isaac FK/IK 使用
-  `WIT_description/urdf/Panthera_HT_kinematics.urdf`，末端统一为 `tcp_link`。
-- ROS/MoveIt 使用 `WIT_description/urdf/ReBot_Arm_Panthera_HT.xacro` 作为规划显示适配：
+  `WIT_description/urdf/Wit_Rebot_HT.urdf`，末端统一为 `tcp_link`。
+- ROS/MoveIt 使用 `WIT_description/urdf/Wit_Rebot_HT.xacro` 作为规划显示适配：
   六轴原点、轴、限位和惯性与规范模型一致，只额外表达可动双指夹爪。
 - MuJoCo 使用独立 MJCF 表达物理属性，但视觉/碰撞 OBJ 只从
-  `WIT_description/meshes/panthera_ht_rebot_v1` 读取，不在仿真包复制。
+  `WIT_description/meshes/Wit_Rebot_HT/cad2` 读取，不在仿真包复制。
 - Isaac USD 是仿真器资产；运动学仍读取规范 URDF，避免从 USD 再维护一套 FK/IK 参数。
 
 ## 硬件边界
@@ -55,7 +55,7 @@ Panthera J1～J6 使用 1:1 rad 映射；J7 的 0～2 rad 电机范围映射为�
 - ROS2 Python 结构测试：22 项通过（包含 Conda/ROS 构建环境隔离测试）。
 - MuJoCo 模型、动作和协议测试：36 项通过。
 - Isaac Sim 注册、协议、轨迹和规范 URDF FK/IK 测试：13 项通过。
-- `ReBot_Arm_Panthera_HT.xacro` 和 runtime Xacro 均通过 `check_urdf`。
+- `Wit_Rebot_HT.xacro` 和 runtime Xacro 均通过 `check_urdf`。
 - ROS2 Humble 公共工作区的 `wit_description_ros`、`wit_runtime_ros2_control` 编译通过。
 - Panthera 工作区的接口、MoveIt 配置和 17 个 C++ 示例全部编译通过。
 - Panthera FakeSystem、双控制器、OMPL/Pilz 与 MoveGroup 已完成无 RViz 启动冒烟测试。

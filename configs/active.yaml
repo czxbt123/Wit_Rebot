@@ -1,16 +1,18 @@
 schema_version: 1
 product: PANTHERA_HT_V1
-robot_profile: configs/robots/panthera_ht_v1.yaml
-calibration: configs/calibrations/panthera_ht_arm.yaml
-deployment: configs/deployments/panthera_ht_linux.yaml
-commissioning: WIT_commissioning/config/commissioning.yaml
-payload: configs/payloads/empty_tool.yaml
+robot_profile: configs/robots/Wit_Rebot_HT_v1.yaml
+calibration: configs/calibrations/Wit_Rebot_HT_arm.yaml
+deployment: configs/deployments/Wit_Rebot_HT_linux.yaml
+commissioning: WIT_commissioning/config/Wit_Rebot_commissioning.yaml
+payload: configs/payloads/Wit_Rebot_HT_camera_cad.yaml
 controllers:
-  gravity: configs/controllers/panthera_ht/gravity.yaml
-  gravity_lock: configs/controllers/panthera_ht/gravity_lock.yaml
-  mit: configs/controllers/panthera_ht/mit.yaml
-  posvel: configs/controllers/panthera_ht/posvel.yaml
-  friction: configs/controllers/panthera_ht/friction.yaml
-  safety: configs/controllers/panthera_ht/safety.yaml
+  gravity: configs/controllers/Wit_Rebot_HT/gravity.yaml
+  gravity_lock: configs/controllers/Wit_Rebot_HT/gravity_lock.yaml
+  mit: configs/controllers/Wit_Rebot_HT/mit.yaml
+  posvel: configs/controllers/Wit_Rebot_HT/posvel.yaml
+  friction: configs/controllers/Wit_Rebot_HT/friction.yaml
+  safety: configs/controllers/Wit_Rebot_HT/safety.yaml
 
+# 实机零位、关节方向、限位和退出策略需要逐台验证。
+validated: false
 runtime_owner: WIT_runtime/witd

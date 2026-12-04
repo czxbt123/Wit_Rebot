@@ -4,7 +4,7 @@
 SafetySupervisor、CommandArbiter、Watchdog、状态缓存和异步日志。
 
 当前已实现基于 `std::chrono::steady_clock` 的 200 Hz 固定周期线程、MIT 与
-POS_VEL 命令锁存及周期重发、启动前目标预装载、Watchdog 反向失能、DM USB2CAN
+POS_VEL 命令锁存及周期重发、启动前目标预装载、Watchdog 保护、DM USB2CAN
 串口传输、MIT 反馈解码、Pinocchio 重力闭环以及周期统计。生产迁移闸门仍保持
 关闭；硬件功能只能由明确的 commissioning 子命令进入。
 
@@ -21,7 +21,7 @@ build/cpp/WIT_runtime/witd --self-test
 CMake 构建时运行 `cmake/generate_wit_profile.py`，合并机器人、实例标定、控制器、
 安全和部署 YAML，生成 C++ profile；禁止手工维护第二份产品常量。设备、波特率、
 常规控制频率、commissioning 起始频率和日志目录来自
-`configs/deployments/development_linux.yaml`，命令行参数仍可显式覆盖。
+`configs/deployments/Wit_Rebot_DM_linux.yaml`，命令行参数仍可显式覆盖。
 
 当前生产链路固定使用 Classic CAN。MIT、POS_VEL、速度、使能、失能和 WIT
 私有对象访问都通过原 WIT USB 转 CAN 串口适配器发送。
@@ -92,14 +92,13 @@ MIT 模式的目标位置/速度来自同一条轨迹，TFF 则按实测关节�
 
 受控退出由 runtime 的 `ControlledExitExecutor` 执行，控制算法复用
 `WIT_control` 的最小 jerk 轨迹。CLI、Web 和后续 ROS2 不各自实现回零算法。
-本机 `WIT_RPC/1` 提供：
+本机 `WIT_RPC/1` 提供以下操作。
 
-- `EXIT home 0.5`：J1～J6 以不超过 0.5 rad/s 回零，然后全部失能；
-- `EXIT disable`：立即失能；
-- 连接意外断开：立即失能，绝不推断为回零请求。
+- `EXIT home 0.5` 让 J1～J6 以不超过 0.5 rad/s 回零。若从保护持位发起，达到回零验收后才失能。
+- `EXIT disable` 立即失能。
+- `HOLD` 建立的整机 POS_VEL 会话遇到命令超时或控制连接断开时，`witd` 在各轴反馈有效的前提下锁存最新关节角，进入 `protective_hold`。此时等待显式回零或失能指令。
 
-Web 的“安全回零并失能”和“立即全部失能”是两个独立操作。ROS2 适配层也应
-显式调用相同 RPC；节点退出或网络掉线不能触发自动回零。
+保护持位需要 `witd` 持续运行，且电机供电和反馈正常。电机反馈超时、过温、超速等故障仍触发底层保护。Web 和 ROS2 共用上述退出指令。
 
 ## 自定义正运动学与运动目标
 

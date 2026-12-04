@@ -21,6 +21,16 @@ streams:
     fps: 30
     format: Y11
 
+# The legacy OpenNI firmware can report auto-exposure enabled while leaving the
+# RGB sensor at its very dark factory value (157/0).  Fixed controls make both
+# YOLO segmentation and hand-eye capture reproducible under the current bench
+# lighting.  Re-tune these values if the illumination changes substantially.
+color_controls:
+  auto_exposure: false
+  exposure: 157
+  gain: 0
+  auto_white_balance: true
+
 alignment:
   mode: disable
   frame_sync: false

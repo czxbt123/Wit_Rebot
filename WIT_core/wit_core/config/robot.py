@@ -30,16 +30,16 @@ def _profile_path(env_name: str, source: str, packaged: str) -> Path:
 def _default_profile_path() -> Path:
     return _profile_path(
         "WIT_ROBOT_PROFILE",
-        "configs/robots/dm_rebot_v1.yaml",
-        "dm_rebot_v1.yaml",
+        "configs/robots/Wit_Rebot_DM_v1.yaml",
+        "Wit_Rebot_DM_v1.yaml",
     )
 
 
 def _default_calibration_path() -> Path:
     return _profile_path(
         "WIT_CALIBRATION_PROFILE",
-        "configs/calibrations/dm_arm.yaml",
-        "dm_arm.yaml",
+        "configs/calibrations/Wit_Rebot_DM_arm.yaml",
+        "Wit_Rebot_DM_arm.yaml",
     )
 
 

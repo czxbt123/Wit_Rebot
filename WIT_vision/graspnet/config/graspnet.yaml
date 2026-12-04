@@ -1,6 +1,16 @@
 schema_version: 1
 backend: graspnet_baseline
 
+execution:
+  control_mode: posvel
+  grip: soft
+  # Use the same controller profile's trajectory limits for both A/B runs.
+  matched_timing_profile: mit
+  require_measured_camera_payload: true
+  support_check_radius_m: 0.15
+  # Measured boxes in base_link, each with name, center_m, size_m and optional rpy_rad.
+  scene_boxes: []
+
 model:
   # Official GraspNet Baseline checkpoint trained for RealSense data.
   checkpoint: checkpoints/checkpoint-rs.tar
@@ -118,8 +128,10 @@ output:
 
 # DM-style YOLO/geometry grasp tuning.  This does not affect GraspNet output.
 ordinary_grasp:
-  # Physical trials show the fingertip contact plane about 20 mm above the
-  # point predicted by the current hand-eye/TCP chain.  Move the commanded TCP
-  # toward the support by this amount while the TCP definition is re-verified.
-  tcp_down_offset_m: 0.020
+  # Put the fingertip TCP one quarter of the visible object height above the
+  # fitted support so the fingers enclose roughly 75% of the object.  The
+  # candidate is lowered by the planner clearance here; grasp_plan_preview
+  # raises it by the same amount when converting it into the final base pose.
+  target_enclosure_fraction: 0.75
+  planner_support_clearance_margin_m: 0.005
 

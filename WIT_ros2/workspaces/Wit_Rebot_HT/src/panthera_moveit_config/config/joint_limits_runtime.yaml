@@ -1,0 +1,44 @@
+# Panthera-HT 真机 MoveIt 限值。速度缩放和加速度缩放范围为 (0, 1]。
+default_velocity_scaling_factor: 0.2
+default_acceleration_scaling_factor: 0.2
+
+# MoveIt 与 ROS2 驱动桥共用六轴速度上限（rad/s）。会话启动时取该上限与
+# velocity_limit 的较小值，velocity_limit 默认 0.5 rad/s。
+# 加速度上限（rad/s²）独立配置，短行程可能达不到速度上限。
+joint_limits:
+  joint1:
+    has_velocity_limits: true
+    max_velocity: 1.5
+    has_acceleration_limits: true
+    max_acceleration: 1.0
+  joint2:
+    has_velocity_limits: true
+    max_velocity: 1.5
+    has_acceleration_limits: true
+    max_acceleration: 0.6
+  joint3:
+    has_velocity_limits: true
+    max_velocity: 1.5
+    has_acceleration_limits: true
+    max_acceleration: 0.6
+  joint4:
+    has_velocity_limits: true
+    max_velocity: 1.5
+    has_acceleration_limits: true
+    max_acceleration: 0.8
+  joint5:
+    has_velocity_limits: true
+    max_velocity: 1.5
+    has_acceleration_limits: true
+    max_acceleration: 1.0
+  joint6:
+    has_velocity_limits: true
+    max_velocity: 1.5
+    has_acceleration_limits: true
+    max_acceleration: 1.0
+  L_finger_joint:
+    # 夹爪使用直线位移，单位为 m/s 和 m/s²。
+    has_velocity_limits: true
+    max_velocity: 0.02
+    has_acceleration_limits: true
+    max_acceleration: 0.04

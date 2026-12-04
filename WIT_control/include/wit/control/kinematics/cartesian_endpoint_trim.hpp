@@ -71,6 +71,13 @@ class CartesianEndpointTrim
 
   const std::vector<double>& trim() const noexcept;
 
+  // Discard accumulated trim that the final position command cannot apply.
+  // The base command includes model feed-forward and can itself reach a limit.
+  void limitTrimToCommandBounds(
+      const std::vector<double>& base_command,
+      const std::vector<double>& lower_position_limits,
+      const std::vector<double>& upper_position_limits);
+
   // Apply a deliberately selected small endpoint displacement (for example
   // one encoder count) while preserving the same total and joint limits.
   void applySelectedDelta(

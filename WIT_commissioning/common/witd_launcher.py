@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -58,9 +59,13 @@ def active_controller(name: str) -> tuple[Path, dict]:
     return path, load_yaml(path)
 
 
-def active_payload() -> tuple[Path, dict]:
-    """Load and validate the fixed payload selected by configs/active.yaml."""
-    path, payload = active_file("payload")
+def active_payload(override: Path | None = None) -> tuple[Path, dict]:
+    """Load the selected fixed payload, with an optional per-session override."""
+    if override is None:
+        path, payload = active_file("payload")
+    else:
+        path = override.expanduser().resolve()
+        payload = load_yaml(path)
     frame = payload.get("frame")
     mass = payload.get("mass_kg")
     center = payload.get("center_of_mass_m")
@@ -76,14 +81,16 @@ def active_payload() -> tuple[Path, dict]:
         ]
     except (TypeError, ValueError) as exc:
         raise RuntimeError(f"{path} 的负载参数必须为数值") from exc
-    if mass_value < 0.0:
-        raise RuntimeError(f"{path} 的 mass_kg 不能小于零")
+    if not math.isfinite(mass_value) or mass_value < 0.0:
+        raise RuntimeError(f"{path} 的 mass_kg 必须为有限非负数")
     if len(center_values) != 3 or len(inertia_rows) != 3 or any(
         len(row) != 3 for row in inertia_rows
     ):
         raise RuntimeError(
             f"{path} 必须包含3维质心和3x3惯量矩阵"
         )
+    if not all(math.isfinite(value) for value in center_values + sum(inertia_rows, [])):
+        raise RuntimeError(f"{path} 的负载质心和惯量必须为有限数值")
     result = dict(payload)
     result["frame"] = frame
     result["mass_kg"] = mass_value

@@ -1,0 +1,412 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="Panthera_HT_kinematics">
+  <material name="panthera_silver">
+    <color rgba="0.796078432 0.823529412 0.937254902 1" />
+  </material>
+  <material name="panthera_black">
+    <color rgba="0.066667 0.074510 0.070588 1" />
+  </material>
+  <material name="panthera_white">
+    <color rgba="0.988235295 0.988235295 0.988235295 1" />
+  </material>
+  <material name="panthera_blue">
+    <color rgba="0.250980 0.560784 0.721569 1" />
+  </material>
+  <link name="base_link">
+    <inertial>
+      <origin xyz="1.7484E-05 -0.00030745 0.0075661" rpy="0 0 0" />
+      <mass value="0.37792" />
+      <inertia ixx="0.0005722" ixy="-2.2507E-07" ixz="7.3426E-09" iyy="0.00058144" iyz="-2.1122E-08" izz="0.0011476" />
+    </inertial>
+    <visual name="base_link_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/base_link_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <visual name="base_cover_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/base_cover_black.stl" />
+      </geometry>
+      <material name="panthera_black" />
+    </visual>
+    <collision name="base_link_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/base_link_silver.stl" />
+      </geometry>
+    </collision>
+    <collision name="base_cover_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/base_cover_black.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="link1">
+    <inertial>
+      <origin xyz="0.0038622 -0.00099672 0.027308" rpy="0 0 0" />
+      <mass value="0.29409" />
+      <inertia ixx="0.00039386" ixy="3.75E-06" ixz="-3.733E-05" iyy="0.0002136" iyz="7.17E-06" izz="0.00037" />
+    </inertial>
+    <visual name="link1_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link1_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <collision name="link1_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link1_silver.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="link2">
+    <inertial>
+      <origin xyz="-0.12736 0.00042917 0.00041684" rpy="0 0 0" />
+      <mass value="1.5165" />
+      <inertia ixx="0.00044711" ixy="3.071E-05" ixz="-5.119E-05" iyy="0.02261049" iyz="3.01E-06" izz="0.022721" />
+    </inertial>
+    <visual name="link2_silver_elbow">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_silver_elbow.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <visual name="link2_fasteners_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_fasteners_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <visual name="link2_silver_shoulder">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_silver_shoulder.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <collision name="link2_silver_elbow">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_silver_elbow.stl" />
+      </geometry>
+    </collision>
+    <collision name="link2_silver_shoulder">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_silver_shoulder.stl" />
+      </geometry>
+    </collision>
+    <visual name="link2_blue">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_blue.stl" />
+      </geometry>
+      <material name="panthera_blue" />
+    </visual>
+    <collision name="link2_blue">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_blue.stl" />
+      </geometry>
+    </collision>
+    <visual name="link2_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_black.stl" />
+      </geometry>
+      <material name="panthera_black" />
+    </visual>
+    <collision name="link2_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_black.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="link3">
+    <inertial>
+      <origin xyz="0.11227 0.0014817 0.046256" rpy="0 0 0" />
+      <mass value="0.42785" />
+      <inertia ixx="0.00061339" ixy="-1.439E-05" ixz="-0.00070321" iyy="0.0053862" iyz="-1.404E-05" izz="0.005329" />
+    </inertial>
+    <visual name="link3_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link3_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <visual name="link3_fasteners_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link3_fasteners_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <collision name="link3_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link3_silver.stl" />
+      </geometry>
+    </collision>
+    <visual name="link3_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link3_black.stl" />
+      </geometry>
+      <material name="panthera_black" />
+    </visual>
+    <collision name="link3_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link3_black.stl" />
+      </geometry>
+    </collision>
+    <visual name="link3_blue">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link3_blue.stl" />
+      </geometry>
+      <material name="panthera_blue" />
+    </visual>
+    <collision name="link3_blue">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link3_blue.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="link4">
+    <inertial>
+      <origin xyz="0.031985 -0.0011918 0.025111" rpy="0 0 0" />
+      <mass value="0.3078" />
+      <inertia ixx="0.00025787" ixy="-1.011E-05" ixz="-0.00017337" iyy="0.00039454" iyz="-8.09E-06" izz="0.00035" />
+    </inertial>
+    <visual name="link4_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link4_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <visual name="link4_fasteners_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link4_fasteners_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <collision name="link4_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link4_silver.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="link5">
+    <inertial>
+      <origin xyz="0.0054121 -3.4528E-05 -0.031051" rpy="0 0 0" />
+      <mass value="0.2371" />
+      <inertia ixx="4.815E-05" ixy="-3E-08" ixz="-1.5E-07" iyy="5.773E-05" iyz="-1E-08" izz="3.35E-05" />
+    </inertial>
+    <visual name="link5_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link5_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <visual name="link5_fasteners_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link5_fasteners_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <collision name="link5_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link5_silver.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="link6">
+    <inertial>
+      <origin xyz="0.081207 -2.8141E-05 8.8996E-05" rpy="0 0 0" />
+      <mass value="0.43653" />
+      <inertia ixx="0.00107368" ixy="-1.25E-05" ixz="3E-07" iyy="0.00068998" iyz="2.517E-05" izz="0.001675" />
+    </inertial>
+    <visual name="link6_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link6_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <collision name="link6_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/link6_silver.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="camera_link">
+    <visual name="camera_link_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/camera_link_black.stl" />
+      </geometry>
+      <material name="panthera_black" />
+    </visual>
+    <collision name="camera_link_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/camera_link_black.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="gripper_center">
+    <visual name="gripper_center_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/gripper_center_black.stl" />
+      </geometry>
+      <material name="panthera_black" />
+    </visual>
+    <collision name="gripper_center_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/gripper_center_black.stl" />
+      </geometry>
+    </collision>
+    <visual name="gripper_center_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/gripper_center_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <collision name="gripper_center_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/gripper_center_silver.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="finger_left_link">
+    <visual name="finger_left_link_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_left_link_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <collision name="finger_left_link_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_left_link_silver.stl" />
+      </geometry>
+    </collision>
+    <visual name="finger_left_link_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_left_link_black.stl" />
+      </geometry>
+      <material name="panthera_black" />
+    </visual>
+    <collision name="finger_left_link_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_left_link_black.stl" />
+      </geometry>
+    </collision>
+    <visual name="finger_left_link_white">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_left_link_white.stl" />
+      </geometry>
+      <material name="panthera_white" />
+    </visual>
+    <collision name="finger_left_link_white">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_left_link_white.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="finger_right_link">
+    <visual name="finger_right_link_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_right_link_silver.stl" />
+      </geometry>
+      <material name="panthera_silver" />
+    </visual>
+    <collision name="finger_right_link_silver">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_right_link_silver.stl" />
+      </geometry>
+    </collision>
+    <visual name="finger_right_link_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_right_link_black.stl" />
+      </geometry>
+      <material name="panthera_black" />
+    </visual>
+    <collision name="finger_right_link_black">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_right_link_black.stl" />
+      </geometry>
+    </collision>
+    <visual name="finger_right_link_white">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_right_link_white.stl" />
+      </geometry>
+      <material name="panthera_white" />
+    </visual>
+    <collision name="finger_right_link_white">
+      <geometry>
+        <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_right_link_white.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="tool_link" />
+  <link name="tcp_link" />
+  <joint name="joint1" type="revolute">
+    <origin xyz="0 -0.00049448 0.0584" rpy="0 0 0" />
+    <parent link="base_link" />
+    <child link="link1" />
+    <axis xyz="0 0 1" />
+    <limit lower="-2.4" upper="2.4" effort="21" velocity="1.0" />
+  </joint>
+  <joint name="joint2" type="revolute">
+    <origin xyz="0.018199 -0.0007812 0.0535" rpy="0 0 0" />
+    <parent link="link1" />
+    <child link="link2" />
+    <axis xyz="0 1 0" />
+    <limit lower="0.0" upper="3.2" effort="36" velocity="1.0" />
+  </joint>
+  <joint name="joint3" type="revolute">
+    <origin xyz="-0.26 0 0" rpy="0 0 0" />
+    <parent link="link2" />
+    <child link="link3" />
+    <axis xyz="0 -1 0" />
+    <limit lower="0.0" upper="4.0" effort="36" velocity="1.0" />
+  </joint>
+  <joint name="joint4" type="revolute">
+    <origin xyz="0.23 0 0.06" rpy="0 0 0" />
+    <parent link="link3" />
+    <child link="link4" />
+    <axis xyz="0 -1 0" />
+    <limit lower="-1.6" upper="1.6" effort="21" velocity="1.0" />
+  </joint>
+  <joint name="joint5" type="revolute">
+    <origin xyz="0.07 0 0.034989" rpy="0 0 0" />
+    <parent link="link4" />
+    <child link="link5" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-1.7" upper="1.7" effort="10" velocity="1.0" />
+  </joint>
+  <joint name="joint6" type="revolute">
+    <origin xyz="0.02332 0 -0.0375" rpy="0 0 0" />
+    <parent link="link5" />
+    <child link="link6" />
+    <axis xyz="1 0 0" />
+    <limit lower="-2.5" upper="2.5" effort="10" velocity="1.0" />
+  </joint>
+  <joint name="camera_joint" type="fixed">
+    <origin xyz="0.07632 -0.00035446 0.09256" rpy="0 0 0" />
+    <parent link="link6" />
+    <child link="camera_link" />
+  </joint>
+  <joint name="gripper_center_joint" type="fixed">
+    <parent link="link6" />
+    <child link="gripper_center" />
+    <origin xyz="0.165 0 0" rpy="0 0 0" />
+  </joint>
+  <joint name="finger_left" type="fixed">
+    <parent link="link6" />
+    <child link="finger_left_link" />
+    <origin xyz="0.165 0 0" rpy="0 0 0" />
+  </joint>
+  <joint name="finger_right" type="fixed">
+    <parent link="link6" />
+    <child link="finger_right_link" />
+    <origin xyz="0.165 0 0" rpy="0 0 0" />
+  </joint>
+  <joint name="tool_joint" type="fixed">
+    <parent link="link6" />
+    <child link="tool_link" />
+    <origin xyz="0.165 0 0" rpy="0 0 0" />
+  </joint>
+  <joint name="tcp_joint" type="fixed">
+    <parent link="tool_link" />
+    <child link="tcp_link" />
+    <origin xyz="0.00768081 0 0" rpy="0 0 0" />
+  </joint>
+</robot>

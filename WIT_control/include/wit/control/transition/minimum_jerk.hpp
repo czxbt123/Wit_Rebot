@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <vector>
 
 namespace wit::control {
@@ -29,6 +30,12 @@ class MinimumJerkTransition final {
       const std::vector<double>& target,
       const std::vector<double>& velocity_limits_rad_s,
       double minimum_duration_s = 0.0);
+  static double requiredDuration(
+      const std::vector<double>& start,
+      const std::vector<double>& target,
+      const std::vector<double>& velocity_limits_rad_s,
+      double minimum_duration_s,
+      std::optional<double> acceleration_limit_rad_s2);
 
  private:
   std::vector<double> start_;

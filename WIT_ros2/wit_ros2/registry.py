@@ -43,8 +43,21 @@ class ProductSpec:
         return tuple(package for values in self.package_roles.values() for package in values)
 
 
+def _product_configs() -> dict[str, tuple[Path, dict]]:
+    configs = {}
+    for path in sorted(CONFIG_ROOT.glob("*.yaml")):
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        key = data.get("product_id") if isinstance(data, dict) else None
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"{path} 缺少 product_id")
+        if key in configs:
+            raise ValueError(f"{configs[key][0]} 和 {path} 重复登记了 {key}")
+        configs[key] = (path, data)
+    return configs
+
+
 def available_products() -> tuple[str, ...]:
-    discovered = {path.stem for path in CONFIG_ROOT.glob("*.yaml")}
+    discovered = set(_product_configs())
     preferred = [item for item in PREFERRED_PRODUCTS if item in discovered]
     return tuple(preferred + sorted(discovered - set(preferred)))
 
@@ -59,8 +72,8 @@ def active_product_id() -> str:
         raise ValueError(f"{ACTIVE_CONFIG} 缺少 product")
     matches = [
         product_id
-        for product_id in available_products()
-        if load_product(product_id).config_product == config_product
+        for product_id, (_, config) in _product_configs().items()
+        if config["config_product"] == config_product
     ]
     if len(matches) != 1:
         choices = ", ".join(matches) or "无"
@@ -71,13 +84,11 @@ def active_product_id() -> str:
 
 
 def load_product(product_id: str) -> ProductSpec:
-    config_path = CONFIG_ROOT / f"{product_id}.yaml"
-    if not config_path.is_file():
-        choices = ", ".join(available_products()) or "无"
+    configs = _product_configs()
+    if product_id not in configs:
+        choices = ", ".join(configs) or "无"
         raise KeyError(f"未知产品 {product_id!r}；可选产品：{choices}")
-    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    if raw.get("product_id") != product_id:
-        raise ValueError(f"{config_path} 中的 product_id 与文件名不一致")
+    _, raw = configs[product_id]
     return ProductSpec(
         product_id=product_id,
         display_name=raw["display_name"],

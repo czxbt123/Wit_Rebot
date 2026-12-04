@@ -10,10 +10,10 @@
 - `<robot>/friction.yaml`：摩擦前馈
 - `<robot>/safety.yaml`：温度、速度和位置容差
 
-`dm/` 保存 DM 产品配置。当前 DM 产品尚未验证，厂商相关输出参数默认关闭；
+`Wit_Rebot_DM/` 保存 DM 产品配置。当前 DM 产品尚未验证，厂商相关输出参数默认关闭；
 完成逐轴验证后才能提交新的参数集。
 
-`panthera_ht/` 保存高擎产品控制器配置。MIT 增益和完整重力比例来自官方
+`Wit_Rebot_HT/` 保存高擎产品控制器配置。MIT 增益和完整重力比例来自官方
 ROS2 `hardware_moveit_rviz_mit.launch.py`，已写入生效数组；`vendor_reference`
 同时保留来源，便于上游升级时审计。零位、方向和退出策略仍属于本机标定，不能由
 厂家控制增益替代。

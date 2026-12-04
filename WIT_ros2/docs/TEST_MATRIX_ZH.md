@@ -50,7 +50,7 @@ cd /home/baitian/WIT_rebot
 
 # 结构、模型和硬件边界
 miniforge3/envs/wit-rebot/bin/python -m pytest -q \
-  WIT_ros2/tests WIT_pinocchio/tests/python/test_panthera_urdf.py
+  WIT_ros2/tests WIT_pinocchio/tests/python/test_Wit_Rebot_HT_urdf.py
 
 # 构建 Panthera ROS2 工作区
 source /opt/ros/humble/setup.bash
@@ -58,5 +58,5 @@ PYTHONPATH="$PWD/WIT_ros2${PYTHONPATH:+:$PYTHONPATH}" \
   python3 -m wit_ros2 build --product panthera_ht_rebot_v1
 
 # MockSystem；不连接真机
-./WIT_ros2/scripts/panthera_ht.sh moveit
+./WIT_ros2/scripts/Wit_Rebot_HT.sh moveit
 ```

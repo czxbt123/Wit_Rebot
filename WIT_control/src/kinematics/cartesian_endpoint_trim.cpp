@@ -54,6 +54,26 @@ const std::vector<double>& CartesianEndpointTrim::trim() const noexcept
   return trim_;
 }
 
+void CartesianEndpointTrim::limitTrimToCommandBounds(
+    const std::vector<double>& base_command,
+    const std::vector<double>& lower_position_limits,
+    const std::vector<double>& upper_position_limits)
+{
+  const auto axes = trim_.size();
+  if (base_command.size() != axes || lower_position_limits.size() != axes ||
+      upper_position_limits.size() != axes)
+  {
+    throw std::invalid_argument("tracking command limits axis layout mismatch");
+  }
+  for (std::size_t index = 0; index < axes; ++index)
+  {
+    // A base already in saturation can still be pulled toward the legal range.
+    const auto minimum = std::min(0.0, lower_position_limits[index] - base_command[index]);
+    const auto maximum = std::max(0.0, upper_position_limits[index] - base_command[index]);
+    trim_[index] = std::clamp(trim_[index], minimum, maximum);
+  }
+}
+
 void CartesianEndpointTrim::applySelectedDelta(
     const std::vector<double>& nominal_target,
     const std::vector<double>& delta,

@@ -37,24 +37,24 @@ PYTHONPATH=WIT_mujoco python3 -m wit_mujoco serve \
 cd /path/to/WIT_rebot
 
 # Home姿态
-PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/01_home_pose.py
+PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/01_Wit_rebot_home_pose.py
 
 # 单关节测试
-PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/02_single_joint_step.py \
+PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/02_Wit_rebot_single_joint_step.py \
   --joint joint2 --target 0.4
 
 # 正弦运动
-PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/03_joint_sine.py \
+PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/03_Wit_rebot_joint_sine.py \
   --joint joint1 --amplitude 0.3 --frequency 0.2
 
 # 多点关节轨迹
-PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/04_joint_sequence.py
+PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/04_Wit_rebot_joint_sequence.py
 
 # 重力补偿对比
-PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/05_gravity_compensation.py
+PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/05_Wit_rebot_gravity_compensation.py
 
 # 方块接触测试
-PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/06_contact_test.py
+PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/06_Wit_rebot_contact_test.py
 ```
 
 脚本会自动识别当前服务中的电机版本。可增加 `--product dm_rebot_v1` 或 `--product panthera_ht_rebot_v1` 进行强制核对，防止连接到错误版本。
@@ -63,11 +63,11 @@ PYTHONPATH=WIT_mujoco python3 WIT_mujoco/examples/actions/06_contact_test.py
 
 | 文件 | 功能 |
 |---|---|
-| `01_home_pose.py` | 平滑移动到对应产品的Home姿态 |
-| `02_single_joint_step.py` | 单关节目标位置测试 |
-| `03_joint_sine.py` | 单关节连续正弦运动 |
-| `04_joint_sequence.py` | 执行YAML多点关节轨迹 |
-| `05_gravity_compensation.py` | 在同一仿真中对比有无重力补偿 |
-| `06_contact_test.py` | 释放红色方块并验证工作台接触 |
+| `01_Wit_rebot_home_pose.py` | 平滑移动到对应产品的Home姿态 |
+| `02_Wit_rebot_single_joint_step.py` | 单关节目标位置测试 |
+| `03_Wit_rebot_joint_sine.py` | 单关节连续正弦运动 |
+| `04_Wit_rebot_joint_sequence.py` | 执行YAML多点关节轨迹 |
+| `05_Wit_rebot_gravity_compensation.py` | 在同一仿真中对比有无重力补偿 |
+| `06_Wit_rebot_contact_test.py` | 释放红色方块并验证工作台接触 |
 
 动作参数位于 `WIT_mujoco/config/actions/`。通信只使用Python标准库TCP，并且默认只绑定回环地址，不访问真实硬件。
