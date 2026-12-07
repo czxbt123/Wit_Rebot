@@ -61,6 +61,18 @@ def collect_checks(repository_root: Path, target: str = "all") -> tuple[Check, .
         "缺少 wit-rebot 环境；请先按教程创建环境",
     )
 
+    camera_submodules = (
+        root / "WIT_vision/camera/geminiproplus/vendor/OrbbecSDK/CMakeLists.txt",
+        root / "WIT_vision/camera/geminiproplus/vendor/pyorbbecsdk/setup.py",
+    )
+    record(
+        all(path.is_file() for path in camera_submodules),
+        "相机 SDK 子模块",
+        "OrbbecSDK 与 pyorbbecsdk 已检出",
+        "未完整检出；运行 git submodule update --init --recursive",
+        optional=True,
+    )
+
     if target in {"all", "ros2", "gazebo", "mujoco", "isaac"}:
         ros_setup = Path("/opt/ros/humble/setup.bash")
         record(ros_setup.is_file(), "ROS 2 Humble", str(ros_setup), "未安装 /opt/ros/humble")

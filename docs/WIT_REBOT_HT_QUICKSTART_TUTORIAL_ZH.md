@@ -30,9 +30,8 @@ MoveIt / Demo / Web / Vision
 ## 2. 获取代码和环境检查
 
 ```bash
-git clone https://github.com/czxbt123/czx.git WIT_rebot
+git clone --recurse-submodules https://github.com/czxbt123/Wit_Rebot.git
 cd WIT_rebot
-git switch czx_vision
 
 python WIT_ros2/run.py doctor
 ```
@@ -169,6 +168,7 @@ python WIT_ros2/run.py runtime
 |---|---|
 | `ModuleNotFoundError: mujoco` | 使用 `python WIT_ros2/run.py mujoco`；不要从 base Python 直接运行模块 |
 | 缺少 ROS 包 | 运行安装脚本，再执行 `doctor` 和 `build` |
+| Orbbec SDK 子模块缺失 | 运行 `git submodule update --init --recursive` |
 | 8765/9765/9766/9767 被占用 | 正常关闭旧进程，重新运行 `doctor` |
 | Gazebo/Isaac 有画面但 MoveIt 不动 | 查看 `/diagnostics` 和控制器 action 是否存在 |
 | 真机启动后立即退出 | 检查电源、串口权限、活动产品和 `witd` 日志 |

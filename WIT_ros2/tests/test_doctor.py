@@ -17,3 +17,11 @@ def test_all_treats_optional_simulators_as_warnings(tmp_path: Path) -> None:
 
     optional = {check.name: check.level for check in checks if check.name in {"MuJoCo", "Gazebo", "Isaac Sim"}}
     assert all(level in {"OK", "WARN"} for level in optional.values())
+
+
+def test_camera_submodules_are_optional_but_actionable(tmp_path: Path) -> None:
+    checks = collect_checks(tmp_path, "all")
+    camera = next(check for check in checks if check.name == "相机 SDK 子模块")
+
+    assert camera.level == "WARN"
+    assert "git submodule update --init --recursive" in camera.detail
