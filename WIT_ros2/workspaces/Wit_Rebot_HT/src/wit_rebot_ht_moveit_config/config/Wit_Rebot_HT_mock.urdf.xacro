@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="wit_rebot_ht_description">
+    <xacro:arg name="initial_positions_file" default="initial_positions.yaml" />
+    <xacro:include filename="$(find wit_description_ros)/urdf/Wit_Rebot_HT.xacro" />
+
+    <xacro:include filename="Wit_Rebot_HT_mock.ros2_control.xacro" />
+
+
+    <xacro:wit_rebot_ht_description_ros2_control
+        name="FakeSystem"
+        initial_positions_file="$(arg initial_positions_file)"/>
+
+</robot>

@@ -87,6 +87,13 @@ def show_frame_axes(
         node = viz.meshcat[f"coordinate_frames/{name}"]
         node.set_object(mcg.triad(scale=float(axis_length)))
         node.set_transform(pose.homogeneous)
+        if name == "tcp_link":
+            origin = viz.meshcat[f"coordinate_frame_origins/{name}"]
+            origin.set_object(
+                mcg.Sphere(max(0.0025, float(axis_length) * 0.10)),
+                mcg.MeshLambertMaterial(color=0x00D9FF),
+            )
+            origin.set_transform(pose.homogeneous)
 
 
 def parse_args() -> argparse.Namespace:
@@ -117,13 +124,17 @@ def main() -> None:
     print("加载机械臂和坐标系查看器...")
     viz = Visualizer()
     n_arm = get_arm_joint_count(viz.model)
-    frame_names = DEFAULT_FRAMES + (GRIPPER_FRAMES if args.include_gripper else ())
+    frame_names = (
+        DEFAULT_FRAMES
+        + (GRIPPER_FRAMES if args.include_gripper else ())
+    )
     q = pin.neutral(viz.model)
     viz.update(q)
     show_frame_axes(viz, q, frame_names, axis_length=args.axis_length)
 
     print("坐标轴颜色: 红色=+X，绿色=+Y，蓝色=+Z")
     print("显示坐标系: base_link、joint1～joint6、tcp_link")
+    print("末端原点标记: 青色=tcp_link")
     if args.include_gripper:
         print("夹爪坐标系: finger_left、finger_right")
     print(

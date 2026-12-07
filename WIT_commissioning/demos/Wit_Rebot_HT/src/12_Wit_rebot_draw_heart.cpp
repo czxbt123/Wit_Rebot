@@ -2,5 +2,5 @@
 
 int main(int argc, char ** argv)
 {
-  return panthera_shape_drawing::run(argc, argv, "heart");
+  return wit_rebot_ht_shape_drawing::run(argc, argv, "heart");
 }

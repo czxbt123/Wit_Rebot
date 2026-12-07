@@ -3,8 +3,8 @@
 ## 1. 模块定位
 
 `WIT_isaac_sim` 是独立的 Isaac Sim/PhysX 后端。它负责装载产品 USD、创建共享工作台、
-配置 Articulation 驱动、接收 UDP 关节目标并返回实测状态，同时提供关节轨迹和本地 FK/IK
-客户端。它不启动 ROS2，也不访问真机。
+配置 Articulation 驱动、向 `witd` 提供统一的 `WIT_SIMULATOR/1` 电机后端，同时保留
+旧 UDP 工具接口用于资产调试。它不直接拥有 ROS2 控制权，也不访问真机。
 
 ## 2. 目录职责
 
@@ -40,7 +40,7 @@ python -m wit_isaac_sim run
   → SimulationApp + World
   → 地面/灯光 + 产品 USD + SingleArticulation
   → 校验 USD DOF、规范 URDF 关节限位和符号映射
-  → UDP 接收循环
+  → WIT_SIMULATOR/1 TCP 电机桥 + 兼容 UDP 接收循环
 ```
 
 共享配置默认物理频率 240 Hz、渲染频率 60 Hz、米制场景并按实时节奏运行。
@@ -48,14 +48,15 @@ python -m wit_isaac_sim run
 ## 4. 控制链路
 
 ```text
-CLI 控制命令
-  → control_client 最小加加速度采样（默认 100 Hz）
-  → UDP 127.0.0.1:5005 JointCommand
-  → receiver 丢弃同一 source 的过期 sequence
-  → 坐标符号转换、URDF 限位裁剪、夹爪联动
-  → PhysX ArticulationAction 或 mirror 直接写状态
-  → StateRequest
-  → UDP 127.0.0.1:5006 StateResponse
+MoveIt / ROS2 demo
+  → wit_runtime_ros2_control → WIT_RPC → witd
+  → WIT_SIMULATOR/1 tcp://127.0.0.1:9767
+  → MIT / POS_VEL / velocity 电机语义
+  → 坐标符号转换、力矩限幅、夹爪联动
+  → PhysX ArticulationAction
+
+旧的 `control_client -> UDP 5005/5006` 链路仅保留作 USD、FK/IK 和镜像调试工具，
+不再作为跨仿真器生产控制入口。
 ```
 
 协议 version 为 1，关节命令固定包含六轴。状态响应包含六轴位置、速度、逻辑夹爪开度、
@@ -82,4 +83,4 @@ Jacobian 解算，并对每步和最终结果执行关节限位裁剪。
 - 本目录没有 ROS 节点、MoveIt、ros2_control 或真机驱动。
 - UDP 默认只使用回环地址；5005 是命令/状态请求端口，5006 是反馈端口。
 - 同一时刻只应运行一个产品 receiver 和一个占用反馈端口的 CLI 客户端。
-- Isaac、MuJoCo 和 ROS2 是三条独立执行链路，共享的是规范描述和产品命名，不共享控制服务。
+- Isaac、MuJoCo、Gazebo 和实机统一由 `witd` 提供控制服务；后端只负责物理和电机反馈。

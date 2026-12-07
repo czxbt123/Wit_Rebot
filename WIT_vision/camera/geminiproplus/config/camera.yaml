@@ -22,14 +22,44 @@ streams:
     format: Y11
 
 # The legacy OpenNI firmware can report auto-exposure enabled while leaving the
-# RGB sensor at its very dark factory value (157/0).  Fixed controls make both
-# YOLO segmentation and hand-eye capture reproducible under the current bench
-# lighting.  Re-tune these values if the illumination changes substantially.
+# RGB sensor at its very dark factory value (157/0).  Exposure 157 is about
+# 15.7 ms and visibly beats against 50 Hz room lighting.  The measured 200/0
+# setting integrates two 100 Hz light half-cycles and reduced frame-brightness
+# standard deviation from 1.863 to 0.030 under the current bench lighting.
+# Exposure remains exactly 200 (20 ms) to integrate complete 100 Hz light
+# cycles. Gain is fixed as well so POS_VEL and MIT capture use the same
+# brightness. Keep white balance automatic: the legacy OpenNI firmware keeps
+# reporting 4600 K, but it still adjusts hidden RGB gains. Disabling AWB at the
+# same reported value produces a strong cyan cast. The automatic appearance was
+# confirmed against the live bench image on 2026-12-05.
 color_controls:
   auto_exposure: false
-  exposure: 157
-  gain: 0
+  exposure: 200
+  gain: 20
+  # UVC/Orbbec convention: 1=50 Hz, 2=60 Hz.
+  power_line_frequency: 1
   auto_white_balance: true
+
+# Gemini Pro Plus/OpenNI may power up with the emitter disabled or with LDP
+# (near-distance laser protection) enabled.  Either state can publish a valid
+# depth frame whose every pixel is zero.  The vendor's application note for
+# this camera requires the emitter on and LDP off for close-range RGB-D use.
+depth_controls:
+  laser_enabled: true
+  ldp_enabled: false
+
+brightness_tuning:
+  # Retained as an optional commissioning tool, but disabled for production
+  # hand-eye comparison. Fixed color_controls above are applied on startup.
+  enabled: false
+  target_gray_mean: 95.0
+  tolerance: 4.0
+  gain_min: 0
+  gain_max: 70
+  adjustment_interval_frames: 8
+  maximum_gain_step: 5
+  stable_frames: 12
+  lock_white_balance: true
 
 alignment:
   mode: disable
@@ -39,4 +69,7 @@ capture:
   timeout_ms: 1000
   min_depth_mm: 100
   max_depth_mm: 5000
+  # Reject transient blank depth frames before they can be paired with a YOLO
+  # mask. A healthy 1280x800 frame currently contains roughly 450k valid pixels.
+  min_valid_depth_pixels: 10000
 

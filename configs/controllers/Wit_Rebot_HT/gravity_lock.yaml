@@ -1,5 +1,5 @@
 schema_version: 1
-profile: PANTHERA_HT_V1
+profile: WIT_REBOT_HT_V1
 controller: gravity_velocity_lock
 validated: false
 validation_scope: upstream_rebot_velocity_lock_reference_software_only

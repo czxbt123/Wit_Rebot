@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<mujoco model="Panthera-HT-2">
+<mujoco model="Wit_Rebot_HT">
   <compiler angle="radian" />
   <asset>
     <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072" />
@@ -91,7 +91,7 @@
               <geom type="mesh" mesh="link4_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
               <geom type="mesh" mesh="link4_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
             </body>
-            <inertial pos="0.11227 0.0014817 0.046256" mass="0.42785" fullinertia="0.00061339 0.0053862 0.005329 -1.439e-05 -0.00070321 -1.404e-05" />
+            <inertial pos="0.16343103 -0.00164646 0.05337427" mass="0.66917784" fullinertia="0.00061339 0.00538615 0.00532976 -0.00001439 -0.00070321 -0.00001404" />
             <geom type="mesh" mesh="link3_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
             <geom type="mesh" mesh="link3_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
             <geom type="mesh" mesh="link3_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
@@ -115,7 +115,7 @@
         <geom type="mesh" mesh="link1_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
         <geom type="mesh" mesh="link1_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
       </body>
-      <inertial pos="1.7484e-05 -0.00030745 0.0075661" mass="0.37792" fullinertia="0.0005722 0.00058144 0.0011476 -2.2507e-07 7.3426e-09 -2.1122e-08" />
+      <inertial pos="0.00005789 -0.00015938 0.02298649" mass="0.62922454" fullinertia="0.00061305 0.00063876 0.00075650 -0.00000132 0.00000169 -0.00000021" />
       <geom type="mesh" mesh="base_link_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
       <geom type="mesh" mesh="base_link_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
       <geom type="mesh" mesh="base_cover_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
@@ -137,12 +137,15 @@
     <motor name="joint4_torque" joint="joint4" gear="1" ctrllimited="true" ctrlrange="-21 21" />
     <motor name="joint5_torque" joint="joint5" gear="1" ctrllimited="true" ctrlrange="-10 10" />
     <motor name="joint6_torque" joint="joint6" gear="1" ctrllimited="true" ctrlrange="-10 10" />
-    <position name="gripper_position" joint="L_finger_joint" kp="400" ctrllimited="true" ctrlrange="0 0.04" forcelimited="true" forcerange="-100 100" />
+    <!-- Match the real J7's bounded inner servo.  The derivative term prevents
+         the light finger bodies from reporting an impossible velocity spike
+         when a new slowly-ramped motor target starts. -->
+    <position name="gripper_position" joint="L_finger_joint" kp="400" kv="12" ctrllimited="true" ctrlrange="0 0.04" forcelimited="true" forcerange="-100 100" />
   </actuator>
   <equality>
     <joint name="gripper_mimic" joint1="R_finger_joint" joint2="L_finger_joint" polycoef="0 1 0 0 0" solref="0.002 1" />
   </equality>
   <keyframe>
-    <key name="home" qpos="0.27 0.12 0.055 0.97629611 0 0 0.21643914 0.37 -0.04 0.048 0.95371602 0 0 -0.30070875 0.25 -0.14 0.065 0.84339085 0 0 0.53730054 0 0 0 0 0 0 0.04 0.04" />
+    <key name="home" qpos="0.27 0.12 0.017 0.97629611 0 0 0.21643914 0.37 -0.04 0.010 0.95371602 0 0 -0.30070875 0.25 -0.14 0.027 0.84339085 0 0 0.53730054 0 0 0 0 0 0 0.04 0.04" />
   </keyframe>
 </mujoco>

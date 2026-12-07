@@ -1,8 +1,8 @@
 schema_version: 1
-robot_model: PANTHERA_HT_V1
+robot_model: WIT_REBOT_HT_V1
 protocol: HIGH_TORQUE_native
 
-# 高擎 Panthera-HT 六轴机械臂加 J7 夹爪。
+# Wit_Rebot_HT 六轴机械臂加 J7 夹爪；关节电机来自高擎 Panthera-HT。
 # 型号、ID、机械限位和额定力矩来自官方 SDK/Host；validated=false 的字段
 # 在方向、零位和夹爪传动完成实机确认前不得自动使能。
 description:
@@ -16,6 +16,11 @@ description:
     motor_joint: joint7
     motor_closed: 0.0
     motor_open: 2.0
+    # 2026-12-05 soft-banana grasp: physical contact repeatedly occurred at
+    # J7=0.564 rad and 0.247 N·m, about 0.10 rad before the nominal
+    # width-to-angle estimate. Keep a conservative 0.12 rad lead while the
+    # independent velocity, torque and 0.12 s persistence gates remain active.
+    contact_detection_lead_rad: 0.12
     # 官方 ROS2 初值；实际指尖行程需要本机标定后才能用于抓取规划。
     gripper_rad_to_m_reference: 0.01
 

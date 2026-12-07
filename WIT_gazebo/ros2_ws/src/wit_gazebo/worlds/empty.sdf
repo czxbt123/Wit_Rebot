@@ -1,0 +1,109 @@
+<?xml version="1.0"?>
+<!-- Fortress-compatible world adapted from the official HT Humble package. -->
+<sdf version="1.6">
+  <world name="wit_workcell">
+    <!-- Keep the world self-contained.  The binary ROS installation does not
+         necessarily ship the classic model://sun and model://ground_plane
+         database used by the upstream HT example. -->
+    <light name="sun" type="directional">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.8 0.8 0.8 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <attenuation>
+        <range>1000</range>
+        <constant>0.9</constant>
+        <linear>0.01</linear>
+        <quadratic>0.001</quadratic>
+      </attenuation>
+      <direction>-0.5 0.1 -0.9</direction>
+    </light>
+    <model name="ground_plane">
+      <static>true</static>
+      <pose>0 0 -0.04 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><plane><normal>0 0 1</normal><size>100 100</size></plane></geometry>
+          <surface>
+            <friction><ode><mu>0.8</mu><mu2>0.8</mu2></ode></friction>
+          </surface>
+        </collision>
+        <visual name="visual">
+          <geometry><plane><normal>0 0 1</normal><size>100 100</size></plane></geometry>
+          <material>
+            <ambient>0.55 0.55 0.55 1</ambient>
+            <diffuse>0.65 0.65 0.65 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="task_table">
+      <static>true</static>
+      <pose>0.42 0 -0.023 0 0 0</pose>
+      <link name="table_link">
+        <collision name="table_collision">
+          <geometry><box><size>0.60 0.52 0.03</size></box></geometry>
+          <surface>
+            <friction><ode><mu>2.0</mu><mu2>2.0</mu2></ode></friction>
+          </surface>
+        </collision>
+        <visual name="table_visual">
+          <geometry><box><size>0.60 0.52 0.03</size></box></geometry>
+          <material>
+            <ambient>0.88 0.90 0.92 1</ambient>
+            <diffuse>0.96 0.97 0.98 1</diffuse>
+          </material>
+        </visual>
+        <visual name="wit_blue_front_edge">
+          <pose>0 -0.258 0.002 0 0 0</pose>
+          <geometry><box><size>0.60 0.004 0.034</size></box></geometry>
+          <material><ambient>0.13 0.42 0.70 1</ambient><diffuse>0.13 0.42 0.70 1</diffuse></material>
+        </visual>
+        <visual name="table_logo">
+          <pose>0 0 0.0152 0 0 0</pose>
+          <geometry><plane><normal>0 0 1</normal><size>0.12 0.12</size></plane></geometry>
+          <material>
+            <pbr><metal>
+              <albedo_map>file://Wit_Rebot_logo_no_tagline.png</albedo_map>
+              <metalness>0.0</metalness>
+              <roughness>0.75</roughness>
+            </metal></pbr>
+          </material>
+        </visual>
+        <!-- Workcell map: three visual-only destination zones. -->
+        <visual name="map_zone_left">
+          <pose>-0.13 -0.13 0.016 0 0 0</pose>
+          <geometry><box><size>0.11 0.10 0.001</size></box></geometry>
+          <material><ambient>0.13 0.42 0.70 0.30</ambient><diffuse>0.13 0.42 0.70 0.30</diffuse></material>
+        </visual>
+        <visual name="map_zone_middle">
+          <pose>-0.13 0 0.016 0 0 0</pose>
+          <geometry><box><size>0.11 0.10 0.001</size></box></geometry>
+          <material><ambient>0.98 0.78 0.05 0.30</ambient><diffuse>0.98 0.78 0.05 0.30</diffuse></material>
+        </visual>
+        <visual name="map_zone_right">
+          <pose>-0.13 0.13 0.016 0 0 0</pose>
+          <geometry><box><size>0.11 0.10 0.001</size></box></geometry>
+          <material><ambient>0.16 0.66 0.46 0.30</ambient><diffuse>0.16 0.66 0.46 0.30</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <physics name="default_physics" default="0" type="ode">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1</real_time_factor>
+      <real_time_update_rate>1000</real_time_update_rate>
+    </physics>
+    <scene>
+      <ambient>0.4 0.4 0.4 1</ambient>
+      <background>0.7 0.7 0.7 1</background>
+      <shadows>true</shadows>
+    </scene>
+    <gui fullscreen="false">
+      <camera name="user_camera">
+        <pose>1.4 -1.4 0.9 0 0.25 2.35</pose>
+        <view_controller>orbit</view_controller>
+      </camera>
+    </gui>
+  </world>
+</sdf>

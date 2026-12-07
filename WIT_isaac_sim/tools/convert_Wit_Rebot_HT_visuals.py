@@ -1,4 +1,4 @@
-"""Build the Panthera-HT Isaac articulation from the project's MJCF and CAD meshes.
+"""Build the Wit_Rebot_HT Isaac articulation from the project's MJCF and CAD meshes.
 
 Run with Python, NumPy and OpenUSD (pxr). No Isaac application or GPU is needed.
 """
@@ -43,7 +43,7 @@ def build():
     stage = Usd.Stage.CreateNew(str(output))
     UsdGeom.SetStageMetersPerUnit(stage, 1)
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
-    root = UsdGeom.Xform.Define(stage, "/Panthera").GetPrim()
+    root = UsdGeom.Xform.Define(stage, "/Wit_Rebot_HT").GetPrim()
     stage.SetDefaultPrim(root)
     UsdPhysics.ArticulationRootAPI.Apply(root)
     scene = ET.parse(SCENE)

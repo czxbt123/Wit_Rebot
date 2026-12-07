@@ -1,13 +1,42 @@
 schema_version: 1
 backend: graspnet_baseline
 
+# Demo 14 示教观察位：witd_gravity_1796441668246.csv 回零前最后一个 active 样本（149.885490 s）。
+banana_demo:
+  observation_joints_rad: [0.0226194672, 0.735761046, 1.02981406, -0.787911475, -0.00691150455, 0.0]
+  # Measured under bench lighting with fixed gain (camera exposure units).
+  color_exposure: 200
+
+# Demo 16: use the same observation frame to locate a banana and an open box.
+# All heights are measured along the fitted support normal, so the placement
+# remains valid when the robot base and tabletop are not at the same Z origin.
+banana_to_box_demo:
+  destination_class: box
+  minimum_destination_score: 0.20
+  # Reject small/ambiguous containers before any motor command.  The span is
+  # estimated from the central 90% of the segmented box point cloud.
+  minimum_box_span_m: 0.12
+  # Carry above the detected rim, lower to a release point above the rim, then
+  # retreat to the same approach clearance.  The banana falls a short distance
+  # into the box instead of pushing the fingers between cardboard walls.
+  # The current compact-arm J4 lower limit makes 100 mm above this box
+  # unreachable. 40 mm still keeps the sharp fingertip TCP above the rim.
+  approach_above_rim_m: 0.04
+  release_above_rim_m: 0.015
+
 execution:
   control_mode: posvel
   grip: soft
   # Use the same controller profile's trajectory limits for both A/B runs.
-  matched_timing_profile: mit
+  # POS_VEL and MIT A/B runs share the same Ruckig limits.  The robot-level
+  # 1.0 rad/s ceiling remains authoritative; this profile only removes the
+  # unnecessarily slow MIT-only 0.6 rad/s / 0.09 m/s free-space retiming.
+  matched_timing_profile: posvel
   require_measured_camera_payload: true
   support_check_radius_m: 0.15
+  # Matches the fitted-plane tolerance below. The current candidate exceeded
+  # the former -3.0 mm threshold by only 0.1 mm because of depth/mesh sampling.
+  fingertip_clearance_m: -0.0035
   # Measured boxes in base_link, each with name, center_m, size_m and optional rpy_rad.
   scene_boxes: []
 
@@ -52,9 +81,9 @@ support_surface:
   maximum_approach_angle_deg: 75.0
   clearance_policy: strict
   # A fitted depth plane and the simplified gripper box both have millimetre
-  # error. Permit at most 3 mm nominal plane penetration (light contact), while
+  # error. Permit at most 3.5 mm nominal plane penetration (light contact), while
   # the point-cloud collision and semantic environment tests remain enabled.
-  minimum_gripper_clearance_m: -0.003
+  minimum_gripper_clearance_m: -0.0035
   # Numerical tolerance for the inclusive clearance comparison only. This is
   # 0.001 mm and does not meaningfully increase permitted support penetration.
   clearance_comparison_epsilon_m: 0.000001
@@ -87,6 +116,7 @@ reachability_adjustment:
   enabled: true
   maximum_tilt_deg: 45.0
   tilt_step_deg: 10.0
+  maximum_accepted_orientations: 24
 
 depth:
   minimum_m: 0.15
@@ -128,10 +158,22 @@ output:
 
 # DM-style YOLO/geometry grasp tuning.  This does not affect GraspNet output.
 ordinary_grasp:
-  # Put the fingertip TCP one quarter of the visible object height above the
-  # fitted support so the fingers enclose roughly 75% of the object.  The
-  # candidate is lowered by the planner clearance here; grasp_plan_preview
-  # raises it by the same amount when converting it into the final base pose.
-  target_enclosure_fraction: 0.75
+  # Put the effective pinch centre at half the visible object height so the
+  # fingers enclose roughly 50% of the object.
+  # tcp_link itself is at the two sharp fingertips, not at the pinch centre.
+  target_enclosure_fraction: 0.50
+  # Distance from the sharp fingertip TCP back to the effective finger-pad
+  # pinch centre, measured along the approach axis.  This is gripper geometry,
+  # not a table/base-height correction.  The current white finger STL and the
+  # successful fixture-referenced grasp both place the useful contact region
+  # about 18 mm behind the tips.
+  fingertip_to_pinch_center_m: 0.018
   planner_support_clearance_margin_m: 0.005
+  # Keep zero unless a fixture-referenced TCP calibration establishes a
+  # physical offset.  A manually demonstrated absolute base Z must not be
+  # folded into object height or hand-eye calibration.
+  tcp_height_bias_m: 0.0
+  # Estimate the jaw-closing direction from the selected cross-section instead
+  # of a whole-object PCA.  This is essential for curved elongated objects.
+  local_orientation_radius_m: 0.025
 

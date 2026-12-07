@@ -1,6 +1,6 @@
 schema_version: 1
-profile: PANTHERA_HT_V1
-calibration: panthera_ht_arm
+profile: WIT_REBOT_HT_V1
+calibration: wit_rebot_ht_arm
 
 # 安全占位值。每轴核对正方向、机械零位和编码器零位后才能改为 validated。
 validated: false

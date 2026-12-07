@@ -1,0 +1,155 @@
+#!/usr/bin/python3
+"""Wait for a localhost WIT simulator bridge, then replace with witd."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import socket
+import subprocess
+import time
+
+
+def _tcp_entries(port: int, state: str) -> int:
+    """Count Linux TCP sockets for a local port without opening a probe client."""
+    count = 0
+    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(path, encoding="ascii") as stream:
+                next(stream, None)
+                for line in stream:
+                    fields = line.split()
+                    if len(fields) < 4:
+                        continue
+                    local_port = int(fields[1].rsplit(":", 1)[1], 16)
+                    if local_port == port and fields[3] == state:
+                        count += 1
+        except (OSError, ValueError):
+            continue
+    return count
+
+
+def _command_port(command: list[str], option: str) -> int | None:
+    try:
+        value = int(command[command.index(option) + 1])
+    except (ValueError, IndexError):
+        return None
+    return value if 1 <= value <= 65535 else None
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", required=True, type=int)
+    parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument(
+        "--shutdown-grace",
+        type=float,
+        default=50.0,
+        help="allow ros2_control to request EXIT home before stopping witd",
+    )
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.host not in {"127.0.0.1", "localhost"}:
+        parser.error("only a localhost simulator bridge is allowed")
+    if (
+        not 1 <= args.port <= 65535
+        or args.timeout <= 0.0
+        or args.shutdown_grace <= 0.0
+    ):
+        parser.error("invalid bridge port or timeout")
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        parser.error("a command after -- is required")
+
+    deadline = time.monotonic() + args.timeout
+    while True:
+        try:
+            with socket.create_connection((args.host, args.port), timeout=0.5):
+                break
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise SystemExit(
+                    f"simulator bridge {args.host}:{args.port} was not ready "
+                    f"within {args.timeout:g} s"
+                )
+            time.sleep(0.1)
+    time.sleep(0.25)
+    # witd carries the Pinocchio/cmeel RUNPATH selected by the repository.
+    # Inheriting Humble's older Pinocchio/Coal ABI here can crash it at load.
+    environment = dict(os.environ)
+    environment.pop("LD_LIBRARY_PATH", None)
+
+    # Keep witd out of launch's process group.  On Ctrl+C launch signals all
+    # of its direct children at once; if witd died with ros2_control, the
+    # hardware plugin could not send its deliberate EXIT-home request.  This
+    # supervisor absorbs that first signal and lets the plugin close the RPC
+    # lease.  The timeout remains a final escape hatch if orderly shutdown is
+    # impossible.
+    child = subprocess.Popen(command, env=environment, start_new_session=True)
+    runtime_port = _command_port(command, "--rpc-port")
+    runtime_client_seen = False
+    shutdown_deadline: float | None = None
+    shutdown_started_at: float | None = None
+    client_gone_since: float | None = None
+
+    def request_shutdown(_signum, _frame) -> None:
+        nonlocal shutdown_deadline, shutdown_started_at
+        if shutdown_deadline is None:
+            shutdown_started_at = time.monotonic()
+            shutdown_deadline = shutdown_started_at + args.shutdown_grace
+
+    signal.signal(signal.SIGINT, request_shutdown)
+    signal.signal(signal.SIGTERM, request_shutdown)
+    forwarded = False
+    while child.poll() is None:
+        now = time.monotonic()
+        established = (
+            _tcp_entries(runtime_port, "01") if runtime_port is not None else 0
+        )
+        if established:
+            runtime_client_seen = True
+            client_gone_since = None
+        elif shutdown_deadline is not None and runtime_client_seen:
+            client_gone_since = client_gone_since or now
+
+        client_closed = (
+            shutdown_deadline is not None
+            and runtime_client_seen
+            and client_gone_since is not None
+            and now - client_gone_since >= 0.2
+        )
+        startup_never_connected = (
+            shutdown_deadline is not None
+            and not runtime_client_seen
+            and shutdown_started_at is not None
+            and now - shutdown_started_at >= 1.0
+        )
+        if shutdown_deadline is not None and (
+            client_closed or startup_never_connected or now >= shutdown_deadline
+        ):
+            os.killpg(child.pid, signal.SIGINT)
+            forwarded = True
+            break
+        time.sleep(0.05)
+    if forwarded:
+        try:
+            child.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGTERM)
+            try:
+                child.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+    # SIGINT is the expected end of a launch-managed runtime after the
+    # ros2_control hardware plugin has completed safe-home.  Do not report
+    # that orderly path as a crashed process to launch.
+    if shutdown_deadline is not None and child.returncode in {0, -signal.SIGINT}:
+        raise SystemExit(0)
+    raise SystemExit(child.returncode or 0)
+
+
+if __name__ == "__main__":
+    main()

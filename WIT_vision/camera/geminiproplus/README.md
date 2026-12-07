@@ -21,7 +21,7 @@ It intentionally uses Orbbec SDK v1, not v2.
 The SDK requires read/write access to the depth USB interface. Run:
 
 ```bash
-cd /home/baitian/WIT_rebot
+cd "$(git rev-parse --show-toplevel)"
 sudo WIT_vision/camera/geminiproplus/Wit_Rebot_install_udev.sh
 ```
 
@@ -31,7 +31,7 @@ Reconnect the camera after installation. Do not run capture programs with
 ## Commands
 
 ```bash
-cd /home/baitian/WIT_rebot/WIT_vision/camera/geminiproplus
+cd "$(git rev-parse --show-toplevel)/WIT_vision/camera/geminiproplus"
 
 ./Wit_Rebot_run.sh tools/Wit_Rebot_device_info.py
 ./Wit_Rebot_run.sh tools/Wit_Rebot_rgbd_preview.py --view rgbd
@@ -83,7 +83,7 @@ ChArUco board using `DICT_5X5_1000`, with 15 mm squares and 11.25 mm markers.
 Run the workflow in this order:
 
 ```bash
-cd /home/baitian/WIT_rebot/WIT_vision/camera/geminiproplus
+cd "$(git rev-parse --show-toplevel)/WIT_vision/camera/geminiproplus"
 
 # 1. Save SDK depth intrinsics and depth-to-color factory extrinsics.
 ./Wit_Rebot_run.sh tools/Wit_Rebot_export_factory_calibration.py
@@ -139,7 +139,7 @@ RESULT=calibration/Wit_Rebot_HT_hand_eye.yaml
 Run the reusable algorithm tests after changing calibration or transform code:
 
 ```bash
-cd /home/baitian/WIT_rebot
+cd "$(git rev-parse --show-toplevel)"
 PYTHONPATH=WIT_vision:WIT_pinocchio \
   WIT_vision/camera/geminiproplus/env/bin/python \
   -m unittest discover -s WIT_vision/tests -v

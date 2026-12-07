@@ -11,6 +11,8 @@ import sys
 from .registry import (
     COMMON_PACKAGES,
     COMMON_WORKSPACE,
+    SIMULATION_PACKAGES,
+    SIMULATION_WORKSPACE,
     ProductSpec,
     REPOSITORY_ROOT,
     active_product_id,
@@ -18,11 +20,21 @@ from .registry import (
     load_product,
     validate_common_workspace,
     validate_product,
+    validate_simulation_workspace,
 )
 
 
 ENTRYPOINT_REQUIRED_ROS_PACKAGES = {
     "display": ("joint_state_publisher", "joint_state_publisher_gui"),
+    "gazebo": (
+        "ros_gz_sim",
+        "gz_ros2_control",
+        "effort_controllers",
+        "position_controllers",
+    ),
+    "mujoco": ("controller_manager", "joint_state_broadcaster"),
+    "mujoco_twin": ("controller_manager", "joint_state_broadcaster"),
+    "isaac": ("controller_manager", "joint_state_broadcaster"),
 }
 
 
@@ -78,6 +90,9 @@ def command_list() -> int:
     print("common: 跨产品ROS集成工作区（非产品）")
     print(f"  workspace: {COMMON_WORKSPACE}")
     print(f"  packages: {', '.join(COMMON_PACKAGES)}")
+    print("simulation: 顶层仿真后端的ROS适配工作区")
+    print(f"  workspace: {SIMULATION_WORKSPACE}")
+    print(f"  packages: {', '.join(SIMULATION_PACKAGES)}")
     for product_id in available_products():
         product = load_product(product_id)
         print(f"{product.product_id}: {product.display_name}")
@@ -101,6 +116,14 @@ def command_validate(product_id: str) -> int:
             print(f"  - {error}")
     else:
         print(f"通过  common: {len(COMMON_PACKAGES)} 个ROS包")
+    simulation_errors = validate_simulation_workspace()
+    if simulation_errors:
+        failed = True
+        print("失败  simulation")
+        for error in simulation_errors:
+            print(f"  - {error}")
+    else:
+        print(f"通过  simulation: {len(SIMULATION_PACKAGES)} 个ROS包")
     for item in selected:
         product = load_product(item)
         errors = validate_product(product)
@@ -291,6 +314,9 @@ def _run_colcon(product_id: str, verb: str, packages: list[str] | None) -> int:
     common_errors = validate_common_workspace()
     if common_errors:
         raise RuntimeError("公共ROS工作区校验失败：\n" + "\n".join(common_errors))
+    simulation_errors = validate_simulation_workspace()
+    if simulation_errors:
+        raise RuntimeError("仿真ROS工作区校验失败：\n" + "\n".join(simulation_errors))
     common_command = ["colcon", verb]
     if verb == "build":
         common_command.extend(
@@ -332,6 +358,34 @@ def _run_colcon(product_id: str, verb: str, packages: list[str] | None) -> int:
             _restore_ros_pythonpath(environment), product.ros_distro
         )
 
+    simulation_command = ["colcon", verb]
+    if verb == "build":
+        simulation_command.extend(["--symlink-install"])
+    simulation_result = subprocess.run(
+        simulation_command,
+        cwd=SIMULATION_WORKSPACE,
+        env=environment,
+        check=False,
+    ).returncode
+    if simulation_result != 0:
+        return simulation_result
+    simulation_setup = SIMULATION_WORKSPACE / "install" / "setup.bash"
+    if simulation_setup.is_file():
+        dump = subprocess.run(
+            ["bash", "-c", f"source '{simulation_setup}' && env -0"],
+            env=environment,
+            check=True,
+            capture_output=True,
+        ).stdout
+        environment.update(
+            entry.decode().split("=", 1)
+            for entry in dump.split(b"\0")
+            if b"=" in entry
+        )
+        environment = _sanitize_ros_build_environment(
+            _restore_ros_pythonpath(environment), product.ros_distro
+        )
+
     command = ["colcon", verb]
     if verb == "build":
         command.extend(
@@ -356,8 +410,9 @@ def workspace_environment(product: ProductSpec) -> dict[str, str]:
     """Load a product's ROS environment for launchers and applications."""
     common_setup = COMMON_WORKSPACE / "install" / "setup.bash"
     product_setup = product.workspace / "install" / "setup.bash"
+    simulation_setup = SIMULATION_WORKSPACE / "install" / "setup.bash"
     environment = _environment_from_setups(
-        [_ros_setup(product.ros_distro), common_setup, product_setup]
+        [_ros_setup(product.ros_distro), common_setup, simulation_setup, product_setup]
     )
     if shutil.which("ros2", path=environment.get("PATH")) is None:
         raise RuntimeError(f"ROS2 {product.ros_distro} 环境中找不到 ros2")

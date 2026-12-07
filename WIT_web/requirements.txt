@@ -1,5 +1,0 @@
-fastapi>=0.115,<1
-uvicorn[standard]>=0.34,<1
-PyYAML>=6,<7
-pywebview>=6.2,<7; platform_system == "Windows"
-

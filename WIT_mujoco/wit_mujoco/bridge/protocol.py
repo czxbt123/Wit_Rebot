@@ -1,11 +1,11 @@
-"""WIT MuJoCo 本机桥接协议的稳定字段定义。"""
+"""WIT 仿真器本机电机桥接协议的稳定字段定义。"""
 
 from __future__ import annotations
 
 from typing import Any
 
 
-PROTOCOL_NAME = "WIT_MUJOCO/1"
+PROTOCOL_NAME = "WIT_SIMULATOR/1"
 SCHEMA_VERSION = 1
 
 
@@ -14,7 +14,7 @@ def require_schema(payload: dict[str, Any]) -> None:
     version = payload.get("schema_version", SCHEMA_VERSION)
     if version != SCHEMA_VERSION:
         raise ValueError(
-            f"不支持的 MuJoCo 桥接协议版本 {version!r}；当前版本为 {SCHEMA_VERSION}"
+            f"不支持的仿真器桥接协议版本 {version!r}；当前版本为 {SCHEMA_VERSION}"
         )
 
 
@@ -23,5 +23,5 @@ def require_product(payload: dict[str, Any], product_id: str) -> None:
     requested = payload.get("product_id")
     if requested is not None and requested != product_id:
         raise ValueError(
-            f"桥接请求产品 {requested!r} 与当前 MuJoCo 产品 {product_id!r} 不一致"
+            f"桥接请求产品 {requested!r} 与当前仿真产品 {product_id!r} 不一致"
         )

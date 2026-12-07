@@ -8,17 +8,43 @@ from pathlib import Path
 import subprocess
 import sys
 
-from WIT_ros2.wit_ros2.cli import workspace_environment
-from WIT_ros2.wit_ros2.registry import ProductSpec, active_product_id, load_product
-
-
 ROOT = Path(__file__).resolve().parents[2]
+PROJECT_PYTHON = ROOT / "miniforge3/envs/wit-rebot/bin/python"
+
+# Keep the short documented commands usable from a base/system shell.  These
+# wrappers need PyYAML to resolve the active product before they exec the ROS2
+# binary, but users should not have to activate Conda manually.
+if (
+    PROJECT_PYTHON.is_file()
+    and Path(sys.executable).resolve() != PROJECT_PYTHON.resolve()
+    and os.environ.get("WIT_MOVEIT_DEMO_BOOTSTRAPPED") != "1"
+):
+    environment = dict(os.environ)
+    environment["WIT_MOVEIT_DEMO_BOOTSTRAPPED"] = "1"
+    os.execve(
+        str(PROJECT_PYTHON),
+        [str(PROJECT_PYTHON), sys.argv[0], *sys.argv[1:]],
+        environment,
+    )
+
+from WIT_ros2.wit_ros2.cli import workspace_environment  # noqa: E402
+from WIT_ros2.wit_ros2.registry import (  # noqa: E402
+    ProductSpec,
+    active_product_id,
+    load_product,
+)
+
+
 DEMO_DIRECTORY = ROOT / "WIT_commissioning/demos/Wit_Rebot_HT"
 DEMOS = {
-    "panthera_ht_rebot_v1": {
+    "wit_rebot_ht_v1": {
         "10_Wit_rebot_cartesian_sine": ("11_run_cartesian_sine_trajectory", "笛卡尔正弦"),
         "12_Wit_rebot_draw_heart": ("14_run_draw_heart", "绘制爱心"),
         "13_Wit_rebot_draw_text": ("15_run_draw_text", "绘制文字"),
+        "14_Wit_rebot_pick_banana": ("pick_banana", "Gemini Pro Plus 识别与夹取香蕉"),
+        "16_Wit_rebot_pick_banana_to_box": (
+            "pick_banana_to_box", "Gemini Pro Plus 抓取香蕉并放入盒子"
+        ),
     },
 }
 
@@ -47,7 +73,7 @@ def demo_script(product_id: str, name: str) -> Path:
 def demo_command(
     target: str, ros_args: list[str], environment: dict[str, str]
 ) -> list[str]:
-    package = "panthera_moveit_commander"
+    package = "wit_rebot_ht_moveit_commander"
     prefix = subprocess.run(
         ["ros2", "pkg", "prefix", package],
         env=environment, capture_output=True, text=True, check=False,

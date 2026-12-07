@@ -1,5 +1,5 @@
 schema_version: 1
-profile: PANTHERA_HT_V1
+profile: WIT_REBOT_HT_V1
 controller: gravity_damped
 validated: true
 validation_scope: upstream_panthera_ht_host_gravity_and_impedance_damping

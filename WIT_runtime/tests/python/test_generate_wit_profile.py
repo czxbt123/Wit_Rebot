@@ -17,7 +17,7 @@ GENERATOR = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GENERATOR)
 
 
-def load_panthera_profiles() -> tuple[dict, ...]:
+def load_wit_rebot_ht_profiles() -> tuple[dict, ...]:
     return (
         GENERATOR.load_yaml(ROOT / "configs/robots/Wit_Rebot_HT_v1.yaml"),
         GENERATOR.load_yaml(ROOT / "configs/calibrations/Wit_Rebot_HT_arm.yaml"),
@@ -37,8 +37,8 @@ def load_panthera_profiles() -> tuple[dict, ...]:
     )
 
 
-def test_panthera_profile_generates_vendor_neutral_runtime_data() -> None:
-    profiles = load_panthera_profiles()
+def test_wit_rebot_ht_profile_generates_vendor_neutral_runtime_data() -> None:
+    profiles = load_wit_rebot_ht_profiles()
     output = GENERATOR.generate(*profiles)
 
     assert '"high_torque_sdk_serial"' in output
@@ -50,10 +50,10 @@ def test_panthera_profile_generates_vendor_neutral_runtime_data() -> None:
     assert '"3536_32"' in output
     assert "return {1, 2, 3, 4, 5, 6};" in output
     assert "JointPdExecution::drive_side" in output
-    assert "{8.0, 22.0, 22.0, 4.0, 4.0, 2.0}" in output
-    assert "{1.5, 2.4, 2.4, 0.7, 0.7, 0.4}" in output
-    assert "{-0.35, -0.5, -0.75, -0.06, -0.16, -0.14}" in output
-    assert "{0.45, 0.1, 1.0, 0.5, 0.18, 0.24}" in output
+    assert "{40.0, 60.0, 100.0, 18.0, 15.0, 15.0}" in output
+    assert "{3.0, 4.0, 5.0, 2.0, 0.2, 0.2}" in output
+    assert "{-0.333, -0.463, -0.745, -0.113, -0.166, -0.16}" in output
+    assert "{0.362, 0.204, 0.903, 0.473, 0.195, 0.255}" in output
     assert "{4.0, 10.0, 20.0, 6.0, 2.0, 1.0}" in output
     assert "{0.5, 0.5, 1.0, 0.6, 0.3, 0.3}" in output
     assert "config.kd = {0.5, 1.0, 1.0, 0.4, 0.4, 0.2};" in output
@@ -63,7 +63,7 @@ def test_panthera_profile_generates_vendor_neutral_runtime_data() -> None:
 
 
 def test_high_torque_motor_models_remain_strings() -> None:
-    robot = load_panthera_profiles()[0]
+    robot = load_wit_rebot_ht_profiles()[0]
 
     assert robot["joints"][0]["motor_model"] == "5047_36_2"
     assert robot["joints"][3]["motor_model"] == "5047_36_2"
@@ -71,7 +71,7 @@ def test_high_torque_motor_models_remain_strings() -> None:
 
 
 def test_unknown_transport_is_rejected() -> None:
-    profiles = list(load_panthera_profiles())
+    profiles = list(load_wit_rebot_ht_profiles())
     bad_deployment = copy.deepcopy(profiles[-1])
     bad_deployment["runtime"]["transport"]["type"] = "typo_transport"
     profiles[-1] = bad_deployment
@@ -81,7 +81,7 @@ def test_unknown_transport_is_rejected() -> None:
 
 
 def test_controller_profile_must_match_robot() -> None:
-    profiles = list(load_panthera_profiles())
+    profiles = list(load_wit_rebot_ht_profiles())
     bad_gravity = copy.deepcopy(profiles[2])
     bad_gravity["profile"] = "WRONG_PRODUCT"
     profiles[2] = bad_gravity
@@ -91,7 +91,7 @@ def test_controller_profile_must_match_robot() -> None:
 
 
 def test_unknown_pd_execution_is_rejected() -> None:
-    profiles = list(load_panthera_profiles())
+    profiles = list(load_wit_rebot_ht_profiles())
     bad_mit = copy.deepcopy(profiles[3])
     bad_mit["pd_execution"] = "vendor_magic"
     profiles[3] = bad_mit
@@ -101,7 +101,7 @@ def test_unknown_pd_execution_is_rejected() -> None:
 
 
 def test_gravity_j4_auto_lock_must_be_boolean() -> None:
-    profiles = list(load_panthera_profiles())
+    profiles = list(load_wit_rebot_ht_profiles())
     bad_gravity = copy.deepcopy(profiles[2])
     bad_gravity["j4_auto_lock"] = "false"
     profiles[2] = bad_gravity
@@ -111,7 +111,7 @@ def test_gravity_j4_auto_lock_must_be_boolean() -> None:
 
 
 def test_gravity_preload_must_be_boolean() -> None:
-    profiles = list(load_panthera_profiles())
+    profiles = list(load_wit_rebot_ht_profiles())
     bad_gravity = copy.deepcopy(profiles[2])
     bad_gravity["preload_full_gravity"] = "true"
     profiles[2] = bad_gravity
@@ -121,7 +121,7 @@ def test_gravity_preload_must_be_boolean() -> None:
 
 
 def test_gravity_startup_ramp_must_be_positive() -> None:
-    profiles = list(load_panthera_profiles())
+    profiles = list(load_wit_rebot_ht_profiles())
     bad_gravity = copy.deepcopy(profiles[2])
     bad_gravity["startup_ramp_s"] = 0.0
     profiles[2] = bad_gravity

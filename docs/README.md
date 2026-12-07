@@ -1,5 +1,7 @@
 # 文档入口
 
+- `WIT_REBOT_HT_QUICKSTART_TUTORIAL_ZH.md`：公开教程的快速入门、稳定接口、仿真、实机和排障基线。
+- `NAMING_CONVENTIONS_ZH.md`：Wit_Rebot_HT 产品、ROS 2、仿真和供应商边界的统一命名规范。
 - `ARCHITECTURE_ZH.md`：模块职责、依赖方向和配置分层。
 - `BUILD_CPP_ZH.md`：C++ 构建、测试与实机可执行文件。
 - `COLLABORATION_GUIDE_ZH.md`：多人协作和 Git 约定。

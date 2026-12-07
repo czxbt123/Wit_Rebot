@@ -1,6 +1,6 @@
 schema_version: 1
-product_id: panthera_ht_rebot_v1
-display_name: 机械臂（Panthera-HT 版本）
+product_id: wit_rebot_ht_v1
+display_name: Wit_Rebot_HT
 default_model: scene
 environment: models/common/wit_workcell.xml
 

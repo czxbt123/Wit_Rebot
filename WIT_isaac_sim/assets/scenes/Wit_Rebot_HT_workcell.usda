@@ -1,0 +1,21 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "World"
+{
+    def Xform "Workcell" (
+        prepend references = @../common/WIT_workcell.usda@
+    )
+    {
+    }
+
+    def Xform "Robot" (
+        prepend references = @../Wit_Rebot_HT/Wit_Rebot_HT.usda@
+    )
+    {
+    }
+}

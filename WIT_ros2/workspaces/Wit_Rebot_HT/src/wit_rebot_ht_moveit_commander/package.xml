@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>wit_rebot_ht_moveit_commander</name>
+  <version>0.0.0</version>
+  <description>MoveIt 2 Cartesian sine and drawing demos for Wit_Rebot_HT.</description>
+  <maintainer email="support@example.com">WIT Robotics</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>moveit_ros_planning_interface</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>visualization_msgs</depend>
+
+  <exec_depend>wit_rebot_ht_moveit_config</exec_depend>
+  <exec_depend>xacro</exec_depend>
+
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

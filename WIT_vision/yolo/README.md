@@ -18,7 +18,7 @@ yolo/
 只读相机测试：
 
 ```bash
-cd /home/baitian/WIT_rebot/WIT_vision/yolo
+cd "$(git rev-parse --show-toplevel)/WIT_vision/yolo"
 ./Wit_Rebot_run.sh tools/Wit_Rebot_detect.py --live --class cup --class banana
 ```
 
@@ -48,11 +48,12 @@ GraspNet 完成后不会自动打开阻塞式 3D 窗口。按 `V` 后，3D窗口
 推荐通过统一入口先移动到已验证观察位，再打开单视角识别：
 
 ```bash
-cd /home/baitian/WIT_rebot/WIT_vision/yolo
+cd "$(git rev-parse --show-toplevel)/WIT_vision/yolo"
 ./Wit_Rebot_run.sh tools/Wit_Rebot_observe_and_detect.py --target-class banana
 ```
 
-程序默认使用 MIT 和手眼标定阶段保存的 `ready_pose.yaml`。现有运动学控制台会检查
+程序默认使用 MIT 和 `graspnet/config/graspnet.yaml` 中保存的
+`banana_demo.observation_joints_rad`。现有运动学控制台会检查
 关节限位、生成轨迹预览，并要求再次输入 `y` 才执行。到位后自动打开实时窗口；按
 `G` 等待候选保存完成后，直接按 `Q`/`Esc` 即可进入 MeshCat 规划。关闭规划后按现有
 安全流程回零并失能。换用另一处工作区时，可通过 `--pose` 指向另一份
@@ -79,7 +80,7 @@ cd /home/baitian/WIT_rebot/WIT_vision/yolo
 与 GraspNet 联合生成指定物体的抓取候选：
 
 ```bash
-cd /home/baitian/WIT_rebot/WIT_vision/graspnet
+cd "$(git rev-parse --show-toplevel)/WIT_vision/graspnet"
 ./Wit_Rebot_run.sh tools/Wit_Rebot_infer.py --live \
   --target-class banana \
   --yolo-class banana \

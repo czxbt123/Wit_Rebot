@@ -1,0 +1,4 @@
+"""Gazebo Sim adapter for WIT_SIMULATOR/1."""
+
+PROTOCOL_NAME = "WIT_SIMULATOR/1"
+SCHEMA_VERSION = 1

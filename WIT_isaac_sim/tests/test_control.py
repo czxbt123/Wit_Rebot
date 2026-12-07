@@ -25,7 +25,7 @@ def test_minimum_jerk_has_exact_endpoints_and_velocity_limited_duration() -> Non
 
 
 def test_canonical_urdf_fk_jacobian_and_ik() -> None:
-    spec = load_product("panthera_ht_rebot_v1")
+    spec = load_product("wit_rebot_ht_v1")
     model = SerialKinematics(spec.urdf_path, spec.joint_names, spec.end_effector_frame)
     # Panthera-HT's canonical J2/J3 model range is positive.
     target_q = np.asarray((0.15, 0.35, 0.30, 0.10, -0.12, 0.20))
@@ -35,3 +35,10 @@ def test_canonical_urdf_fk_jacobian_and_ik() -> None:
     result = model.inverse(target, target_q + 0.02, tolerance=1e-5)
     assert result.success
     np.testing.assert_allclose(model.forward(result.positions), target, atol=2e-5)
+
+
+def test_every_product_uses_a_complete_six_joint_urdf_chain() -> None:
+    for product_id in ("wit_rebot_ht_v1", "dm_rebot_v1"):
+        spec = load_product(product_id)
+        model = SerialKinematics(spec.urdf_path, spec.joint_names, spec.end_effector_frame)
+        assert model.jacobian(np.zeros(6)).shape == (6, 6)

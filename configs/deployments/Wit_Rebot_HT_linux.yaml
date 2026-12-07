@@ -1,9 +1,9 @@
 schema_version: 1
-deployment: panthera_ht_linux
+deployment: wit_rebot_ht_linux
 runtime:
   # 高擎链路：USB虚拟串口 -> 高擎CAN-FD通信板 -> 七个关节电机。
-  # 该二进制内置Panthera-HT的URDF、关节和控制器profile。
-  executable: build/panthera-ht-check/WIT_runtime/witd
+  # 该二进制内置 Wit_Rebot_HT 的 URDF、关节和控制器 profile。
+  executable: build/wit-rebot-ht-check/WIT_runtime/witd
   transport:
     type: high_torque_sdk_serial
     vendor_config: configs/vendors/high_torque/Wit_Rebot_HT_follower_sdk.yaml
@@ -19,5 +19,5 @@ runtime:
   # 反馈超时与通信板200ms命令看门狗彼此独立：前者检查回包，后者检查下发。
   feedback_timeout_ms: 30
   commissioning_rate_hz: 25
-  log_root: logs/witd/panthera_ht
+  log_root: logs/witd/wit_rebot_ht
 

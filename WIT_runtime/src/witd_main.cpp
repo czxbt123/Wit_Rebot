@@ -99,6 +99,15 @@ struct Options {
   std::string vendor_config;
   std::string device{"/dev/ttyACM0"};
   int baud{921600};
+  bool use_simulator{false};
+  std::string simulator_name{"mujoco"};
+  std::string simulator_host{"127.0.0.1"};
+  int simulator_port{9765};
+  bool use_shadow_simulator{false};
+  std::string shadow_simulator_name{"mujoco"};
+  std::string shadow_simulator_host{"127.0.0.1"};
+  int shadow_simulator_port{9765};
+  std::string shadow_simulator_log{"logs/witd/simulator_shadow.csv"};
   double rate_hz{25.0};
   // Tracks whether --rate-hz was supplied. Offline self-test otherwise uses
   // the deployment control rate, while commissioning modes keep their own
@@ -231,6 +240,10 @@ struct Options {
   // Only integrate residual error while the planned joint is slow. This
   // prevents ordinary trajectory lag from winding up the position offset.
   double posvel_cartesian_trim_velocity_gate_rad_s{0.05};
+  // The host trim changes position smoothly, but the motor's internal
+  // POS_VEL loop can otherwise release static friction and catch up at the
+  // full transit speed. Cap only the stationary endpoint phase.
+  double posvel_cartesian_trim_settle_velocity_limit_rad_s{0.10};
   double posvel_cartesian_trim_start_fraction{0.5};
   std::vector<std::uint8_t> posvel_cartesian_trim_motor_ids{
       1, 2, 3, 4, 5, 6};
@@ -264,7 +277,7 @@ struct Options {
     if (transport_type == "high_torque_sdk_serial")
     {
       backend = "high_torque";
-      instance_id = "panthera_ht_arm";
+      instance_id = "wit_rebot_ht_arm";
     }
     device = deployment.device;
     baud = deployment.baud;
@@ -285,9 +298,13 @@ void usage(std::ostream& output) {
          "[--rpc-port 8765]\n"
       << "       [--vendor-config configs/vendors/high_torque/"
          "Wit_Rebot_HT_follower_sdk.yaml]\n"
+      << "       [--simulator mujoco|gazebo|isaac@127.0.0.1:9765]\n"
+      << "       [--mujoco 127.0.0.1:9765]  # compatibility alias\n"
+      << "       [--shadow-simulator mujoco@127.0.0.1:9765 "
+         "--shadow-log logs/witd/simulator_shadow.csv]\n"
       << "  witd --probe-disabled [--device /dev/ttyACM0] [--baud 921600]\n"
-      << "  witd --set-motor-zero <1..6> [--zero-preview] (Panthera-HT/Linux)\n"
-      << "  witd --monitor-disabled [--rpc-port 8765] (Panthera-HT/Linux)\n"
+      << "  witd --set-motor-zero <1..6> [--zero-preview] (Wit_Rebot_HT/Linux)\n"
+      << "  witd --monitor-disabled [--rpc-port 8765] (Wit_Rebot_HT/Linux)\n"
       << "  witd --gravity-test --confirm-supported --motors 4 "
          "[--rate-hz 25] [--duration-s 10] [--csv]\n"
       << "       [--gravity-mode free|damped|velocity_lock]\n"
@@ -388,7 +405,8 @@ void usage(std::ostream& output) {
          "'0.0005,0.0007,0.0007,0.0007,0.0005,0.0005']\n"
       << "       [--posvel-cartesian-trim-delay-s 0.5]\n"
       << "       [--posvel-cartesian-trim-velocity-gate 0.05 "
-         "--posvel-cartesian-trim-start-fraction 0.5]\n"
+         "--posvel-cartesian-trim-settle-velocity-limit 0.10]\n"
+      << "       [--posvel-cartesian-trim-start-fraction 0.5]\n"
       << "       [--posvel-cartesian-trim-motors '2,3,4']\n"
       << "       [--posvel-jerk-limited-trajectory "
          "--posvel-minimum-duration-s 0.5]\n"
@@ -507,6 +525,41 @@ Options parseOptions(int argc, char** argv) {
       options.device = requireValue(argc, argv, index);
     } else if (argument == "--baud") {
       options.baud = std::stoi(requireValue(argc, argv, index));
+    } else if (argument == "--mujoco" || argument == "--simulator" ||
+               argument == "--shadow-simulator") {
+      const auto endpoint = requireValue(argc, argv, index);
+      auto address = endpoint;
+      std::string selected_name{"mujoco"};
+      if (argument == "--simulator" || argument == "--shadow-simulator") {
+        const auto name_separator = endpoint.find('@');
+        if (name_separator == std::string::npos || name_separator == 0 ||
+            name_separator + 1 >= endpoint.size()) {
+          throw std::invalid_argument(
+              "simulator endpoint must be NAME@HOST:PORT");
+        }
+        selected_name = endpoint.substr(0, name_separator);
+        address = endpoint.substr(name_separator + 1);
+      }
+      const auto separator = address.rfind(':');
+      if (separator == std::string::npos || separator == 0 ||
+          separator + 1 >= address.size()) {
+        throw std::invalid_argument("simulator endpoint must contain HOST:PORT");
+      }
+      const auto selected_host = address.substr(0, separator);
+      const auto selected_port = std::stoi(address.substr(separator + 1));
+      if (argument == "--shadow-simulator") {
+        options.shadow_simulator_name = selected_name;
+        options.shadow_simulator_host = selected_host;
+        options.shadow_simulator_port = selected_port;
+        options.use_shadow_simulator = true;
+      } else {
+        options.simulator_name = selected_name;
+        options.simulator_host = selected_host;
+        options.simulator_port = selected_port;
+        options.use_simulator = true;
+      }
+    } else if (argument == "--shadow-log") {
+      options.shadow_simulator_log = requireValue(argc, argv, index);
     } else if (argument == "--rpc-host") {
       options.rpc_host = requireValue(argc, argv, index);
     } else if (argument == "--rpc-port") {
@@ -841,6 +894,10 @@ Options parseOptions(int argc, char** argv) {
     } else if (argument == "--posvel-cartesian-trim-velocity-gate") {
       options.posvel_cartesian_trim_velocity_gate_rad_s =
           std::stod(requireValue(argc, argv, index));
+    } else if (argument ==
+                   "--posvel-cartesian-trim-settle-velocity-limit") {
+      options.posvel_cartesian_trim_settle_velocity_limit_rad_s =
+          std::stod(requireValue(argc, argv, index));
     } else if (argument == "--posvel-cartesian-trim-start-fraction") {
       options.posvel_cartesian_trim_start_fraction =
           std::stod(requireValue(argc, argv, index));
@@ -909,6 +966,51 @@ Options parseOptions(int argc, char** argv) {
   {
     throw std::invalid_argument("instance-id must not be empty");
   }
+  if (options.use_simulator &&
+      options.simulator_name != "mujoco" &&
+      options.simulator_name != "gazebo" &&
+      options.simulator_name != "isaac")
+  {
+    throw std::invalid_argument(
+        "simulator must be mujoco, gazebo or isaac");
+  }
+  if (options.use_simulator &&
+      options.simulator_host != "127.0.0.1" &&
+      options.simulator_host != "localhost")
+  {
+    throw std::invalid_argument("simulator motor bridge must use localhost");
+  }
+  if (options.use_simulator &&
+      (options.simulator_port < 1 || options.simulator_port > 65535))
+  {
+    throw std::invalid_argument("simulator port must be in range 1..65535");
+  }
+  if (options.use_simulator && options.use_shadow_simulator) {
+    throw std::invalid_argument(
+        "--simulator and --shadow-simulator are mutually exclusive");
+  }
+  if (options.use_shadow_simulator &&
+      options.shadow_simulator_name != "mujoco" &&
+      options.shadow_simulator_name != "gazebo" &&
+      options.shadow_simulator_name != "isaac") {
+    throw std::invalid_argument(
+        "shadow simulator must be mujoco, gazebo or isaac");
+  }
+  if (options.use_shadow_simulator &&
+      options.shadow_simulator_host != "127.0.0.1" &&
+      options.shadow_simulator_host != "localhost") {
+    throw std::invalid_argument(
+        "shadow simulator motor bridge must use localhost");
+  }
+  if (options.use_shadow_simulator &&
+      (options.shadow_simulator_port < 1 ||
+       options.shadow_simulator_port > 65535)) {
+    throw std::invalid_argument(
+        "shadow simulator port must be in range 1..65535");
+  }
+  if (options.use_shadow_simulator && options.shadow_simulator_log.empty()) {
+    throw std::invalid_argument("shadow simulator log path must not be empty");
+  }
   if (options.backend != "dm" && options.backend != "high_torque")
   {
     throw std::invalid_argument("backend must be 'dm' or 'high_torque'");
@@ -936,7 +1038,7 @@ Options parseOptions(int argc, char** argv) {
         "select the matching WIT_*_PROFILE files in a separate CMake "
         "build directory");
   }
-  if (high_torque_selection && options.vendor_config.empty())
+  if (high_torque_selection && !options.use_simulator && options.vendor_config.empty())
   {
     throw std::invalid_argument(
         "high_torque backend requires --vendor-config");
@@ -945,7 +1047,10 @@ Options parseOptions(int argc, char** argv) {
     throw std::invalid_argument("--zero-preview requires --set-motor-zero");
   }
   if (options.mode == Mode::motor_zero && !high_torque_selection) {
-    throw std::invalid_argument("set-motor-zero requires a Panthera-HT build");
+    throw std::invalid_argument("set-motor-zero requires a Wit_Rebot_HT build");
+  }
+  if (options.mode == Mode::motor_zero && options.use_simulator) {
+    throw std::invalid_argument("set-motor-zero is unavailable in simulation");
   }
   if (options.duration_s < 0.0 || options.duration_s > 3600.0) {
     throw std::invalid_argument("duration-s must be in [0, 3600]");
@@ -1275,6 +1380,10 @@ Options parseOptions(int argc, char** argv) {
       !std::isfinite(options.posvel_cartesian_trim_velocity_gate_rad_s) ||
       options.posvel_cartesian_trim_velocity_gate_rad_s < 0.0 ||
       options.posvel_cartesian_trim_velocity_gate_rad_s > 1.0 ||
+      !std::isfinite(
+          options.posvel_cartesian_trim_settle_velocity_limit_rad_s) ||
+      options.posvel_cartesian_trim_settle_velocity_limit_rad_s < 0.01 ||
+      options.posvel_cartesian_trim_settle_velocity_limit_rad_s > 1.0 ||
       !std::isfinite(options.posvel_cartesian_trim_start_fraction) ||
       options.posvel_cartesian_trim_start_fraction < 0.0 ||
       options.posvel_cartesian_trim_start_fraction > 1.0)
@@ -1509,11 +1618,17 @@ Options parseOptions(int argc, char** argv) {
   return options;
 }
 
-wit::runtime::RuntimeConfig hardwareRuntimeConfig(double rate_hz) {
+wit::runtime::RuntimeConfig hardwareRuntimeConfig(
+    double rate_hz, bool use_simulator = false) {
   const auto deployment = wit::runtime::witDeploymentProfile();
-  const auto feedback_timeout_ms = static_cast<int>(std::max(
+  auto feedback_timeout_ms = static_cast<int>(std::max(
       static_cast<double>(deployment.feedback_timeout_ms),
       std::ceil(3000.0 / rate_hz)));
+  // A windowed MuJoCo process handles bridge requests on its simulation/render
+  // thread.  One GUI frame can occasionally exceed the 30 ms physical-CAN
+  // deadline without the 200 Hz witd control loop itself being late.  Keep the
+  // real-hardware limit untouched and allow bounded render jitter in simulation.
+  if (use_simulator) feedback_timeout_ms = std::max(feedback_timeout_ms, 100);
   wit::runtime::RuntimeConfig config;
   config.hardware_enabled = true;
   config.watchdog_timeout = std::chrono::milliseconds(150);
@@ -1527,13 +1642,54 @@ wit::runtime::RuntimeConfig hardwareRuntimeConfig(double rate_hz) {
 
 std::unique_ptr<wit::core::IMotorBackend> openHardware(
     const Options& options) {
+  const auto simulator_mappings = [] {
+    std::vector<wit::core::MujocoMotorMapping> mappings;
+    const auto& profiles = wit::runtime::witAllJointProfiles();
+    mappings.reserve(profiles.size());
+    for (std::size_t index = 0; index < profiles.size(); ++index)
+    {
+      const auto& profile = profiles[index];
+      mappings.push_back(wit::core::MujocoMotorMapping{
+          profile.motor_id,
+          profile.direction,
+          profile.zero_offset_rad});
+    }
+    return mappings;
+  };
+  const auto product_id = options.backend == "high_torque"
+      ? std::string("wit_rebot_ht_v1")
+      : std::string("dm_rebot_v1");
+  if (options.use_simulator)
+  {
+    return wit::core::makeSimulatorMotorBackend(
+        options.simulator_name,
+        options.simulator_host,
+        static_cast<std::uint16_t>(options.simulator_port),
+        product_id, simulator_mappings());
+  }
+  std::unique_ptr<wit::core::IMotorBackend> primary;
   if (options.backend == "high_torque")
   {
-    return wit::core::makeHighTorqueMotorBackend(options.vendor_config);
+    primary = wit::core::makeHighTorqueMotorBackend(options.vendor_config);
   }
-  auto transport = std::make_unique<wit::core::DmUsb2CanSerialTransport>(
-      options.device, options.baud);
-  return wit::core::makeMotorBackend(options.backend, std::move(transport));
+  else
+  {
+    auto transport = std::make_unique<wit::core::DmUsb2CanSerialTransport>(
+        options.device, options.baud);
+    primary = wit::core::makeMotorBackend(
+        options.backend, std::move(transport));
+  }
+  if (options.use_shadow_simulator)
+  {
+    auto shadow = wit::core::makeSimulatorMotorBackend(
+        options.shadow_simulator_name,
+        options.shadow_simulator_host,
+        static_cast<std::uint16_t>(options.shadow_simulator_port),
+        product_id, simulator_mappings());
+    return wit::core::makeShadowMotorBackend(
+        std::move(primary), std::move(shadow), options.shadow_simulator_log);
+  }
+  return primary;
 }
 
 void configureProfiles(wit::runtime::RuntimeCore& runtime, bool include_j7);
@@ -1794,7 +1950,8 @@ int runRpcServer(const Options& options,
   }
   const auto deployment = wit::runtime::witDeploymentProfile();
   const bool observer = options.mode == Mode::monitor_disabled;
-  auto config = hardwareRuntimeConfig(deployment.control_rate_hz);
+  auto config = hardwareRuntimeConfig(
+      deployment.control_rate_hz, options.use_simulator);
   if (options.backend == "high_torque") {
     config.idle_feedback_interval = std::chrono::milliseconds(100);
   }
@@ -1821,8 +1978,14 @@ int runRpcServer(const Options& options,
   wit::runtime::LocalRpcServer server(
       options.rpc_host, static_cast<std::uint16_t>(options.rpc_port));
   std::cout << "witd[" << options.instance_id << "] backend="
-            << options.backend << " transport=" << options.transport_type
-            << " owns " << options.device << " at "
+            << (options.use_simulator ? options.simulator_name : options.backend)
+            << " transport="
+            << (options.use_simulator ? "wit_simulator_motor_bridge" : options.transport_type)
+            << " owns "
+            << (options.use_simulator
+                    ? options.simulator_host + ':' + std::to_string(options.simulator_port)
+                    : options.device)
+            << " at "
             << deployment.control_rate_hz << " Hz; RPC listening on "
             << options.rpc_host << ':' << options.rpc_port << "\n";
   server.serve(
@@ -1910,8 +2073,9 @@ int runOffline(const Options& options) {
 }
 
 int runDisabledProbe(const Options& options) {
-  wit::runtime::RuntimeCore runtime(hardwareRuntimeConfig(options.rate_hz),
-                                    openHardware(options));
+  wit::runtime::RuntimeCore runtime(
+      hardwareRuntimeConfig(options.rate_hz, options.use_simulator),
+      openHardware(options));
   configureProfiles(runtime, true);
   runtime.start();
   const std::vector<std::uint8_t> motor_ids{1, 2, 3, 4, 5, 6, 7};
@@ -1947,8 +2111,9 @@ int runMotorZero(const Options& options)
   constexpr double kMaximumDriftRad = 0.01;
   constexpr double kZeroToleranceRad = 0.005;
   const auto timeout = std::chrono::milliseconds(options.probe_timeout_ms);
-  wit::runtime::RuntimeCore runtime(hardwareRuntimeConfig(options.rate_hz),
-                                    openHardware(options));
+  wit::runtime::RuntimeCore runtime(
+      hardwareRuntimeConfig(options.rate_hz, options.use_simulator),
+      openHardware(options));
   configureProfiles(runtime, true);
   runtime.start();
   const auto stationary_sample = [&runtime, motor_id, timeout, &label](
@@ -2350,8 +2515,9 @@ int runGravityTest(const Options& options) {
     throw std::invalid_argument(
         "gravity velocity-lock mode requires Kp, Kd, Ki and integral limits");
   }
-  wit::runtime::RuntimeCore runtime(hardwareRuntimeConfig(options.rate_hz),
-                                    openHardware(options));
+  wit::runtime::RuntimeCore runtime(
+      hardwareRuntimeConfig(options.rate_hz, options.use_simulator),
+      openHardware(options));
   // Panthera J7 shares the same SDK/CAN packet as J1--J6. Configure it even
   // though Pinocchio gravity remains a six-axis model.
   configureProfiles(runtime, options.backend == "high_torque");
@@ -3336,8 +3502,9 @@ int runFkPreview(const Options& options) {
 }
 
 int runKinematicsTest(const Options& options) {
-  wit::runtime::RuntimeCore runtime(hardwareRuntimeConfig(options.rate_hz),
-                                    openHardware(options));
+  wit::runtime::RuntimeCore runtime(
+      hardwareRuntimeConfig(options.rate_hz, options.use_simulator),
+      openHardware(options));
   configureProfiles(runtime, false);
   runtime.start();
   try {
@@ -4426,8 +4593,9 @@ void printConsolePose(const char* label, const KinematicsPlan& plan) {
 }
 
 int runKinematicsConsole(const Options& options) {
-  wit::runtime::RuntimeCore runtime(hardwareRuntimeConfig(options.rate_hz),
-                                    openHardware(options));
+  wit::runtime::RuntimeCore runtime(
+      hardwareRuntimeConfig(options.rate_hz, options.use_simulator),
+      openHardware(options));
   std::atomic_bool keep_heartbeat{false};
   std::thread heartbeat_thread;
   std::unique_ptr<wit::runtime::WitdService> read_only_service;
@@ -4469,7 +4637,9 @@ int runKinematicsConsole(const Options& options) {
           << options.posvel_cartesian_trim_step_rad << " rad, total<="
           << options.posvel_cartesian_trim_limit_rad << " rad, deadband="
           << options.posvel_cartesian_trim_deadband_rad << " rad, delay="
-          << options.posvel_cartesian_trim_delay_s << " s\n";
+          << options.posvel_cartesian_trim_delay_s << " s, settle speed<="
+          << options.posvel_cartesian_trim_settle_velocity_limit_rad_s
+          << " rad/s\n";
       std::cout << "  compensated motors: [";
       for (std::size_t index = 0;
            index < options.posvel_cartesian_trim_motor_ids.size(); ++index)
@@ -4577,7 +4747,10 @@ int runKinematicsConsole(const Options& options) {
         runtime.sendMit(motor_id, command, profiles[index].wire_limits);
       }
     }
-    constexpr double gripper_velocity_limit_rad_s = 0.15;
+    // Panthera J7 is used well below its 1 rad/s motor limit here.  The old
+    // 0.15 rad/s cap spent 6--8 s merely opening/releasing the gripper and
+    // dominated a short pick cycle.
+    constexpr double gripper_velocity_limit_rad_s = 0.40;
     if (options.backend == "high_torque" &&
         options.kinematics_control_mode == KinematicsControlMode::mit)
     {
@@ -4865,10 +5038,11 @@ int runKinematicsConsole(const Options& options) {
         // X/Y position is still far away.  The contact guard must only own
         // the terminal approach; otherwise a large wrist rotation can hand
         // a sizeable part of an ordinary MoveJ to the low-speed landing
-        // controller.  Arm it in the last 10% of joint travel, clamped to a
-        // practical 0.03..0.10 rad window.  Settle phases are terminal.
+        // controller. Keep contact protection local to the actual endpoint:
+        // arm it in the last 3% of joint travel, clamped to 0.01..0.03 rad.
+        // Settle phases are terminal.
         const auto endpoint_guard_joint_window = std::clamp(
-            phase_joint_distance * 0.10, 0.03, 0.10);
+            phase_joint_distance * 0.03, 0.01, 0.03);
         const bool endpoint_guard_window =
             !moving_phase || trajectory_complete ||
             remaining_planned_joint_distance <=
@@ -4901,7 +5075,9 @@ int runKinematicsConsole(const Options& options) {
         const auto* vertical_guard_pose = endpoint_guard_pose != nullptr
             ? endpoint_guard_pose
             : settle_pose;
-        if (vertical_guard_pose != nullptr &&
+        if (options.kinematics_control_mode ==
+                KinematicsControlMode::position_velocity &&
+            vertical_guard_pose != nullptr &&
             posvel_profile.endpoint_vertical_guard_enabled &&
             (command_vertical_guard_engaged == nullptr ||
              !*command_vertical_guard_engaged))
@@ -5223,9 +5399,16 @@ int runKinematicsConsole(const Options& options) {
           const auto motor_id = static_cast<std::uint8_t>(index + 1);
           if (options.kinematics_control_mode ==
               KinematicsControlMode::position_velocity) {
+            const auto motor_velocity_limit =
+                moving_phase || !options.posvel_cartesian_trim
+                ? jointVelocityLimit(options, index)
+                : std::min(
+                      jointVelocityLimit(options, index),
+                      options
+                          .posvel_cartesian_trim_settle_velocity_limit_rad_s);
             runtime.sendPositionVelocity(
                 motor_id, command_position[index],
-                jointVelocityLimit(options, index));
+                motor_velocity_limit);
           } else {
             wit::core::JointCommand command;
             command.motor_id = motor_id;
@@ -5466,9 +5649,30 @@ int runKinematicsConsole(const Options& options) {
         continue;
       }
 
-      if (line == "grasp" || line == "grasp soft" || line == "grasp standard") {
+      if (line == "grasp" || line.rfind("grasp ", 0) == 0) {
         const auto phase = command_phase();
-        const bool soft = line != "grasp standard";
+        std::istringstream grasp_input(line);
+        std::string grasp_command;
+        std::string grasp_mode;
+        std::optional<double> requested_minimum_travel_rad;
+        grasp_input >> grasp_command;
+        if (grasp_input >> grasp_mode) {
+          if (grasp_mode != "soft" && grasp_mode != "standard") {
+            std::cout << "Gripper grasp rejected: expected 'grasp [soft|standard] [minimum_travel_rad]'.\n";
+            continue;
+          }
+          double value = 0.0;
+          if (grasp_input >> value) requested_minimum_travel_rad = value;
+        }
+        grasp_input >> std::ws;
+        if (!grasp_input.eof() ||
+            (requested_minimum_travel_rad &&
+             (!std::isfinite(*requested_minimum_travel_rad) ||
+              *requested_minimum_travel_rad < 0.0))) {
+          std::cout << "Gripper grasp rejected: minimum travel must be one finite non-negative angle.\n";
+          continue;
+        }
+        const bool soft = grasp_mode != "standard";
         const bool mit_gripper =
             options.kinematics_control_mode == KinematicsControlMode::mit;
         const bool ht_posvel = !mit_gripper && options.backend == "high_torque";
@@ -5485,7 +5689,7 @@ int runKinematicsConsole(const Options& options) {
           const double open_position = wit::runtime::witGripperOpenPositionRad();
           const double open_direction = std::copysign(1.0, open_position - closed_position);
           const double close_velocity_rad_s = options.backend != "high_torque"
-              ? 0.60 : (mit_gripper ? 0.22 : (soft ? 0.12 : 0.20));
+              ? 0.60 : (mit_gripper ? 0.30 : (soft ? 0.50 : 0.60));
           // Keep the target within a small distance of fresh J7 feedback.
           const double max_lead_rad = soft ? 0.014 : 0.024;
           const double contact_lag_rad = soft ? 0.005 : 0.008;
@@ -5497,7 +5701,19 @@ int runKinematicsConsole(const Options& options) {
           const double hold_torque_nm = soft ? 0.10 : 0.15;
           constexpr double contact_velocity_rad_s = 0.03;
           constexpr double contact_torque_nm = 0.10;
-          const double minimum_travel_rad = mit_gripper ? 0.10 : 0.0;
+          // Vision width, finger compliance and the HT encoder grid can put a
+          // real soft-object stall a few counts before the predicted opening.
+          // Keep the force/velocity/time gates authoritative, but allow this
+          // small travel tolerance so a sustained contact is not reported as
+          // TIMEOUT merely because it is 1--2 encoder counts early.
+          constexpr double minimum_travel_tolerance_rad = 0.005;
+          const double gripper_span_rad = std::abs(open_position - closed_position);
+          const double minimum_travel_rad = requested_minimum_travel_rad.value_or(
+              mit_gripper ? 0.10 : 0.0);
+          if (minimum_travel_rad > gripper_span_rad - 0.04) {
+            throw std::runtime_error(
+                "minimum contact travel exceeds the usable J7 closing span");
+          }
           constexpr double empty_distance_rad = 0.04;
           const double close_timeout_s = soft && !mit_gripper ? 22.0 : 12.0;
           constexpr double contact_confirm_s = 0.12;
@@ -5521,6 +5737,7 @@ int runKinematicsConsole(const Options& options) {
                       : "incremental POS_VEL contact detection")
               << "; drive torque cap="
               << (drive_torque_cap ? std::to_string(*drive_torque_cap) + " Nm" : "unavailable")
+              << "; ignore contact before travel=" << minimum_travel_rad << " rad"
               << "\n"
               << "Execute this gripper grasp? [y/N] " << std::flush;
           std::string answer;
@@ -5616,7 +5833,8 @@ int runKinematicsConsole(const Options& options) {
             const double remaining = open_direction * (final_position - closed_position);
             const double lag = open_direction * (final_position - posvel_close_target);
             const bool contact_candidate =
-                open_direction * (start_position - final_position) >= minimum_travel_rad &&
+                open_direction * (start_position - final_position) >=
+                    std::max(0.0, minimum_travel_rad - minimum_travel_tolerance_rad) &&
                 velocity <= contact_velocity_rad_s &&
                 final_torque >= std::max(contact_torque_nm, initial_torque + 0.05) &&
                 (mit_gripper || lag >= contact_lag_rad);
@@ -6090,6 +6308,28 @@ int main(int argc, char** argv) {
     }
     if (options.mode == Mode::fk_preview) {
       return runFkPreview(options);
+    }
+    // Simulation is a motor backend, not a hardware session.  Do not take
+    // serial/CAN ownership locks or probe /dev/ttyACM when witd is connected
+    // to a localhost simulator bridge.
+    if (options.use_simulator) {
+      if (options.mode == Mode::monitor_disabled) {
+        throw std::runtime_error(
+            "use --serve --simulator for simulated telemetry; monitor-disabled is a serial handoff service");
+      }
+      if (options.mode == Mode::probe_disabled) {
+        return runDisabledProbe(options);
+      }
+      if (options.mode == Mode::serve) {
+        return runRpcServer(options);
+      }
+      if (options.mode == Mode::kinematics_test) {
+        return runKinematicsTest(options);
+      }
+      if (options.mode == Mode::kinematics_console) {
+        return runKinematicsConsole(options);
+      }
+      return runGravityTest(options);
     }
 #ifndef _WIN32
     // Control sessions share these locks so existing multi-arm deployments

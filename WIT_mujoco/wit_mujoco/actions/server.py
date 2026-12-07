@@ -15,6 +15,7 @@ import numpy as np
 
 from .remote import DEFAULT_HOST, DEFAULT_PORT
 from .runner import SimulationRunner
+from ..control import MotorCommandController
 from ..bridge.protocol import (
     PROTOCOL_NAME,
     SCHEMA_VERSION,
@@ -43,6 +44,11 @@ class LocalControlServer:
         self.host = host
         self.port = port
         self.control_enabled = True
+        assert runner.controller is not None
+        self.motor_controller = MotorCommandController(
+            runner.controller, has_gripper=runner.has_gripper
+        )
+        self.motor_session_active = False
         self._initial_qpos = runner.data.qpos.copy()
         self._initial_qvel = runner.data.qvel.copy()
         self._initial_arm_positions = runner.arm_positions().copy()
@@ -86,6 +92,7 @@ class LocalControlServer:
         with connection:
             try:
                 connection.settimeout(6.0)
+                connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 request_file = connection.makefile("r", encoding="utf-8")
                 while not self._stop.is_set():
                     line = request_file.readline(1_000_001)
@@ -144,6 +151,7 @@ class LocalControlServer:
                     ["L_finger_joint", "R_finger_joint"] if runner.has_gripper else []
                 ),
                 "timestep": float(runner.model.opt.timestep),
+                "motor_count": self.motor_controller.motor_count,
             }
 
         if command == "status":
@@ -175,6 +183,26 @@ class LocalControlServer:
             state = self._joint_state()
             state["sequence"] = payload.get("sequence")
             return state
+        if command == "motor_exchange":
+            commands = payload.get("commands")
+            if not isinstance(commands, list) or not commands:
+                raise ValueError("motor_exchange requires a non-empty commands array")
+            first_motor_exchange = not self.motor_session_active
+            self.motor_controller.update_commands(commands, runner.data)
+            self.motor_session_active = True
+            if first_motor_exchange:
+                # Remove actuator forces left by the legacy pose holder before
+                # reporting the first disabled motor sample.
+                self.motor_controller.apply(
+                    runner.data, set_gripper_position=runner.set_gripper_opening
+                )
+                runner.apply_gripper()
+                mujoco.mj_forward(runner.model, runner.data)
+            state = self._motor_state()
+            state["sequence"] = payload.get("sequence")
+            return state
+        if command == "motor_state":
+            return self._motor_state()
         if command == "set_target":
             controller.set_target(payload["joints"])
             return {"target": controller.target_qpos.tolist()}
@@ -281,6 +309,34 @@ class LocalControlServer:
             "simulation_time": float(runner.data.time),
         }
 
+    def _motor_state(self) -> dict[str, Any]:
+        runner = self.runner
+        controller = runner.controller
+        assert controller is not None
+        motor_ids = list(range(1, self.motor_controller.motor_count + 1))
+        positions = [float(runner.data.qpos[joint.qpos_id]) for joint in controller.joints]
+        velocities = [float(runner.data.qvel[joint.dof_id]) for joint in controller.joints]
+        efforts = [
+            float(runner.data.qfrc_actuator[joint.dof_id] + runner.data.qfrc_applied[joint.dof_id])
+            for joint in controller.joints
+        ]
+        if runner.has_gripper:
+            gripper_positions, gripper_velocities, gripper_efforts = runner.gripper_state()
+            # Opening [m] -> Panthera J7 angle [rad].
+            positions.append(float(gripper_positions[0] / 0.02))
+            velocities.append(float(gripper_velocities[0] / 0.02))
+            efforts.append(float(gripper_efforts[0] * 0.02))
+        return {
+            "motor_ids": motor_ids,
+            "positions": positions,
+            "velocities": velocities,
+            "efforts": efforts,
+            "statuses": [
+                1 if bool(enabled) else 0 for enabled in self.motor_controller._enabled
+            ],
+            "simulation_time": float(runner.data.time),
+        }
+
 
 def run_control_server(
     product_id: str,
@@ -325,7 +381,13 @@ def run_control_server(
             # clusters, so robot_state_publisher drove RViz with uneven TF
             # updates.
             server.process_pending()
-            if server.control_enabled:
+            if server.motor_session_active:
+                server.motor_controller.apply(
+                    runner.data,
+                    set_gripper_position=runner.set_gripper_opening,
+                )
+                runner.apply_gripper()
+            elif server.control_enabled:
                 assert runner.controller is not None
                 runner.controller.apply(runner.data)
                 runner.apply_gripper()

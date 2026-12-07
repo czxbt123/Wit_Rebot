@@ -1,5 +1,5 @@
 schema_version: 1
-profile: PANTHERA_HT_V1
+profile: WIT_REBOT_HT_V1
 controller: smooth_friction_feedforward
 validated: false
 

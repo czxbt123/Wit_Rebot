@@ -24,7 +24,7 @@ PYTHONPATH=WIT_mujoco python3 -m wit_mujoco list
 PYTHONPATH=WIT_mujoco python3 -m wit_mujoco validate --product all
 ```
 
-预期列出 Panthera-HT 的 `scene`，以及达妙的 `colored/stl/kinematic/simple`；每个模型
+预期列出 Wit_Rebot_HT 的 `scene`，以及 Wit_Rebot_DM 的 `colored/stl/kinematic/simple`；每个模型
 输出 `通过`、`nq/nv/nu` 和步数，不能出现缺失关节、Mesh、NaN 或 Inf。
 
 ## 2. 最简单的启动方式：动作菜单
@@ -67,14 +67,14 @@ PYTHONPATH=WIT_mujoco python3 -m wit_mujoco menu --product dm_rebot_v1
 
 ```bash
 PYTHONPATH=WIT_mujoco python3 -m wit_mujoco run \
-  --product panthera_ht_rebot_v1 --viewer
+  --product wit_rebot_ht_v1 --viewer
 ```
 
 观察自然动力学：
 
 ```bash
 PYTHONPATH=WIT_mujoco python3 -m wit_mujoco run \
-  --product panthera_ht_rebot_v1 --viewer --passive
+  --product wit_rebot_ht_v1 --viewer --passive
 ```
 
 运行达妙简化模型：
@@ -88,7 +88,7 @@ PYTHONPATH=WIT_mujoco python3 -m wit_mujoco run \
 
 ```bash
 PYTHONPATH=WIT_mujoco python3 -m wit_mujoco run \
-  --product panthera_ht_rebot_v1 --seconds 2
+  --product wit_rebot_ht_v1 --seconds 2
 ```
 
 `--viewer-fps` 只改变渲染同步频率；`--show-collision` 显示 group 3 的碰撞几何。
@@ -100,14 +100,14 @@ PYTHONPATH=WIT_mujoco python3 -m wit_mujoco run \
 ```bash
 cd /path/to/WIT_rebot
 PYTHONPATH=WIT_mujoco python3 -m wit_mujoco serve \
-  --product panthera_ht_rebot_v1 --viewer
+  --product wit_rebot_ht_v1 --viewer
 ```
 
 预期看到：
 
 ```text
-MuJoCo 控制服务已启动：tcp://127.0.0.1:8765
-当前机械臂：机械臂（Panthera-HT 版本） / scene
+MuJoCo 控制服务已启动：tcp://127.0.0.1:9765
+当前机械臂：Wit_Rebot_HT / scene
 ```
 
 服务器环境可以改用 `--headless`。终端 2 发送动作：
@@ -145,14 +145,32 @@ python3 -m pytest WIT_mujoco/tests -q
 
 ## 6. 与 ROS2 的关系
 
-当前源码中没有 MuJoCo ros2_control 插件，也没有 `wit_ros2 --entrypoint mujoco`。
-`WIT_mujoco` 和 `WIT_ros2` 应分别启动、分别验证。`wit_mujoco serve` 的
-`WIT_MUJOCO/1` 也不能替代真机 `witd` 的 `WIT_RPC/1`。
+MuJoCo 不单独复制一套 ros2_control 插件。运行 `witd --serve --mujoco
+127.0.0.1:9765` 后，ROS2 继续连接同一个 `WIT_RPC/1` 接口，所以真机和仿真
+共用 Runtime、安全状态机与控制参数。
+
+一键进入现有控制台：
+
+```bash
+python WIT_mujoco/examples/actions/07_Wit_rebot_witd_control.py --mode posvel
+python WIT_mujoco/examples/actions/07_Wit_rebot_witd_control.py --mode mit
+```
+
+`07` 只控制MuJoCo，不会打开真实串口。需要真实机械臂与MuJoCo接收同一控制命令、
+并生成逐关节对比CSV时，使用数字孪生联调入口：
+
+```bash
+miniforge3/envs/wit-rebot/bin/python \
+  WIT_mujoco/examples/actions/08_Wit_rebot_real_mujoco_twin.py --mode posvel
+```
+
+此模式以真实电机反馈作为唯一控制和安全依据；MuJoCo是只写诊断的影子后端，
+断开后不会替代真实反馈。退出控制台时仍先执行实机安全回零。
 
 ## 7. 常见问题
 
 - `No module named wit_mujoco`：确认位于仓库根目录，并保留 `PYTHONPATH=WIT_mujoco`。
-- 8765 端口占用：关闭上一轮 `wit_mujoco serve`，或两端同时指定另一个 `--port`。
+- 9765 端口占用：关闭上一轮 `wit_mujoco serve`，或两端同时指定另一个 `--port`。
 - 查看器打不开：先用 `--headless` 验证模型和控制服务。
 - 动作无法连接：先启动 `serve`，并确认产品、主机和端口一致。
 - 目标越界：检查 MJCF 关节范围和动作参数，不要绕过服务端限位。

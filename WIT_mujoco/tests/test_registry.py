@@ -20,14 +20,14 @@ EXPECTED_MODELS = (
     ("dm_rebot_v1", "stl"),
     ("dm_rebot_v1", "kinematic"),
     ("dm_rebot_v1", "simple"),
-    ("panthera_ht_rebot_v1", "scene"),
+    ("wit_rebot_ht_v1", "scene"),
 )
 
 
 def test_products_are_explicitly_separated() -> None:
-    assert available_products() == ("panthera_ht_rebot_v1", "dm_rebot_v1")
+    assert available_products() == ("wit_rebot_ht_v1", "dm_rebot_v1")
     assert load_product("dm_rebot_v1").display_name == "机械臂（达妙电机版本）"
-    assert load_product("panthera_ht_rebot_v1").display_name == "机械臂（Panthera-HT 版本）"
+    assert load_product("wit_rebot_ht_v1").display_name == "Wit_Rebot_HT"
 
 
 def test_backend_never_claims_direct_hardware_access() -> None:
@@ -36,12 +36,12 @@ def test_backend_never_claims_direct_hardware_access() -> None:
         .read_text(encoding="utf-8")
     )
     assert declaration["direct_hardware_access"] is False
-    assert declaration["supported_products"] == ["panthera_ht_rebot_v1", "dm_rebot_v1"]
+    assert declaration["supported_products"] == ["wit_rebot_ht_v1", "dm_rebot_v1"]
 
 
 def test_both_products_use_the_same_workcell_source_and_geometry() -> None:
     dm_product, _, dm_model = load_model("dm_rebot_v1")
-    wit_product, _, wit_model = load_model("panthera_ht_rebot_v1")
+    wit_product, _, wit_model = load_model("wit_rebot_ht_v1")
     assert dm_product.environment_path == wit_product.environment_path
     assert dm_product.environment_path is not None
     assert dm_product.environment_path.name == "wit_workcell.xml"
@@ -63,7 +63,7 @@ def test_both_products_use_the_same_workcell_source_and_geometry() -> None:
 
 def test_viewer_uses_performance_defaults() -> None:
     args = build_parser().parse_args(
-        ["run", "--product", "panthera_ht_rebot_v1", "--viewer"]
+        ["run", "--product", "wit_rebot_ht_v1", "--viewer"]
     )
     assert args.viewer_fps == 60.0
     assert args.show_collision is False

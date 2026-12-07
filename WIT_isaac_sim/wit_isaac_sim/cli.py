@@ -16,7 +16,16 @@ from .registry import (
 )
 
 
-def _find_runtime(explicit: str | None) -> Path:
+def _find_runtime(explicit: str | None, explicit_python: str | None = None) -> Path:
+    python_candidates: list[Path] = []
+    if explicit_python:
+        python_candidates.append(Path(explicit_python))
+    if os.environ.get("ISAACSIM_PYTHON"):
+        python_candidates.append(Path(os.environ["ISAACSIM_PYTHON"]))
+    python_candidates.append(PACKAGE_ROOT / "env" / "bin" / "python")
+    for candidate in python_candidates:
+        if candidate.is_file():
+            return candidate.resolve()
     candidates: list[Path] = []
     if explicit:
         candidates.append(Path(explicit))
@@ -30,18 +39,19 @@ def _find_runtime(explicit: str | None) -> Path:
     )
     for candidate in candidates:
         if (candidate / "python.sh").is_file():
-            return candidate.resolve()
-    searched = "\n  - ".join(str(path) for path in candidates)
+            return (candidate / "python.sh").resolve()
+    searched = "\n  - ".join(str(path) for path in (*python_candidates, *candidates))
     raise FileNotFoundError(
-        "未找到 Isaac Sim python.sh。设置 ISAACSIM_ROOT，或使用 --isaac-root 指定安装目录。"
+        "未找到 Isaac Sim Python。设置 ISAACSIM_PYTHON/ISAACSIM_ROOT，"
+        "或使用 --isaac-python/--isaac-root 指定。"
         f"\n已检查:\n  - {searched}"
     )
 
 
 def _run(args: argparse.Namespace) -> int:
-    runtime = _find_runtime(args.isaac_root)
+    python = _find_runtime(args.isaac_root, args.isaac_python)
     command = [
-        str(runtime / "python.sh"),
+        str(python),
         "-m",
         "wit_isaac_sim.receiver",
         "--product",
@@ -53,6 +63,8 @@ def _run(args: argparse.Namespace) -> int:
         command.extend(["--mode", args.mode])
     if args.max_frames is not None:
         command.extend(["--max-frames", str(args.max_frames)])
+    if args.motor_bridge_port is not None:
+        command.extend(["--motor-bridge-port", str(args.motor_bridge_port)])
     if args.dry_run:
         print("PYTHONPATH=" + str(PACKAGE_ROOT))
         print(" ".join(command))
@@ -171,14 +183,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--product",
         choices=PRODUCT_IDS,
         default=DEFAULT_PRODUCT_ID,
-        help=f"机械臂电机版本（默认 {DEFAULT_PRODUCT_ID}，Panthera-HT电机）",
+        help=f"机械臂产品（默认 {DEFAULT_PRODUCT_ID}，Wit_Rebot_HT）",
     )
     run.add_argument("--isaac-root", help="Isaac Sim 安装目录")
+    run.add_argument("--isaac-python", help="Isaac Sim pip/Conda 环境的 Python")
     run.add_argument("--headless", action="store_true")
     run.add_argument(
         "--mode", choices=("physics", "mirror"), help="覆盖配置中的物理驱动/直接镜像模式"
     )
     run.add_argument("--max-frames", type=int, help="测试时限制运行帧数；默认持续运行")
+    run.add_argument("--motor-bridge-port", type=int, help="覆盖 witd 电机桥 TCP 端口")
     run.add_argument("--dry-run", action="store_true", help="只显示将执行的命令")
     state = subparsers.add_parser("state", help="读取 PhysX 测得的关节状态")
     _add_client_options(state)

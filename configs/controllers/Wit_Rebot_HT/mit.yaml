@@ -1,19 +1,29 @@
 schema_version: 1
-profile: PANTHERA_HT_V1
+profile: WIT_REBOT_HT_V1
 controller: mit_trajectory
 validated: true
-validation_scope: panthera_ht_200hz_ik_fk_commissioning_2026_11_23
+validation_scope: panthera_ht_nonzero_multipose_real_validation_2026_12_06
 
 # 官方参数保留在 vendor_reference 中作为基线。实机组装后的线缆、
 # 静摩擦和夹爪负载会产生方向相关的静差，因此生产参数采用：
-# 较低刚度 + 方向摩擦前馈 + 仅在低速保持阶段工作的限幅积分。
+# 实机验证刚度 + 方向摩擦前馈 + 仅在低速保持阶段工作的限幅积分。
+# 2026-12-06 在最终相机负载下使用5个非零工作姿态实机验证：
+# 总体关节RMS 0.001802 rad，最大误差 0.004398 rad，200 Hz无超期。
+# 机械结构导致的模型零位偏差不参与这组控制参数的精度评分。
 pd_execution: drive_side
-kp: [8.0, 22.0, 22.0, 4.0, 4.0, 2.0]
-kd: [1.5, 2.4, 2.4, 0.7, 0.7, 0.4]
+kp: [40.0, 60.0, 100.0, 18.0, 15.0, 15.0]
+kd: [3.0, 4.0, 5.0, 2.0, 0.2, 0.2]
 tau_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
 
 # 仅抓取任务读取。为同一关节路径重新定时，接触段保留速度和加速度余量。
 grasp_motion:
+  # MIT relies on the host-side hold integral to remove the final loaded-axis
+  # error. Reusing POS_VEL's 0.6 s timeout cuts this process off before J2,
+  # J4 and J6 have converged, so keep mode-specific endpoint timing here.
+  timing:
+    minimum_move_s: 1.0
+    settle_s: 0.20
+    settle_timeout_s: 1.5
   free:
     joint_velocity_rad_s: 0.6
     joint_acceleration_rad_s2: 0.85
@@ -30,10 +40,11 @@ vendor_reference:
   kp: [12.0, 30.0, 30.0, 6.0, 6.0, 3.0]
   kd: [1.5, 2.4, 2.4, 0.6, 0.6, 0.3]
 
-# 2026-11-23：200 Hz 实机 IK/FK 往返数据标定。参数是力矩前馈，
-# 不是特定位置的关节角 trim，因此可用于任意轨迹。
-negative_direction_bias_nm: [-0.35, -0.50, -0.75, -0.06, -0.16, -0.14]
-positive_direction_bias_nm: [0.45, 0.10, 1.00, 0.50, 0.18, 0.24]
+# 2026-12-06：在多姿态实机结果上对旧补偿做保守修正。
+# 按稳态误差只应用50%的增量，避免单一姿态过拟合。
+# 这是方向相关力矩前馈，不是某个抓取点的关节角trim。
+negative_direction_bias_nm: [-0.333, -0.463, -0.745, -0.113, -0.166, -0.160]
+positive_direction_bias_nm: [0.362, 0.204, 0.903, 0.473, 0.195, 0.255]
 direction_velocity_deadband_rad_s: 0.002
 bias_ramp_nm_per_s: 0.50
 

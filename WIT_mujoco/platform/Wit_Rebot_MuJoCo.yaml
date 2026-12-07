@@ -7,5 +7,5 @@ robot_io_backend: mujoco
 direct_hardware_access: false
 product_registry: config
 supported_products:
-  - panthera_ht_rebot_v1
+  - wit_rebot_ht_v1
   - dm_rebot_v1

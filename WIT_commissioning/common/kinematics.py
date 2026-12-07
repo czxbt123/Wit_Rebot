@@ -226,6 +226,14 @@ def run_real(
     cartesian_trim_velocity_gate = float(
         cartesian_trim.get("velocity_gate_rad_s", 0.05)
     )
+    cartesian_trim_settle_velocity_limit = float(
+        cartesian_trim.get("settle_velocity_limit_rad_s", 0.10)
+    )
+    if not 0.01 <= cartesian_trim_settle_velocity_limit <= 1.0:
+        raise ValueError(
+            "continuous_tracking_compensation.settle_velocity_limit_rad_s "
+            "必须在 [0.01, 1.0]"
+        )
     cartesian_trim_start_fraction = float(
         cartesian_trim.get("start_fraction", 0.5)
     )
@@ -400,6 +408,28 @@ def run_real(
         ",".join(f"{value:g}" for value in joint_velocity_limits),
         "--confirm-kinematics-console",
     ]
+    simulator = os.environ.get("WIT_SIMULATOR_ENDPOINT", "").strip()
+    if simulator:
+        # Simulator demos still use the exact same witd console and controller
+        # code.  The environment variable only replaces the physical motor
+        # transport with a localhost WIT_SIMULATOR/1 endpoint.
+        if "@" not in simulator:
+            raise ValueError(
+                "WIT_SIMULATOR_ENDPOINT 必须为 backend@127.0.0.1:port"
+            )
+        backend, endpoint = simulator.split("@", 1)
+        host, separator, port = endpoint.rpartition(":")
+        if (
+            not backend
+            or separator != ":"
+            or host not in {"127.0.0.1", "localhost"}
+            or not port.isdigit()
+            or not 1 <= int(port) <= 65535
+        ):
+            raise ValueError(
+                "仿真器仅允许 backend@127.0.0.1:port 本机端点"
+            )
+        command.extend(["--simulator", simulator])
     command.extend(payload_arguments(config["payload"]))
     if two_point_target_rad is not None:
         command.extend([
@@ -453,6 +483,8 @@ def run_real(
             f"{cartesian_trim_delay:g}",
             "--posvel-cartesian-trim-velocity-gate",
             f"{cartesian_trim_velocity_gate:g}",
+            "--posvel-cartesian-trim-settle-velocity-limit",
+            f"{cartesian_trim_settle_velocity_limit:g}",
             "--posvel-cartesian-trim-start-fraction",
             f"{cartesian_trim_start_fraction:g}",
             "--posvel-cartesian-trim-motors",

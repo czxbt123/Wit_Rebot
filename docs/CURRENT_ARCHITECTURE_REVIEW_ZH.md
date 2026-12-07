@@ -29,7 +29,7 @@
 2. **`witd_main.cpp` 职责过多**：一个文件同时负责启动、RPC、控制实验、FK/IK、调参和退出流程；
 3. **Runtime 与重力补偿耦合**：`RuntimeCore` 直接持有 `GravityClosedLoopController`，不利于扩展阻抗、轨迹和其他控制模式。
 
-当前 `build/panthera-ht-check` 中的 10 项 C++ 测试全部通过，说明现有基础可以渐进重构。
+当前 `build/wit-rebot-ht-check` 中的 10 项 C++ 测试全部通过，说明现有基础可以渐进重构。
 
 ## 3. 当前模块职责
 
@@ -140,7 +140,7 @@ MeshCat 已经放入 `WIT_visualization`。它可以依赖 Pinocchio，但 `WIT_
 当前 `configs/active.yaml` 选择：
 
 ```yaml
-product: PANTHERA_HT_V1
+product: WIT_REBOT_HT_V1
 robot_profile: configs/robots/Wit_Rebot_HT_v1.yaml
 calibration: configs/calibrations/Wit_Rebot_HT_arm.yaml
 deployment: configs/deployments/Wit_Rebot_HT_linux.yaml
@@ -154,7 +154,7 @@ deployment: configs/deployments/Wit_Rebot_HT_linux.yaml
 - `WIT_commissioning/config/Wit_Rebot_commissioning.yaml` 中仍有 DM URDF；
 - Web 默认 runtime 实例名仍是 `dm_arm`。
 
-当前 Panthera 构建依赖 CMake Cache 覆盖 DM 默认值，因此存在配置漂移风险。
+历史上的 HT 构建依赖 CMake Cache 覆盖 DM 默认值，因此存在配置漂移风险；当前统一为 Wit_Rebot_HT Profile。
 
 ### 6.2 推荐方案
 
@@ -186,7 +186,7 @@ build/<product>/resolved_profile.json
 
 ```json
 {
-  "product": "PANTHERA_HT_V1",
+  "product": "WIT_REBOT_HT_V1",
   "config_hash": "...",
   "backend": "high_torque",
   "protocol": "WIT_RPC/2"
@@ -453,7 +453,7 @@ IMotorBackend
 
 ## 16. 当前安全状态
 
-当前 Panthera-HT 配置中：
+当前 Wit_Rebot_HT 配置中：
 
 - `configs/robots/Wit_Rebot_HT_v1.yaml` 的 `hardware_profile.validated` 仍为 `false`；
 - `configs/calibrations/Wit_Rebot_HT_arm.yaml` 的 `validated` 仍为 `false`；

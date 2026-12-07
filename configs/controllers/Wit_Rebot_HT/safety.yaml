@@ -1,5 +1,5 @@
 schema_version: 1
-profile: PANTHERA_HT_V1
+profile: WIT_REBOT_HT_V1
 validated: false
 
 # 官方 state2 反馈不含温度；backend 必须标记 unavailable，不能以0°C代替。

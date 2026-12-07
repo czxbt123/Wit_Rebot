@@ -32,6 +32,11 @@ install(TARGETS ${PROJECT_NAME}
   RUNTIME DESTINATION bin)
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
+install(PROGRAMS
+  scripts/guarded_simulator
+  scripts/simulator_state_publisher
+  scripts/wait_for_simulator
+  DESTINATION lib/${PROJECT_NAME})
 install(FILES wit_runtime_ros2_control.xml DESTINATION share/${PROJECT_NAME})
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)

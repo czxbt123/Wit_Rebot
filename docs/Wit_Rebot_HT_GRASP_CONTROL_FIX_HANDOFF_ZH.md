@@ -1,7 +1,7 @@
-# Panthera-HT 抓取控制问题修复交接
+# Wit_Rebot_HT 抓取控制问题修复交接
 
 > 日期：2026-12-01  
-> 机器人：Panthera-HT，7 轴（J1～J6 机械臂，J7 夹爪）  
+> 机器人：Wit_Rebot_HT，7 轴（J1～J6 机械臂，J7 夹爪）
 > 目的：把当前实机抓取、MIT/POS_VEL 跟踪、夹爪和分析工具问题交给后续开发人员修复。  
 > 重要：本文中的 TCP 误差由编码器反馈和同一 URDF 正运动学计算，不是外部测量仪测得的绝对定位误差。
 
@@ -46,7 +46,7 @@ WIT_vision/graspnet/records/ordinary_grasp_20261201_134049.plan.json
 POS_VEL：
 
 ```bash
-cd /home/baitian/WIT_rebot
+cd "$(git rev-parse --show-toplevel)"
 
 miniforge3/envs/wit-pinocchio/bin/python \
   WIT_vision/graspnet/tools/Wit_Rebot_grasp_execute.py \
@@ -59,7 +59,7 @@ miniforge3/envs/wit-pinocchio/bin/python \
 MIT：
 
 ```bash
-cd /home/baitian/WIT_rebot
+cd "$(git rev-parse --show-toplevel)"
 
 miniforge3/envs/wit-pinocchio/bin/python \
   WIT_vision/graspnet/tools/Wit_Rebot_grasp_execute.py \
@@ -73,10 +73,10 @@ miniforge3/envs/wit-pinocchio/bin/python \
 
 ```text
 POS_VEL:
-logs/witd/panthera_ht/witd_kinematics_posvel_1796108716612.csv
+logs/witd/wit_rebot_ht/witd_kinematics_posvel_1796108716612.csv
 
 MIT:
-logs/witd/panthera_ht/witd_kinematics_mit_1796108793996.csv
+logs/witd/wit_rebot_ht/witd_kinematics_mit_1796108793996.csv
 ```
 
 图表和第一次对比报告：
@@ -285,7 +285,7 @@ WIT_runtime/src/witd_main.cpp
 
 - MIT 机械臂：J7 继续使用低力矩 MIT 接触闭合。
 - POS_VEL 机械臂：J7 使用小步渐进 POS_VEL 闭合，接触后锁定当前位置。
-- 已重新编译，`build/panthera-ht-check` 的 10 项 C++ 测试全部通过。
+- 已重新编译，`build/wit-rebot-ht-check` 的 10 项 C++ 测试全部通过。
 
 ### 后续任务
 
@@ -535,7 +535,7 @@ WIT_commissioning/common/kinematics.py
 
 ```text
 python -m py_compile：通过
-build/panthera-ht-check：构建通过
+build/wit-rebot-ht-check：构建通过
 ctest：10/10 通过
 POS_VEL 实机完整抓取：通过
 MIT 实机抓取：放回位精度门限中止

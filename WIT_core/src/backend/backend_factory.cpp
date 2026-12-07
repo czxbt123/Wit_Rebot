@@ -1,5 +1,6 @@
 #include "wit/core/backend/backend_factory.hpp"
 
+#include "wit/core/backend/shadow_motor_backend.hpp"
 #include "wit/core/vendors/dm/motor_client.hpp"
 
 #ifdef WIT_WITH_HIGH_TORQUE
@@ -42,6 +43,36 @@ std::unique_ptr<IMotorBackend> makeHighTorqueMotorBackend(
       "HighTorque backend is not compiled; configure with "
       "-DWIT_WITH_HIGH_TORQUE=ON");
 #endif
+}
+
+std::unique_ptr<IMotorBackend> makeMujocoMotorBackend(
+    const std::string& host,
+    std::uint16_t port,
+    const std::string& product_id,
+    std::vector<MujocoMotorMapping> mappings)
+{
+  return makeSimulatorMotorBackend(
+      "mujoco", host, port, product_id, std::move(mappings));
+}
+
+std::unique_ptr<IMotorBackend> makeSimulatorMotorBackend(
+    const std::string& simulator_name,
+    const std::string& host,
+    std::uint16_t port,
+    const std::string& product_id,
+    std::vector<MujocoMotorMapping> mappings)
+{
+  return std::make_unique<MujocoMotorClient>(
+      simulator_name, host, port, product_id, std::move(mappings));
+}
+
+std::unique_ptr<IMotorBackend> makeShadowMotorBackend(
+    std::unique_ptr<IMotorBackend> primary,
+    std::unique_ptr<IMotorBackend> shadow,
+    const std::string& comparison_csv_path)
+{
+  return std::make_unique<ShadowMotorBackend>(
+      std::move(primary), std::move(shadow), comparison_csv_path);
 }
 
 }  // namespace wit::core

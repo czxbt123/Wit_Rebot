@@ -1,4 +1,4 @@
-"""达妙电机版与Panthera-HT 版本共用的 MuJoCo 动作工具。"""
+"""Wit_Rebot_DM 与 Wit_Rebot_HT 共用的 MuJoCo 动作工具。"""
 
 from .joint_controller import JointPositionController
 from .remote import ActionClient

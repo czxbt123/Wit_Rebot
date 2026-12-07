@@ -11,13 +11,13 @@ import mujoco
 import yaml
 
 
-DEFAULT_PRODUCT_ID = "panthera_ht_rebot_v1"
+DEFAULT_PRODUCT_ID = "wit_rebot_ht_v1"
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY_ROOT = PACKAGE_ROOT.parent
 CONFIG_ROOT = PACKAGE_ROOT / "config"
-PREFERRED_PRODUCTS = ("panthera_ht_rebot_v1", "dm_rebot_v1")
+PREFERRED_PRODUCTS = ("wit_rebot_ht_v1", "dm_rebot_v1")
 
 
 @dataclass(frozen=True)
@@ -122,9 +122,16 @@ _LEGACY_ENVIRONMENT_ASSETS = {
     "object_blue_mat",
     "object_yellow_mat",
     "target_mat",
+    "wit_brand_blue",
+    "wit_brand_navy",
+    "wit_brand_white",
+    "wit_logo_white",
+    "wit_logo_texture",
+    "wit_logo_material",
     "groundplane",
 }
 _LEGACY_ENVIRONMENT_BODIES = {
+    "wit_brand_wall",
     "task_table",
     "red_cube",
     "blue_block",
@@ -200,6 +207,19 @@ def _load_composed_model(product: ProductSpec, xml_path: Path) -> mujoco.MjModel
             unresolved.append(original)
             continue
         mesh.attrib["file"] = asset_name
+        assets[asset_name] = source.read_bytes()
+
+    for texture in root.findall(".//texture[@file]"):
+        original = texture.attrib["file"]
+        source = Path(original)
+        if not source.is_absolute():
+            base = product.environment_path.parent if product.environment_path else xml_path.parent
+            source = (base / source).resolve()
+        if not source.is_file():
+            unresolved.append(original)
+            continue
+        asset_name = source.name
+        texture.attrib["file"] = asset_name
         assets[asset_name] = source.read_bytes()
 
     if unresolved:

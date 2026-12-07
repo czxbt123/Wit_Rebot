@@ -30,7 +30,7 @@ def _product_argument(parser: argparse.ArgumentParser, *, allow_all: bool = Fals
         "--product",
         default=DEFAULT_PRODUCT_ID,
         choices=choices,
-        help=f"机械臂电机配置版本（默认 {DEFAULT_PRODUCT_ID}，Panthera-HT电机）",
+        help=f"机械臂产品（默认 {DEFAULT_PRODUCT_ID}，Wit_Rebot_HT）",
     )
 
 
@@ -38,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="WIT 仓库统一 MuJoCo 后端")
     subparsers = parser.add_subparsers(dest="command")
 
-    menu = subparsers.add_parser("menu", help="交互选择动作（默认使用Panthera-HT电机）")
+    menu = subparsers.add_parser("menu", help="交互选择动作（默认使用 Wit_Rebot_HT）")
     _product_argument(menu)
 
     subparsers.add_parser("list", help="列出产品及其模型")
@@ -78,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     _product_argument(serve)
     serve.add_argument("--model", help="模型变体；默认读取产品配置")
     serve.add_argument("--host", default=DEFAULT_HOST, help="监听地址（默认仅本机）")
-    serve.add_argument("--port", type=int, default=DEFAULT_PORT, help="控制端口（默认8765）")
+    serve.add_argument("--port", type=int, default=DEFAULT_PORT, help="控制端口（默认9765）")
     serve_view = serve.add_mutually_exclusive_group()
     serve_view.add_argument(
         "--viewer",

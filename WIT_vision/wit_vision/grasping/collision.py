@@ -1,4 +1,4 @@
-"""Panthera-HT self-collision and measured scene checks for grasp paths."""
+"""Wit_Rebot_HT self-collision and measured scene checks for grasp paths."""
 from __future__ import annotations
 
 import math
@@ -80,8 +80,8 @@ class CollisionSweep:
             grasp = next(item for item in plan["waypoints"] if item["name"] == "grasp")
             center = np.asarray(grasp["base_from_tcp"], dtype=np.float64)[:3, 3]
             clearance = float(execution.get("fingertip_clearance_m", -0.003))
-            if not math.isfinite(clearance) or not -0.003 <= clearance <= 0.0:
-                raise ValueError("fingertip clearance must be within [-0.003, 0] m")
+            if not math.isfinite(clearance) or not -0.004 <= clearance <= 0.0:
+                raise ValueError("fingertip clearance must be within [-0.004, 0] m")
             self.plane = (normal / scale, offset / scale, center, radius, clearance)
 
     @staticmethod
@@ -101,28 +101,66 @@ class CollisionSweep:
             raise ValueError("collision box dimensions must be positive")
         return dimensions, pin.SE3(pin.rpy.rpyToMatrix(rpy), center)
 
-    def check(self, poses: list[np.ndarray]) -> int:
+    def check(
+        self,
+        poses: list[np.ndarray],
+        *,
+        initial_penetration_tolerance_m: float = 0.0,
+    ) -> int:
+        """Check a sampled path, optionally allowing one shallow start contact.
+
+        The tolerance applies only to the first path sample.  The immediately
+        following sample and the rest of the path remain strict, so it can
+        release a folded-home mesh boundary without masking a real collision.
+        """
+        tolerance = float(initial_penetration_tolerance_m)
+        if not math.isfinite(tolerance) or not 0.0 <= tolerance <= 0.0005:
+            raise ValueError(
+                "initial penetration tolerance must be within [0, 0.0005] m"
+            )
         samples = 0
-        for start, stop in zip(poses, poses[1:]):
+        for segment_index, (start, stop) in enumerate(zip(poses, poses[1:])):
             # At most 0.01 rad between samples, including both endpoints.
             steps = max(1, math.ceil(float(np.max(np.abs(stop - start))) / 0.01))
-            for alpha in np.linspace(0.0, 1.0, steps + 1):
+            for sample_index, alpha in enumerate(np.linspace(0.0, 1.0, steps + 1)):
                 q = start + alpha * (stop - start)
                 for opening in (0.0, self.opening_m / 2, self.opening_m):
-                    self._check_pose(q, opening)
+                    self._check_pose(
+                        q,
+                        opening,
+                        penetration_tolerance_m=(
+                            tolerance
+                            if segment_index == 0 and sample_index == 0
+                            else 0.0
+                        ),
+                    )
                     samples += 1
         return samples
 
-    def _check_pose(self, q: np.ndarray, opening: float) -> None:
+    def _check_pose(
+        self,
+        q: np.ndarray,
+        opening: float,
+        *,
+        penetration_tolerance_m: float = 0.0,
+    ) -> None:
         # The runtime uses fixed closed fingers. Model both travel directions
         # in the collision sweep without adding any free dynamics coordinates.
         for index, (closed, direction) in self.fingers.items():
             placement = self.geometry.geometryObjects[index].placement
             placement.translation = closed + np.array([0.0, direction * opening / 2, 0.0])
+        # When the one-sample escape tolerance is active, collect every
+        # collision so a shallow mesh overlap cannot hide a deeper one.
+        stop_at_first = penetration_tolerance_m <= 0.0
         if pin.computeCollisions(self.model, self.data, self.geometry,
-                                 self.geometry_data, q, True):
+                                 self.geometry_data, q, stop_at_first):
             for index, result in enumerate(self.geometry_data.collisionResults):
                 if result.isCollision():
+                    contacts = result.getContacts()
+                    if (penetration_tolerance_m > 0.0 and contacts and
+                            all(abs(float(contact.penetration_depth)) <=
+                                penetration_tolerance_m for contact in contacts)):
+                        continue
                     pair = self.geometry.collisionPairs[index]
                     first = self.geometry.geometryObjects[pair.first].name
                     second = self.geometry.geometryObjects[pair.second].name

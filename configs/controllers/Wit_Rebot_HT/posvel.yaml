@@ -1,20 +1,47 @@
 schema_version: 1
-profile: PANTHERA_HT_V1
+profile: WIT_REBOT_HT_V1
 controller: position_velocity_compensation
 validated: true
 validation_scope: upstream_panthera_ht_sdk
 
-# Panthera-HT专属轨迹约束。官方六轴硬件上限是1.0 rad/s，但实机
+# Panthera-HT专属轨迹约束。官方六轴硬件上限是1.0 rad/s；这是SDK
+# 示例0.5 rad/s的两倍，也是自动标定使用并通过实机验证的上限。
 # 从机械零位到IK(0.25, 0, 0.25)的往返测试表明：1.098 s快速轨迹会让
 # 承重轴J2/J3出现最大0.02/0.05 rad级动态滞后，TCP Z瞬时下探约10 mm。
-# 仍按承重情况分轴限速：J2/J3 为 0.7 rad/s，其余轴为 1.0 rad/s。
+# 抓取实测需要缩短观察位到预抓取位的重构时间；J2/J3 提升到厂商公开的
+# 1.0 rad/s 上限，并继续由加速度、jerk、TCP 限速及终点实测验收约束。
 # Ruckig 按下方加速度和 jerk 上限生成连续轨迹。
 trajectory:
   type: ruckig
-  minimum_duration_s: 1.0
-  max_velocity_rad_s: [1.0, 0.7, 0.7, 1.0, 1.0, 1.0]
-  max_acceleration_rad_s2: [1.0, 0.6, 0.6, 0.8, 1.0, 1.0]
-  max_jerk_rad_s3: [4.0, 2.0, 2.0, 3.0, 4.0, 4.0]
+  minimum_duration_s: 0.5
+  max_velocity_rad_s: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  # Match automatic hand-eye calibration: Ruckig keeps position, velocity and
+  # acceleration continuous while using 2 rad/s² and 8 rad/s³ limits.
+  max_acceleration_rad_s2: [2.0, 2.0, 2.0, 2.0, 2.0, 2.0]
+  max_jerk_rad_s3: [8.0, 8.0, 8.0, 8.0, 8.0, 8.0]
+
+# 抓取任务的关节速度请求上限（rad/s），witd 还会逐轴取与实机限速的较小值。
+# 接近香蕉及抬升时，沿用较低的 TCP 速度和关节加速度。
+grasp_motion:
+  # 14号 Demo 的分段最短时间及到位等待上限；接触点仍用关节反馈单独验收。
+  timing:
+    # commissioning控制台的外层MoveJ最短时长必须至少1 s；内层Ruckig
+    # 仍使用上方与自动标定一致的0.5 s最短时长，长距离动作会自动延长。
+    minimum_move_s: 1.0
+    # witd requires at least 0.20 s of stable feedback for endpoint acceptance.
+    settle_s: 0.20
+    settle_timeout_s: 0.6
+  free:
+    joint_velocity_rad_s: 1.0
+    joint_acceleration_rad_s2: 2.0
+    tcp_velocity_m_s: 0.25
+  contact:
+    joint_velocity_rad_s: 1.0
+    # Use the same Ruckig acceleration as automatic calibration throughout the
+    # cycle.  The Cartesian cap remains lower than free-space motion so the
+    # final approach is smooth without becoming an impact move.
+    joint_acceleration_rad_s2: 2.0
+    tcp_velocity_m_s: 0.08
 
 # 不把单个姿态或单次反馈格偏差写成全局常数；三点实测表明移动一个HT
 # 反馈格会在不同路径下跨到目标另一侧。当前通用控制使用重力前馈与有界
@@ -56,19 +83,20 @@ quantized_endpoint_selection:
   maximum_orientation_error_rad: 0.01
   minimum_vertical_error_m: -0.00005
 
-# 接触安全末段保护。它不是某个瓶子位置的固定补偿：所有POS_VEL目标都用
-# 实测TCP速度预测未来80 ms。如果预计世界Z会穿过目标平面，立即冻结慢速
-# 外环并回退到刚进入安全平面时的补偿，避免“先压下去、再修正回来”。
+# 接触安全末段保护。它不是某个瓶子位置的固定补偿：仅POS_VEL在非常接近
+# 终点并向下运动时，用实测TCP速度预测未来30 ms。如果预计世界Z会穿过
+# 目标平面，立即冻结慢速外环并回退到刚进入安全平面时的补偿，避免
+# “先压下去、再修正回来”。
 endpoint_vertical_guard:
   enabled: true
   clearance_m: 0.00005
-  prediction_horizon_s: 0.08
+  prediction_horizon_s: 0.03
   # 预测到可能穿越目标平面后，接管原主轨迹并生成连续的低速Ruckig着陆段。
   # 这些是任意目标通用的末段约束，不是第二点的专用关节参数。
-  landing_velocity_limit_rad_s: 0.10
-  landing_acceleration_limit_rad_s2: 0.10
-  landing_jerk_limit_rad_s3: 0.50
-  landing_minimum_duration_s: 0.80
+  landing_velocity_limit_rad_s: 0.25
+  landing_acceleration_limit_rad_s2: 0.80
+  landing_jerk_limit_rad_s3: 4.00
+  landing_minimum_duration_s: 0.25
 
 # 通用POS_VEL连续反馈外环：在主轨迹和停稳阶段始终根据实际反馈更新，
 # 不依赖特定目标点。累计偏置仍受URDF机械限位约束。
@@ -99,6 +127,9 @@ continuous_tracking_compensation:
   # 剩余误差，避免把SDK延时下的正常跟随误差积成终点过冲。
   start_fraction: 0.0
   velocity_gate_rad_s: 0.05
+  # 0.06 rad/s 实机反而使J3积累更大位置差后突然释放；0.10 rad/s
+  # 的25姿态数据没有 >0.20 rad/s 的停稳样本，因此恢复该实测值。
+  settle_velocity_limit_rad_s: 0.10
 
 # 流式 POS_VEL 的方向前馈，系数单位为秒。目标速度乘以系数得到位置补偿。
 # J2/J3 反向跟踪滞后较大。在零速时补偿平滑回零，并限制最大位置偏移。

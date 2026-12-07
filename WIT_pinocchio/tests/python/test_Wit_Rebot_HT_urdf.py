@@ -84,31 +84,27 @@ def test_panthera_runtime_model_loads_in_pinocchio():
 
     data = model.createData()
     pin.framesForwardKinematics(model, data, pin.neutral(model))
-    link6_from_tool = (
+    link6_from_tcp = (
         data.oMf[model.getFrameId("link6")].inverse()
-        * data.oMf[model.getFrameId("tool_link")]
-    )
-    tool_from_tcp = (
-        data.oMf[model.getFrameId("tool_link")].inverse()
         * data.oMf[model.getFrameId("tcp_link")]
     )
-    np.testing.assert_allclose(link6_from_tool.translation, [0.165, 0.0, 0.0])
     np.testing.assert_allclose(
-        tool_from_tcp.translation, [0.00768081, 0.0, 0.0]
+        link6_from_tcp.translation, [0.17268081, 0.0, 0.0]
     )
 
 
-def test_panthera_dynamics_match_cad_arm_without_detachable_camera():
+def test_wit_rebot_ht_dynamics_match_current_cad_arm():
     model = pin.buildModelFromUrdf(str(URDF))
     data = model.createData()
-    # Independent reference from the delivered CAD URDF with the camera removed.
+    # Regression reference generated from the reviewed CAD inertial properties.
+    # The detachable camera remains a runtime payload rather than URDF inertia.
     samples = (
         ([0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-         [0.0, 1.7842345329168001, 3.7049925614831998, 1.0193714541882, 0.0, -0.0001205098730613],
-         [0.06837860413983537, 0.07824517624869386, 0.13215964396434826, 0.016302411978840116, 0.006484925872823759, 0.0010736838031383672]),
+         [0.0, 1.798120923964479, 4.306636959139521, 1.0193714541882, 0.0, -0.0001205098730613],
+         [0.06531450232147676, 0.07613905148596699, 0.1456312033726965, 0.016302411978840116, 0.006484925872823759, 0.0010736838031383672]),
         ([0.2, 0.7, 0.8, -0.1, 0.1, -0.2],
-         [-2.6734598655576915e-17, 0.582186236662166, 3.6122112513522966, 1.0170600690130616, 2.513404584618478e-18, -4.239226436550053e-05],
-         [0.058255147023563894, 0.16484797448221383, 0.13088961110180145, 0.016276065458655082, 0.006436245660387235, 0.0010736838031383672]),
+         [-2.32651517036233e-17, 0.46992909372764924, 4.195252309060127, 1.0170600690130616, 2.513404584618478e-18, -4.239226436550053e-05],
+         [0.05630955457353434, 0.17835520310580893, 0.14436117051014963, 0.016276065458655082, 0.006436245660387235, 0.0010736838031383672]),
     )
     for q, gravity, mass_diagonal in samples:
         np.testing.assert_allclose(pin.computeGeneralizedGravity(model, data, np.array(q)), gravity, atol=1e-10)

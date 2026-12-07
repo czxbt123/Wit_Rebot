@@ -18,7 +18,7 @@ from WIT_ros2.wit_ros2.cli import (
 def test_run_product_defaults_to_wit() -> None:
     args = build_parser().parse_args(["run", "--entrypoint", "moveit"])
 
-    assert args.product == "panthera_ht_rebot_v1"
+    assert args.product == "wit_rebot_ht_v1"
     assert args.entrypoint == "moveit"
 
 
@@ -26,7 +26,7 @@ def test_run_product_defaults_to_wit() -> None:
 def test_noninteractive_commands_default_to_wit(command: str) -> None:
     args = build_parser().parse_args([command])
 
-    assert args.product == "panthera_ht_rebot_v1"
+    assert args.product == "wit_rebot_ht_v1"
 
 
 def test_restore_ros_pythonpath_after_repository_override() -> None:
@@ -103,7 +103,7 @@ def test_run_exports_the_selected_config_product(monkeypatch, tmp_path) -> None:
         entrypoints={"gravity": ("ros2", "launch", "example", "gravity.launch.py")},
         workspace=tmp_path,
         ros_distro="humble",
-        config_product="PANTHERA_HT_V1",
+        config_product="WIT_REBOT_HT_V1",
     )
     captured = {"environment": {}, "command": []}
 
@@ -144,8 +144,8 @@ def test_run_exports_the_selected_config_product(monkeypatch, tmp_path) -> None:
     )
 
     assert command_run(
-        "panthera_ht_rebot_v1", "gravity", ["mode:=menu"]
+        "wit_rebot_ht_v1", "gravity", ["mode:=menu"]
     ) == 0
-    assert captured["environment"]["WIT_EXPECTED_PRODUCT"] == "PANTHERA_HT_V1"
+    assert captured["environment"]["WIT_EXPECTED_PRODUCT"] == "WIT_REBOT_HT_V1"
     assert captured["environment"]["WIT_REBOT_ROOT"].endswith("WIT_rebot")
     assert captured["command"][-1] == "mode:=menu"

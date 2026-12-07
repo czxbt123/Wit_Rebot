@@ -6,6 +6,7 @@
 - `payloads/`：末端工具、相机和抓取物的质量、质心与惯量。
 - `deployments/`：COM/tty、波特率、频率、日志路径和本机差异。
 - `vendors/`：按厂家组织 SDK 配置。HT SDK 通过 `vendors/high_torque/Wit_Rebot_HT_follower_sdk.yaml` 加载通信板和电机配置。
+- `local/`：逐台设备的私有零位、串口和实验参数（Git 默认忽略）。模板见 `local.example/`。
 
 型号专属文件以 `Wit_Rebot_HT` 或 `Wit_Rebot_DM` 开头。控制器按同名目录分组，例如 `controllers/Wit_Rebot_HT/posvel.yaml`。
 

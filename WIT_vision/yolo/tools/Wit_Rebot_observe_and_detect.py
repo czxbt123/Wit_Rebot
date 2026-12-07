@@ -17,10 +17,7 @@ import yaml
 
 YOLO_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_POSE = (
-    PROJECT_ROOT
-    / "WIT_vision/camera/geminiproplus/records/calibration/hand_eye_auto/ready_pose.yaml"
-)
+DEFAULT_POSE = PROJECT_ROOT / "WIT_vision/graspnet/config/graspnet.yaml"
 GRASPNET_RECORDS = PROJECT_ROOT / "WIT_vision/graspnet/records"
 GRASP_PREVIEW = (
     PROJECT_ROOT / "WIT_vision/graspnet/tools/Wit_Rebot_grasp_plan_preview.py"
@@ -45,8 +42,15 @@ def grasp_results(ordinary: bool = False) -> set[Path]:
 def load_joint_command(path: Path) -> tuple[list[float], str]:
     document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     joints = document.get("ready_joints_rad")
+    if joints is None:
+        joints = (document.get("banana_demo") or {}).get(
+            "observation_joints_rad"
+        )
     if not isinstance(joints, list) or len(joints) != 6:
-        raise ValueError(f"{path}: ready_joints_rad must contain six values")
+        raise ValueError(
+            f"{path}: expected ready_joints_rad or "
+            "banana_demo.observation_joints_rad with six values"
+        )
     values = [float(value) for value in joints]
     if not all(math.isfinite(value) for value in values):
         raise ValueError(f"{path}: observation pose contains a non-finite value")
@@ -76,7 +80,7 @@ def arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-class", required=True)
     parser.add_argument("--pose", type=Path, default=DEFAULT_POSE)
-    parser.add_argument("--control-mode", choices=("mit", "posvel"), default="mit")
+    parser.add_argument("--control-mode", choices=("mit", "posvel"), default="posvel")
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -147,40 +151,49 @@ def main() -> int:
     try:
         console.expect("请选择 >")
         console.sendline("4" if args.control_mode == "mit" else "3")
-        console.expect("WIT> ")
+        startup_match = console.expect(
+            [r"按回车启动（输入 q 取消）> ", r"WIT> "]
+        )
         startup = console.before
+        if startup_match == 0:
+            console.sendline("")
+            console.expect("WIT> ")
+            startup += console.before
         print(startup, end="" if startup.endswith("\n") else "\n", flush=True)
-        expected_mode = "MIT" if args.control_mode == "mit" else "POS_VEL"
-        if f"mode={expected_mode}" not in startup:
-            raise RuntimeError(
-                f"requested {expected_mode}, but the runtime did not report that mode"
-            )
+        # Menu entry 4 starts MIT and entry 3 starts POS_VEL.  Reaching WIT>
+        # proves that the selected runtime completed startup; current quiet
+        # builds no longer print the former ``mode=MIT/POS_VEL`` banner.
+        print(f"{args.control_mode.upper()} runtime ready", flush=True)
 
-        console.sendline(command)
-        match = console.expect(
-            [r"Execute this target\? \[y/N\] ", r"Target rejected:", pexpect.EOF]
-        )
-        preview = console.before
-        print(preview, end="" if preview.endswith("\n") else "\n", flush=True)
-        if match != 0:
-            raise RuntimeError("observation target was rejected or the console exited")
-
-        confirmation = (
-            "y"
-            if args.auto_confirm
-            else input(
-                "已显示运动预览。确认工作区无人、无障碍并执行到观察位？[y/N] "
-            ).strip().lower()
-        )
+        confirmation = "y" if args.auto_confirm else input(
+            "确认工作区无人、无障碍并执行到观察位？[y/N] "
+        ).strip().lower()
         if confirmation not in {"y", "yes"}:
-            console.sendline("n")
-            console.expect("WIT> ", timeout=15)
             print("已取消观察位运动。")
             return 2
 
-        console.sendline("y")
-        console.expect("WIT> ", timeout=60)
-        motion_output = console.before
+        console.sendline(command)
+        match = console.expect(
+            [
+                r"Execute this target\? \[y/N\] ",
+                r"Target rejected:",
+                r"WIT> ",
+                pexpect.EOF,
+            ]
+        )
+        preview = console.before
+        print(preview, end="" if preview.endswith("\n") else "\n", flush=True)
+        if match == 0:
+            # Older consoles previewed the target and requested a second
+            # confirmation.  The current console executes a validated joint
+            # command immediately and returns directly to WIT>.
+            console.sendline("y")
+            console.expect("WIT> ", timeout=60)
+            motion_output = console.before
+        elif match == 2:
+            motion_output = preview
+        else:
+            raise RuntimeError("observation target was rejected or the console exited")
         print(
             motion_output,
             end="" if motion_output.endswith("\n") else "\n",
@@ -210,6 +223,7 @@ def main() -> int:
             else:
                 inference_args.extend(
                     [
+                        "--simple-dm",
                         "--support-clearance-margin",
                         str(args.support_clearance_margin),
                     ]
@@ -270,6 +284,8 @@ def main() -> int:
                 "--support-clearance-margin",
                 str(args.support_clearance_margin),
             ]
+            if args.ordinary:
+                preview_command.append("--simple-dm")
             if args.no_plan_viewer:
                 preview_command.append("--no-viewer")
             preview = subprocess.run(

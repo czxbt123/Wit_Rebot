@@ -39,7 +39,18 @@ from WIT_ros2.wit_ros2.cli import main as cli_main  # noqa: E402
 from WIT_ros2.wit_ros2.registry import active_product_id, load_product  # noqa: E402
 
 
-ENTRYPOINTS = ("display", "moveit", "runtime", "gravity", "mit", "posvel")
+ENTRYPOINTS = (
+    "display",
+    "moveit",
+    "runtime",
+    "gravity",
+    "mit",
+    "posvel",
+    "gazebo",
+    "mujoco",
+    "mujoco-twin",
+    "isaac",
+)
 
 
 def acquire_product_lock(product_id: str):
@@ -63,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "command",
-        choices=("list", "validate", "build", "test", "monitor", "record-tracking", "demo", *ENTRYPOINTS),
+        choices=("doctor", "list", "validate", "build", "test", "monitor", "record-tracking", "demo", *ENTRYPOINTS),
         help="demo：运行指定应用示例；monitor：独立查看电机反馈",
     )
     parser.add_argument(
@@ -80,6 +91,17 @@ def build_parser() -> argparse.ArgumentParser:
     csv_options.add_argument(
         "--no-csv", dest="csv_mode", action="store_const", const="false",
         help="重力补偿直接关闭 CSV 记录",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Gazebo、MuJoCo或Isaac不打开仿真/RViz图形窗口",
+    )
+    parser.add_argument(
+        "--target",
+        choices=("all", "ros2", "mujoco", "gazebo", "isaac"),
+        default="all",
+        help="doctor 要检查的环境（默认 all）",
     )
     return parser
 
@@ -135,6 +157,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("只有 gravity 命令可以指定重力模式")
     if args.csv_mode is not None and args.command != "gravity":
         parser.error("--csv / --no-csv 仅用于 gravity；实机运动学自动记录")
+    if args.headless and args.command not in {"gazebo", "mujoco", "mujoco-twin", "isaac"}:
+        parser.error("--headless 仅用于 gazebo、mujoco、mujoco-twin 或 isaac")
+    if args.target != "all" and args.command != "doctor":
+        parser.error("--target 仅用于 doctor")
+    if args.command == "doctor":
+        from WIT_ros2.wit_ros2.doctor import run_doctor
+
+        return run_doctor(REPOSITORY_ROOT, args.target)
     if args.command == "list":
         return cli_main(["list"])
 
@@ -150,6 +180,8 @@ def main(argv: list[str] | None = None) -> int:
         return cli_main([args.command, "--product", product_id])
 
     entrypoint = "kinematics" if args.command in {"mit", "posvel"} else args.command
+    if entrypoint == "mujoco-twin":
+        entrypoint = "mujoco_twin"
     cli_args = [
         "run", "--product", product_id, "--entrypoint", entrypoint,
     ]
@@ -159,6 +191,18 @@ def main(argv: list[str] | None = None) -> int:
             cli_args.extend(["--launch-arg", f"csv:={args.csv_mode}"])
     elif args.command in {"mit", "posvel"}:
         cli_args.extend(["--launch-arg", f"mode:={args.command}"])
+    elif args.command in {"gazebo", "mujoco", "mujoco-twin", "isaac"} and args.headless:
+        cli_args.extend(["--launch-arg", "use_rviz:=false"])
+        if args.command == "gazebo":
+            cli_args.extend(["--launch-arg", "server_only:=-s"])
+        else:
+            cli_args.extend(["--launch-arg", "headless:=true"])
+    if args.command == "mujoco-twin":
+        print(
+            "注意：mujoco-twin 使用真实机械臂作为主反馈并会使能实机；"
+            "MuJoCo仅用于影子对照。请托住机械臂并清空工作区。",
+            flush=True,
+        )
     try:
         lock_file = acquire_product_lock(product_id)
     except RuntimeError as error:

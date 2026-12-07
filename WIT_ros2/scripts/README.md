@@ -1,4 +1,4 @@
-# Panthera-HT ROS2 兼容脚本
+# Wit Rebot HT ROS2 启动脚本
 
 新的日常统一入口是：
 
@@ -9,9 +9,9 @@ python WIT_ros2/run.py moveit
 ```
 
 它从 `configs/active.yaml` 选择产品并自动加载ROS环境。本目录的
-`Wit_Rebot_HT.sh` 提供 HT 专属入口。旧路径 `panthera_ht.sh` 通过符号链接调用同一脚本。
+`Wit_Rebot_HT.sh` 提供 HT 专属入口。
 
-统一脚本负责加载 ROS2 Humble、定位仓库和运行 Panthera-HT 工作区。
+统一脚本负责加载 ROS 2 Humble、定位仓库和运行 Wit_Rebot_HT 工作区。
 
 ```bash
 # 校验、构建和测试

@@ -5,7 +5,7 @@
 ## 基础协议、控制器和 witd 安全骨架
 
 ```bash
-cd /home/baitian/WIT_rebot
+cd "$(git rev-parse --show-toplevel)"
 
 cmake -S . -B build/cpp \
   -DWIT_BUILD_TESTS=ON \
@@ -26,13 +26,13 @@ build/cpp/WIT_runtime/witd --self-test
 ## 使用现有 conda 环境构建 C++ Pinocchio
 
 ```bash
-cd /home/baitian/WIT_rebot
+cd "$(git rev-parse --show-toplevel)"
 
 cmake -S . -B build/cpp-pinocchio \
   -DWIT_BUILD_TESTS=ON \
   -DWIT_BUILD_RUNTIME=ON \
   -DWIT_WITH_PINOCCHIO=ON \
-  '-DCMAKE_PREFIX_PATH=/home/baitian/WIT_rebot/miniforge3/envs/wit-pinocchio/lib/python3.11/site-packages/cmeel.prefix;/opt/ros/humble'
+  -DCMAKE_PREFIX_PATH="$PWD/miniforge3/envs/wit-pinocchio/lib/python3.11/site-packages/cmeel.prefix;/opt/ros/humble"
 
 cmake --build build/cpp-pinocchio --parallel 2
 ctest --test-dir build/cpp-pinocchio --output-on-failure
@@ -61,11 +61,11 @@ build/cpp/WIT_runtime/witd --self-test
 
 ## 启动唯一硬件所有者
 
-当前 Panthera-HT 构建示例：
+当前 Wit_Rebot_HT 构建示例：
 
 ```bash
-./build/panthera-ht/WIT_runtime/witd \
-  --serve --instance-id panthera_ht --backend high_torque \
+./build/wit-rebot-ht/WIT_runtime/witd \
+  --serve --instance-id wit_rebot_ht --backend high_torque \
   --vendor-config configs/vendors/high_torque/Wit_Rebot_HT_follower_sdk.yaml \
   --rpc-host 127.0.0.1 --rpc-port 8765
 ```

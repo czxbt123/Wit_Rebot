@@ -12,13 +12,13 @@ from WIT_mujoco.wit_mujoco.interactive import (
 def test_no_cli_arguments_selects_interactive_menu() -> None:
     assert build_parser().parse_args([]).command is None
     assert build_parser().parse_args(["menu"]).command == "menu"
-    assert build_parser().parse_args(["menu"]).product == "panthera_ht_rebot_v1"
+    assert build_parser().parse_args(["menu"]).product == "wit_rebot_ht_v1"
 
 
 def test_cli_product_selection_defaults_to_wit() -> None:
-    assert build_parser().parse_args(["run"]).product == "panthera_ht_rebot_v1"
-    assert build_parser().parse_args(["serve"]).product == "panthera_ht_rebot_v1"
-    assert build_parser().parse_args(["validate"]).product == "panthera_ht_rebot_v1"
+    assert build_parser().parse_args(["run"]).product == "wit_rebot_ht_v1"
+    assert build_parser().parse_args(["serve"]).product == "wit_rebot_ht_v1"
+    assert build_parser().parse_args(["validate"]).product == "wit_rebot_ht_v1"
 
 
 def test_every_interactive_action_script_exists() -> None:

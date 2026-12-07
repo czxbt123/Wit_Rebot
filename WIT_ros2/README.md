@@ -1,12 +1,14 @@
 # WIT ROS2
 
-本目录管理同一套 **ReBot机械臂平台** 的ROS2适配。`达妙`与`Panthera-HT`只区分runtime后端；ROS2不加载厂商SDK、不打开串口/CAN，真机统一由`WIT_runtime/witd`拥有。
+本目录管理同一套 **WIT reBot 机械臂平台** 的 ROS 2 适配。`Wit_Rebot_DM` 与
+`Wit_Rebot_HT` 只区分产品配置和 runtime 后端；ROS 2 不加载厂商 SDK、不打开
+串口/CAN，真机统一由 `WIT_runtime/witd` 拥有。
 
 产品专用消息、MoveIt和显示包放在`workspaces/Wit_Rebot_HT/src/` 或 `workspaces/Wit_Rebot_DM/src/`；共享描述安装器和`witd`桥接放在`workspaces/common/src/`。不要提交`build/`、`install/`、`log/`、厂商SDK或嵌套`.git/`。
 
 | 产品标识 | 机械臂平台 | 电机版本 | 工作区 | ROS包数 |
 |---|---|---|---|---:|
-| `panthera_ht_rebot_v1` | ReBot机械臂 | Panthera-HT电机 | `workspaces/Wit_Rebot_HT/` | 3 |
+| `wit_rebot_ht_v1` | Wit_Rebot_HT | 高擎电机 | `workspaces/Wit_Rebot_HT/` | 3 |
 | `dm_rebot_v1` | ReBot机械臂 | 达妙电机 | `workspaces/Wit_Rebot_DM/` | 3 |
 
 公共工作区包含四个薄适配包：
@@ -22,6 +24,7 @@
 `--product`，也不需要手动加载 ROS 或工作区环境：
 
 ```bash
+python WIT_ros2/run.py doctor
 python WIT_ros2/run.py validate
 python WIT_ros2/run.py build
 python WIT_ros2/run.py display
@@ -30,14 +33,29 @@ python WIT_ros2/run.py runtime
 python WIT_ros2/run.py gravity
 python WIT_ros2/run.py mit
 python WIT_ros2/run.py posvel
+python WIT_ros2/run.py mujoco
+python WIT_ros2/run.py gazebo
+python WIT_ros2/run.py isaac
+python WIT_ros2/run.py mujoco-twin
 python WIT_ros2/run.py demo --list
 ```
+
+`mujoco`、`gazebo`和`isaac`均走同一条
+`MoveIt -> ros2_control -> WIT_RPC/1 -> witd -> WIT_SIMULATOR/1` 链路，切换物理引擎
+不改变上层控制接口。加 `--headless` 可关闭仿真窗口与 RViz。`mujoco-twin` 是实机影子
+联调入口：真实反馈仍负责控制和安全，MuJoCo只接收同一电机命令；该命令会使能真实机械臂。
+
+仿真启动后，除标准 `/joint_states` 外还发布：
+
+- `/wit/simulation/joint_states`：物理引擎测得的关节状态；
+- `/wit/simulation/position_error`：仿真减主反馈的 J1～J6 位置误差；
+- `/diagnostics`：后端连接状态、位置误差 RMS 和最大值。
 
 在独立终端执行 `python WIT_ros2/run.py monitor` 可查看实时电机反馈。
 HT 供电后可从失能状态直接开始监测，随后自动跟随 ROS2 或 Python 启动的控制会话。
 
 通用调试入口位于 `WIT_commissioning/demos/`，两种机器人共用。同目录下的
-`panthera_ht/` 提供 HT 的 MoveIt 应用示例。MoveIt 启动后，从另一终端运行
+`WIT_commissioning/demos/Wit_Rebot_HT/` 提供 HT 的 MoveIt 应用示例。MoveIt 启动后，从另一终端运行
 `python WIT_ros2/run.py demo 10_Wit_rebot_cartesian_sine`。
 
 `run.py` 会自动使用仓库的 `wit-rebot` Python 环境，并在子进程内部依次加载
@@ -63,8 +81,8 @@ PYTHONPATH="$PWD/WIT_ros2" python3 -m wit_ros2 list
 PYTHONPATH="$PWD/WIT_ros2" python3 -m wit_ros2 validate --product all
 ```
 
-MoveIt与MuJoCo不再直接连接。MoveIt只使用MockSystem或`witd`真机运行时；
-MuJoCo的模型、动作与仿真循环在顶层`WIT_mujoco`中独立运行。
+MoveIt不直接依赖任何物理引擎。Mock、真机、MuJoCo、Gazebo和Isaac都通过对应薄适配
+接入`witd`；MuJoCo模型、动作与仿真循环仍由顶层`WIT_mujoco`独立维护。
 
 ## 重力补偿与MIT运动学
 
@@ -96,6 +114,7 @@ MoveIt碰撞约束不同时，同一末端目标仍可能得到不同但都有�
 
 详细说明：
 
+- [公开教程快速入门](../docs/WIT_REBOT_HT_QUICKSTART_TUTORIAL_ZH.md)
 - [目录规范](docs/ARCHITECTURE_ZH.md)
 - [构建与运行](docs/BUILD_AND_RUN_ZH.md)
 - [示例程序运行、输入与验证](docs/EXAMPLES_ZH.md)

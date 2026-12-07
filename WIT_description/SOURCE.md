@@ -10,8 +10,8 @@
 J1--J3 使用 J4340P，J4--J7 使用 J4310。电机 ID、反馈 ID、量程和实例标定
 统一维护在根目录 `configs/`，部署与控制器必须在实机验证后才能解除保护。
 
-# Panthera-HT 模型
-本机采用 2026-12-04 SolidWorks 导出的 `Panthera-HT-2.zip`，质量属性取自包内 URDF。
+# Wit_Rebot_HT 模型
+本机采用 2026-12-04 SolidWorks 导出的供应商原始包 `Panthera-HT-2.zip`。其中 `base_link`（629.22454 g）和 `link3`（669.17784 g）的质量、局部质心及质心惯量取自 12 月 3 日实机测试包 `Panthera-HT_URDF_2026-12-03.zip` 内的 `Panthera_HT_kinematics.urdf`。
 源包 SHA-256 为 `f642fc2774756b32d2b75bfeb5b02d8eccf3981ffe9332d13c4540c775931f09`。
 运行模型在 `urdf/Wit_Rebot_HT.urdf`，同版几何分件在 `meshes/Wit_Rebot_HT/cad2/`。
 六个转动关节使用 CAD 原点和轴向，软件限位沿用机器人配置。

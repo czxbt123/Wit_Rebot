@@ -8,6 +8,7 @@ import time
 
 import cv2
 import numpy as np
+from pyorbbecsdk import OBPropertyID
 
 from camera import GeminiProPlusCamera
 from wit_vision.calibration import (
@@ -24,6 +25,22 @@ from wit_vision.calibration.robot_pose import WitdRobotPoseSource, stationary_pa
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "records" / "calibration" / "hand_eye"
 MANIFEST = OUTPUT / "dataset.json"
+
+
+def _requested_sample_count(trigger_path: Path | None, existing: int) -> int:
+    if trigger_path is None:
+        return existing + 1
+    try:
+        return int(trigger_path.read_text(encoding="utf-8").strip())
+    except (FileNotFoundError, OSError, ValueError):
+        return existing
+
+
+def _central_gray_mean(image: np.ndarray) -> float:
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    height, width = gray.shape
+    roi = gray[height // 4 : 3 * height // 4, width // 4 : 3 * width // 4]
+    return float(np.mean(roi))
 
 
 def _save_sample(
@@ -100,6 +117,14 @@ def main() -> int:
             "intended for an externally coordinated motion plan"
         ),
     )
+    parser.add_argument(
+        "--external-trigger-file",
+        type=Path,
+        help=(
+            "keep one camera window open and capture only when this file "
+            "contains a requested sample count greater than the current count"
+        ),
+    )
     parser.add_argument("--target-count", type=int, default=25)
     parser.add_argument("--settle-seconds", type=float, default=3.0)
     parser.add_argument("--verification-interval", type=float, default=0.5)
@@ -110,6 +135,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.single_shot and not args.auto:
         parser.error("--single-shot requires --auto")
+    if args.external_trigger_file is not None and not args.auto:
+        parser.error("--external-trigger-file requires --auto")
+    if args.external_trigger_file is not None and args.single_shot:
+        parser.error("--external-trigger-file cannot be combined with --single-shot")
     if not args.single_shot and args.target_count < 8:
         parser.error("--target-count must be at least 8")
 
@@ -135,6 +164,11 @@ def main() -> int:
         else None
     )
     existing = 0 if manifest is None else len(manifest["samples"])
+    trigger_path = (
+        args.external_trigger_file.expanduser().resolve()
+        if args.external_trigger_file is not None
+        else None
+    )
     if args.single_shot:
         args.target_count = existing + 1
     mode = "AUTO" if args.auto else "MANUAL"
@@ -165,10 +199,93 @@ def main() -> int:
 
     last_status_log_s = 0.0
     with GeminiProPlusCamera(ROOT / "config" / "camera.yaml") as camera:
+        tuning = camera.settings.get("brightness_tuning") or {}
+        tuning_enabled = bool(tuning.get("enabled", False) and args.auto)
+        target_gray = float(tuning.get("target_gray_mean", 105.0))
+        brightness_tolerance = float(tuning.get("tolerance", 4.0))
+        gain_min = int(tuning.get("gain_min", 0))
+        gain_max = int(tuning.get("gain_max", 70))
+        adjustment_interval = max(
+            1, int(tuning.get("adjustment_interval_frames", 8))
+        )
+        maximum_gain_step = max(1, int(tuning.get("maximum_gain_step", 5)))
+        required_stable_frames = max(1, int(tuning.get("stable_frames", 12)))
+        device = camera.pipeline.get_device()
+        gain = int(
+            (camera.settings.get("color_controls") or {}).get("gain", 0)
+        )
+        brightness_mean = float("nan")
+        brightness_stable_frames = 0
+        brightness_frame_index = 0
+        brightness_ready = not tuning_enabled
+        white_balance_locked = False
         while True:
             bundle = camera.read()
             if bundle is None or bundle.color_bgr is None:
                 continue
+            requested = _requested_sample_count(trigger_path, existing)
+            trigger_armed = requested > existing
+            if tuning_enabled and existing == 0:
+                brightness_frame_index += 1
+                brightness_mean = _central_gray_mean(bundle.color_bgr)
+                error = target_gray - brightness_mean
+                at_useful_limit = (
+                    (gain <= gain_min and error < 0.0)
+                    or (gain >= gain_max and error > 0.0)
+                )
+                within_target = abs(error) <= brightness_tolerance
+                if within_target or at_useful_limit:
+                    brightness_stable_frames += 1
+                else:
+                    brightness_stable_frames = 0
+                if (
+                    not within_target
+                    and not at_useful_limit
+                    and brightness_frame_index % adjustment_interval == 0
+                ):
+                    step = int(
+                        np.clip(
+                            round(error),
+                            -maximum_gain_step,
+                            maximum_gain_step,
+                        )
+                    )
+                    next_gain = int(np.clip(gain + step, gain_min, gain_max))
+                    if next_gain != gain:
+                        device.set_int_property(
+                            OBPropertyID.OB_PROP_COLOR_GAIN_INT, next_gain
+                        )
+                        gain = next_gain
+                    brightness_stable_frames = 0
+                brightness_ready = (
+                    brightness_stable_frames >= required_stable_frames
+                )
+                if (
+                    trigger_armed
+                    and brightness_ready
+                    and bool(tuning.get("lock_white_balance", True))
+                    and not white_balance_locked
+                ):
+                    white_balance = device.get_int_property(
+                        OBPropertyID.OB_PROP_COLOR_WHITE_BALANCE_INT
+                    )
+                    device.set_bool_property(
+                        OBPropertyID.OB_PROP_COLOR_AUTO_WHITE_BALANCE_BOOL,
+                        False,
+                    )
+                    device.set_int_property(
+                        OBPropertyID.OB_PROP_COLOR_WHITE_BALANCE_INT,
+                        white_balance,
+                    )
+                    white_balance_locked = True
+                    print(
+                        "Locked camera controls before sample 1: "
+                        f"gain={gain}, gray={brightness_mean:.1f}, "
+                        f"white_balance={white_balance}",
+                        flush=True,
+                    )
+            else:
+                brightness_ready = True
             observation = detect_charuco(bundle.color_bgr, board, intrinsics)
             preview = draw_charuco_observation(bundle.color_bgr, observation)
             robot_pose = None
@@ -184,8 +301,14 @@ def main() -> int:
             if rpc_error is not None:
                 status = f"AUTO {existing}/{args.target_count}: RPC {rpc_error}"
             elif args.auto and decision is not None:
-                status = f"AUTO {existing}/{args.target_count}: {decision.reason}"
-                if decision.ready:
+                if trigger_path is not None and not trigger_armed:
+                    status = (
+                        f"AUTO {existing}/{args.target_count}: camera ready, "
+                        "waiting for robot pose"
+                    )
+                else:
+                    status = f"AUTO {existing}/{args.target_count}: {decision.reason}"
+                if trigger_armed and decision.ready:
                     if observation is None or observation.camera_from_target is None:
                         status = f"AUTO {existing}/{args.target_count}: show board clearly"
                     elif observation.corner_count < args.minimum_corners:
@@ -202,6 +325,11 @@ def main() -> int:
                             f"AUTO {existing}/{args.target_count}: reprojection "
                             f"{observation.reprojection_error_px}"
                         )
+                if tuning_enabled and existing == 0 and not brightness_ready:
+                    status = (
+                        f"AUTO 0/{args.target_count}: tuning brightness "
+                        f"{brightness_mean:.1f}/{target_gray:.1f}, gain={gain}"
+                    )
             else:
                 status = f"MANUAL {existing}: C=capture  Q=quit"
             now_s = time.monotonic()
@@ -233,7 +361,10 @@ def main() -> int:
                 and observation.reprojection_error_px is not None
                 and observation.reprojection_error_px
                 <= args.maximum_reprojection_error
+                and brightness_ready
             )
+            if automatic_capture and trigger_path is not None:
+                automatic_capture = requested > existing
             if not automatic_capture and key != ord("c"):
                 continue
             if observation is None or observation.camera_from_target is None:

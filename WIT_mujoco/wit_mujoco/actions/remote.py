@@ -8,7 +8,9 @@ from typing import Any
 
 
 DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 8765
+# witd owns 8765.  Keep the lower-level simulator bridge on a distinct port so
+# the two services can run together.
+DEFAULT_PORT = 9765
 
 
 class ActionClient:

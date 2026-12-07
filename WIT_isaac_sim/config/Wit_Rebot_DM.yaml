@@ -8,11 +8,13 @@ environment: config/common/workcell.yaml
 
 asset:
   usd: assets/Wit_Rebot_DM/Wit_Rebot_DM.usda
+  preview_scene: assets/scenes/Wit_Rebot_DM_workcell.usda
   prim_path: /World/Robot
 
 kinematics:
   urdf: WIT_description/urdf/Wit_Rebot_DM.urdf
-  end_effector_frame: end_link
+  # 与产品配置、ROS 2 和 MuJoCo 共用同一个真实指尖坐标系。
+  end_effector_frame: tcp_link
 
 robot:
   joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
@@ -37,3 +39,4 @@ network:
   sim_host: 127.0.0.1
   command_port: 5005
   feedback_port: 5006
+  motor_bridge_port: 9767

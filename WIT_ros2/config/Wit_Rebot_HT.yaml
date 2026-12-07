@@ -1,35 +1,55 @@
 schema_version: 1
-product_id: panthera_ht_rebot_v1
-display_name: ReBot机械臂（Panthera-HT 版本）
+product_id: wit_rebot_ht_v1
+display_name: Wit_Rebot_HT
 robot_platform: ReBot机械臂
-motor_variant: panthera_ht
+motor_variant: high_torque
 motor_vendor: Panthera-HT
-config_product: PANTHERA_HT_V1
+config_product: WIT_REBOT_HT_V1
 ros_distro: humble
 workspace: workspaces/Wit_Rebot_HT
 
 packages:
   interfaces:
-    - panthera_interfaces
+    - wit_rebot_ht_interfaces
   moveit:
-    - panthera_moveit_config
-    - panthera_moveit_commander
+    - wit_rebot_ht_moveit_config
+    - wit_rebot_ht_moveit_commander
 
 entrypoints:
   display:
     - ros2
     - launch
-    - panthera_moveit_config
+    - wit_rebot_ht_moveit_config
     - display.launch.py
   fake:
     - ros2
     - launch
-    - panthera_moveit_config
+    - wit_rebot_ht_moveit_config
     - demo.launch.py
+  gazebo:
+    - ros2
+    - launch
+    - wit_rebot_ht_moveit_config
+    - gazebo_moveit.launch.py
+  mujoco:
+    - ros2
+    - launch
+    - wit_rebot_ht_moveit_config
+    - mujoco_moveit.launch.py
+  mujoco_twin:
+    - ros2
+    - launch
+    - wit_rebot_ht_moveit_config
+    - mujoco_twin.launch.py
+  isaac:
+    - ros2
+    - launch
+    - wit_rebot_ht_moveit_config
+    - isaac_moveit.launch.py
   runtime:
     - ros2
     - launch
-    - panthera_moveit_config
+    - wit_rebot_ht_moveit_config
     - witd_moveit.launch.py
   gravity:
     - ros2
@@ -49,6 +69,6 @@ entrypoints:
   moveit:
     - ros2
     - launch
-    - panthera_moveit_config
+    - wit_rebot_ht_moveit_config
     - demo.launch.py
 external_dependencies: []

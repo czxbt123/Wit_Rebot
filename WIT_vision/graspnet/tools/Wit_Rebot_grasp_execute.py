@@ -10,9 +10,12 @@ pregrasp pose for a final human clearance check before approaching the object.
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack, contextmanager
 import hashlib
+import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -109,6 +112,21 @@ def _load_plan(path: Path) -> tuple[dict, dict[str, np.ndarray]]:
     for name in ("pregrasp", "grasp", "lift"):
         if name not in by_name:
             raise ValueError(f"plan has no {name} waypoint")
+    placement_names = (
+        "place_transport",
+        "place_approach",
+        "place_release",
+        "place_retreat",
+    )
+    placement_present = [name in by_name for name in placement_names]
+    if any(placement_present) and not all(placement_present):
+        missing = [
+            name for name, present in zip(placement_names, placement_present)
+            if not present
+        ]
+        raise ValueError(
+            "placement plan is incomplete; missing " + ", ".join(missing)
+        )
     by_name["observation"] = _vector(
         document.get("current_arm_joints_rad"), "current_arm_joints_rad"
     )
@@ -157,6 +175,16 @@ def _joint_command(values: np.ndarray, limits: tuple[float, float, float] | None
     return "jr-limited " + " ".join(f"{value:.6g}" for value in limits) + f" {joints}"
 
 
+def _linear_command(transform: np.ndarray) -> str:
+    """Build a Cartesian MoveL command while preserving the reviewed pose."""
+    position = np.asarray(transform[:3, 3], dtype=np.float64)
+    rpy_deg = np.degrees(pin.rpy.matrixToRpy(transform[:3, :3]))
+    values = np.concatenate((position, rpy_deg))
+    if not np.all(np.isfinite(values)):
+        raise ValueError("MoveL target contains non-finite values")
+    return "movel " + " ".join(f"{value:.12f}" for value in values)
+
+
 def _set_phase(console: pexpect.spawn, label: str) -> None:
     console.sendline(f"phase {label}")
     console.expect("WIT> ", timeout=10)
@@ -201,10 +229,35 @@ def _send_reviewed(console: pexpect.spawn, command: str, label: str, *, phase: s
     return output
 
 
-def _close_until_contact(console: pexpect.spawn, grip: str) -> str:
+def _minimum_contact_travel(
+    gripper: dict, preopen_motor: float, contact_width_m: float
+) -> tuple[float, str]:
+    """Return closure required before J7 feedback may be called contact.
+
+    The vision width includes the configured finger clearance. Requiring J7
+    to reach that opening first prevents POS_VEL startup friction from being
+    mistaken for an object while the fingers are still far apart.
+    """
+    contact_motor, source = _preopen_motor(gripper, contact_width_m)
+    closed = float(gripper["motor_closed"])
+    direction = math.copysign(1.0, float(gripper["motor_open"]) - closed)
+    travel = direction * (preopen_motor - contact_motor)
+    if not math.isfinite(travel) or travel < 0.0:
+        raise ValueError("planned contact opening must not exceed J7 preopening")
+    lead = float(gripper.get("contact_detection_lead_rad", 0.0))
+    if not math.isfinite(lead) or lead < 0.0 or lead > 0.25:
+        raise ValueError(
+            "contact_detection_lead_rad must be finite and within [0, 0.25]"
+        )
+    return max(0.0, travel - lead), source
+
+
+def _close_until_contact(
+    console: pexpect.spawn, grip: str, minimum_travel_rad: float
+) -> str:
     """Close J7 toward its configured limit and require confirmed contact."""
     _set_phase(console, "gripper")
-    console.sendline(f"grasp {grip}")
+    console.sendline(f"grasp {grip} {minimum_travel_rad:.12f}")
     match = console.expect(
         [
             r"Execute this gripper grasp\? \[y/N\] ",
@@ -226,7 +279,9 @@ def _close_until_contact(console: pexpect.spawn, grip: str) -> str:
     if result is None:
         raise RuntimeError("gripper contact-close returned no result")
     if result.group(1) != "HELD":
-        raise RuntimeError(f"gripper did not hold an object: {result.group(1)}")
+        if result.group(1) == "EMPTY":
+            raise RuntimeError("J7 已闭合到空夹位置，未夹住物体，已取消抬升")
+        raise RuntimeError(f"夹爪未确认接触，J7 状态为 {result.group(1)}")
     return output
 
 
@@ -357,19 +412,36 @@ def _send_arm(
     lateral_limit_mm: float = 2.0,
     trim_position_threshold_mm: float | None = None,
     motion_limits: tuple[float, float, float] | None = None,
+    cartesian_linear: bool = False,
     collision: CollisionSweep,
     start_joints: np.ndarray,
+    maximum_attempts: int = 2,
+    initial_penetration_tolerance_m: float = 0.0,
 ) -> str:
     """Send an endpoint and use bounded feedback trim for static tracking error."""
 
+    if not 1 <= maximum_attempts <= 4:
+        raise ValueError("maximum endpoint attempts must be within [1, 4]")
     last_error: Exception | None = None
     command_joints = joints.copy()
-    for attempt in range(2):
-        collision.check([start_joints, command_joints])
-        phase = label.replace(" ", "_") + ("_trim" if attempt else "")
-        output = _send_reviewed(console, _joint_command(command_joints, motion_limits), label, phase=phase)
-        start_joints = command_joints.copy()
+    for attempt in range(maximum_attempts):
+        collision.check(
+            [start_joints, command_joints],
+            initial_penetration_tolerance_m=(
+                initial_penetration_tolerance_m if attempt == 0 else 0.0
+            ),
+        )
+        phase = label.replace(" ", "_") + (
+            f"_trim_{attempt}" if attempt else ""
+        )
+        command = (
+            _linear_command(_fk_transform(model, joints, tcp_frame))
+            if cartesian_linear and attempt == 0
+            else _joint_command(command_joints, motion_limits)
+        )
+        output = _send_reviewed(console, command, label, phase=phase)
         actual_joints = _read_console_joints(console)
+        start_joints = actual_joints.copy()
         joint_error, position_mm, orientation, position_error_vector_mm = _measured_accuracy(
             model,
             joints,
@@ -415,7 +487,7 @@ def _send_arm(
                     flush=True,
                 )
             return output
-        if attempt == 0:
+        if attempt < maximum_attempts - 1:
             # A second identical MIT target cannot remove a repeatable
             # load/static-friction offset.  Apply at most 0.015 rad of
             # joint-space command trim while continuing to validate the
@@ -423,8 +495,18 @@ def _send_arm(
             # waypoints may request this trim before their wider safety limit
             # is exceeded so carrying/retreat accuracy stays near 3 mm.
             correction = np.clip(joints - actual_joints, -0.015, 0.015)
+            # Accumulate several small trims for MIT's compliant joints, but
+            # never let the compensated command move more than 0.045 rad from
+            # the reviewed IK target.  Every intermediate segment still passes
+            # the full collision sweep and acceptance remains relative to the
+            # original reviewed target.
+            command_offset = np.clip(
+                command_joints + 0.90 * correction - joints,
+                -0.045,
+                0.045,
+            )
             command_joints = np.clip(
-                joints + 0.90 * correction,
+                joints + command_offset,
                 np.asarray(model.lowerPositionLimit[:6], dtype=np.float64),
                 np.asarray(model.upperPositionLimit[:6], dtype=np.float64),
             )
@@ -439,7 +521,8 @@ def _send_arm(
             )
             print(
                 f"{reason}; retrying once with bounded feedback trim "
-                f"{np.array2string(0.90 * correction, precision=5)} rad.",
+                f"{np.array2string(0.90 * correction, precision=5)} rad "
+                f"(attempt {attempt + 2}/{maximum_attempts}).",
                 flush=True,
             )
     assert last_error is not None
@@ -469,6 +552,19 @@ def _safe_stop(console: pexpect.spawn) -> None:
                 console.expect(pexpect.EOF, timeout=30)
             except (pexpect.EOF, pexpect.TIMEOUT):
                 pass
+
+
+def _hold_ready_then_safe_home(console: pexpect.spawn) -> None:
+    """Keep torque at the airborne ready pose until safe-home is requested."""
+
+    print(
+        "\n已返回准备抓取点，控制器继续保持使能，机械臂不会原地失能。\n"
+        "确认回零路径已清空后按 Enter：机械臂将受控回零并失能。",
+        file=sys.__stdout__,
+        flush=True,
+    )
+    input()
+    _safe_stop(console)
 
 
 def arguments() -> argparse.Namespace:
@@ -501,11 +597,201 @@ def arguments() -> argparse.Namespace:
             "automatic rejection and fault stops remain enabled"
         ),
     )
+    parser.add_argument(
+        "--pick-only",
+        action="store_true",
+        help=(
+            "stop after lifting; wait for the operator to support the object, "
+            "release it at the lift pose, then retreat"
+        ),
+    )
+    parser.add_argument(
+        "--finish-at-observation",
+        action="store_true",
+        help=(
+            "after a successful cycle, return to the captured observation "
+            "pose, hold torque there, then wait for Enter before safe-home/disable"
+        ),
+    )
+    parser.add_argument(
+        "--wait-at-observation",
+        action="store_true",
+        help=(
+            "carry the grasped object back to the observation/ready pose, "
+            "then wait for action 1 or 2 before returning home"
+        ),
+    )
     return parser.parse_args()
 
 
-def main() -> int:
-    args = arguments()
+def grasp_payload(override, *, dry_run):
+    path, payload = active_payload(override)
+    execution = _yaml(CONFIG)["execution"]
+    # 新配置单独记录质量来源，旧配置继续按原有的 source 字段判断。
+    mass_is_measured = (payload["mass_source"] == "measured" if "mass_source" in payload
+                        else payload.get("source") != "cad")
+    if (not dry_run and execution.get("require_measured_camera_payload")
+            and (payload["mass_kg"] <= 0 or not mass_is_measured)):
+        raise ValueError(f"{path}: 实机抓取需要已实测的相机和支架负载，请通过 --payload 指定")
+    return path, payload
+
+
+@contextmanager
+def grasp_console(control_mode, payload_path, *, timing=None, simulator=None):
+    """Keep one hardware owner for the complete reviewed grasp sequence."""
+    console_arguments = [str(CONSOLE), "--mode", control_mode]
+    if payload_path is not None:
+        console_arguments.extend(["--payload", str(payload_path)])
+    environment = os.environ.copy()
+    if timing is not None:
+        environment["WIT_KINEMATICS_MOVE_DURATION_S"] = str(timing["minimum_move_s"])
+        environment["WIT_KINEMATICS_SETTLE_S"] = str(timing.get("settle_s", 1.0))
+        environment["WIT_KINEMATICS_SETTLE_TIMEOUT_S"] = str(timing["settle_timeout_s"])
+    if simulator is not None:
+        environment["WIT_SIMULATOR_ENDPOINT"] = str(simulator)
+    console = pexpect.spawn(
+        sys.executable,
+        console_arguments,
+        cwd=str(PROJECT_ROOT),
+        env=environment,
+        encoding="utf-8",
+        timeout=60,
+    )
+    startup_transcript = io.StringIO()
+    console.logfile_read = startup_transcript
+    try:
+        try:
+            startup_match = console.expect(
+                [
+                    r"确认已托住机械臂.*按回车启动.*> ",
+                    r"WIT> ",
+                ],
+                timeout=60,
+            )
+            if startup_match == 0:
+                # Reaching this branch is possible only after this explicitly
+                # armed real-execution tool has passed its offline gates.  Submit
+                # the commissioning console's additional Panthera startup guard,
+                # then wait for the actual hardware command prompt.
+                console.sendline("")
+                console.expect("WIT> ", timeout=60)
+        except (pexpect.EOF, pexpect.TIMEOUT) as error:
+            startup = startup_transcript.getvalue()
+            if ("Motor connection disconnected" in startup or
+                    "motion feedback probe timed out" in startup):
+                reason = (
+                    "Panthera-HT 电机总线未就绪：CAN板已连接，但 J1-J7 "
+                    "没有反馈。请检查电机母线电源、急停和 CAN 接线后重试。"
+                )
+            else:
+                reason = "运动学控制台未能进入 WIT 命令状态。"
+            diagnostic = "\n".join(startup.splitlines()[-25:])
+            raise RuntimeError(
+                reason + (f"\n底层启动日志末尾：\n{diagnostic}" if diagnostic else "")
+            ) from error
+        startup = startup_transcript.getvalue()
+        console.logfile_read = None
+        print(startup, end="" if startup.endswith("\n") else "\n", flush=True)
+        # ``--mode`` selects the controller before witd starts.  Reaching the
+        # command prompt proves startup completed; quiet builds intentionally
+        # omit the old mode banner.
+        print(f"{control_mode.upper()} runtime ready", flush=True)
+        yield console
+    finally:
+        _safe_stop(console)
+
+
+def _moveit_routes(paths, waypoint, collision, tcp_frame):
+    """Validate MoveIt paths and return only waypoints that require joint transit.
+
+    Cartesian contact paths are still checked at every MoveIt vertex, but are
+    deliberately not replayed as a sequence of stop-and-settle joint targets.
+    The executor sends their reviewed endpoint through ``movel`` instead, so
+    the runtime follows one continuous line just like the calibration motion.
+    """
+    routes = {}
+    cartesian_paths = {"grasp", "lift", "place_release", "place_retreat"}
+    previous = waypoint["observation"]
+    forward = [
+        ("pregrasp", "pregrasp"),
+        ("grasp", "grasp"),
+        ("lift", "lift"),
+    ]
+    if all(name in waypoint for name in (
+        "place_transport", "place_approach", "place_release", "place_retreat"
+    )):
+        forward.extend([
+            ("place transport", "place_transport"),
+            ("place approach", "place_approach"),
+            ("place release", "place_release"),
+            ("place retreat", "place_retreat"),
+            ("placement observation return", "observation_return"),
+        ])
+    endpoints = {
+        "observation_return": waypoint["observation"],
+        **{name: value for name, value in waypoint.items()},
+    }
+    reviewed_paths = {}
+    for label, path_name in forward:
+        if path_name not in paths:
+            raise ValueError(f"MoveIt result is missing route: {path_name}")
+        path = [_vector(row, path_name) for row in paths[path_name]]
+        if len(path) < 2 or np.max(np.abs(path[0] - previous)) > 0.01:
+            raise ValueError(f"{label}: discontinuous MoveIt start")
+        target = endpoints[path_name]
+        joint_error, position_mm, orientation, _ = _measured_accuracy(
+            collision.model, target, path[-1], tcp_frame)
+        if joint_error > 0.01 or position_mm > 0.5 or orientation > 0.005:
+            raise ValueError(f"{label}: MoveIt endpoint differs from the reviewed TCP pose")
+        # Keep the measured-frame IK endpoints for the original endpoint acceptance gates.
+        path[0], path[-1] = previous, target
+        corners = []
+        for point in path:
+            corners.append(point)
+            while len(corners) >= 3:
+                first, middle, last = corners[-3:]
+                line = last - first
+                scale = float(line @ line)
+                if scale < 1e-16:
+                    break
+                alpha = float((middle - first) @ line) / scale
+                if not 0 <= alpha <= 1 or np.max(np.abs(first + alpha * line - middle)) > 1e-7:
+                    break
+                del corners[-2]
+        samples = collision.check(corners)
+        # MoveIt's Cartesian samples describe and validate a continuous line;
+        # they are not independent endpoints.  Replaying them through
+        # _send_arm forced the controller to brake, settle and re-accelerate at
+        # every sample, producing visible stair-step motion and false
+        # intermediate endpoint failures under load.  The final reviewed
+        # endpoint is executed with movel below, while the complete sampled
+        # path remains collision checked here.
+        routes[label] = [] if path_name in cartesian_paths else corners[1:-1]
+        reviewed_paths[path_name] = corners
+        execution_kind = (
+            "continuous Cartesian endpoint"
+            if path_name in cartesian_paths
+            else f"{len(corners) - 2} interior joint waypoints"
+        )
+        print(
+            f"MoveIt {label}: {len(path)} path points, {execution_kind}, "
+            f"{samples} collision samples passed"
+        )
+        previous = target
+    # The basic pick/replace cycle traverses the reviewed MoveIt paths in
+    # reverse.  Placement has its own explicitly planned return route above.
+    if "place_transport" not in reviewed_paths:
+        # These are the reverse of the already-reviewed Cartesian lift and
+        # grasp lines.  Execute them as one movel segment as well.
+        routes["replace"] = []
+        routes["retreat"] = []
+        routes["observation return"] = list(
+            reversed(reviewed_paths["pregrasp"][1:-1])
+        )
+    return routes
+
+
+def run_plan(args: argparse.Namespace, console=None, *, moveit_paths=None, progress=None) -> int:
     if not args.dry_run and not args.confirm_unchanged_scene:
         raise ValueError("real execution requires --confirm-unchanged-scene")
     plan_path = args.plan.expanduser().resolve()
@@ -525,10 +811,7 @@ def main() -> int:
         motion_limits = _grasp_motion_limits(execution["matched_timing_profile"])
     if any(limits is None for limits in motion_limits.values()):
         raise ValueError("grasp execution requires explicit free/contact motion limits")
-    payload_path, payload = active_payload(args.payload)
-    if (not args.dry_run and execution.get("require_measured_camera_payload")
-            and (payload["mass_kg"] <= 0 or payload.get("source") == "cad")):
-        raise ValueError("supply the measured camera and mount payload with --payload")
+    payload_path, payload = grasp_payload(args.payload, dry_run=args.dry_run)
     width = float(document.get("gripper_width_visualization_m", 0.0))
     if not 0.005 <= width <= 0.085:
         raise ValueError("planned gripper width is outside the reviewed range")
@@ -541,6 +824,9 @@ def main() -> int:
     if not width <= preopen_width <= 0.095:
         raise ValueError("planned gripper preopen width is outside the reviewed range")
     preopen_motor, opening_source = _preopen_motor(gripper, preopen_width)
+    minimum_contact_travel, contact_opening_source = _minimum_contact_travel(
+        gripper, preopen_motor, width
+    )
     home = np.zeros(6, dtype=np.float64)
     outward = [
         home,
@@ -549,16 +835,87 @@ def main() -> int:
         waypoint["grasp"],
         waypoint["lift"],
     ]
+    placement_names = (
+        "place_transport",
+        "place_approach",
+        "place_release",
+        "place_retreat",
+    )
+    place_in_destination = all(name in waypoint for name in placement_names)
+    if place_in_destination:
+        reviewed_path = outward + [
+            waypoint[name] for name in placement_names
+        ] + [waypoint["observation"], home]
+    else:
+        reviewed_path = outward + list(reversed(outward[:-1]))
     collision = CollisionSweep(urdf, document, payload, execution, preopen_width)
     if payload["mass_kg"] > 0.0 and not collision.model.existFrame(payload["frame"]):
         raise ValueError(f"tool payload frame is absent from the active URDF: {payload['frame']}")
-    samples = collision.check(outward + list(reversed(outward[:-1])))
+    samples = collision.check(reviewed_path)
+    routes = (_moveit_routes(moveit_paths, waypoint, collision, tcp_frame)
+              if moveit_paths is not None else {})
+
+    def follow(console, goal, label, **options):
+        # Both controllers use the same bounded correction budget. POS_VEL is
+        # normally accurate in one or two attempts, but encoder quantisation
+        # and loaded-axis hysteresis can leave it only a few tenths of a
+        # millimetre outside the strict 2 mm contact gate. Extra attempts do
+        # not relax acceptance and every corrected segment is collision
+        # checked against the original reviewed target.
+        options.setdefault("maximum_attempts", 4)
+        if progress:
+            progress(label)
+        for i, point in enumerate(routes.get(label, [])):
+            # MoveIt vertices are transit samples, not reviewed contact
+            # endpoints.  Requiring the final grasp's 2 mm / 0.01 rad gate at
+            # every sample made normal POS_VEL tracking lag abort a valid path
+            # before its reviewed endpoint.  Keep a bounded transition gate
+            # here; the original strict endpoint options are still applied by
+            # the final _send_arm call below.  Support-normal limits remain
+            # active during a Cartesian approach.
+            via_options = {
+                "position_limit_mm": max(
+                    5.0, float(options.get("position_limit_mm", 2.0))
+                ),
+                "joint_limit_rad": max(
+                    0.015, float(options.get("joint_limit_rad", 0.010))
+                ),
+                "orientation_limit_rad": max(
+                    0.015, float(options.get("orientation_limit_rad", 0.010))
+                ),
+            }
+            for key in (
+                "support_normal",
+                "support_down_limit_mm",
+                "support_up_limit_mm",
+            ):
+                if key in options:
+                    via_options[key] = options[key]
+            if "lateral_limit_mm" in options:
+                via_options["lateral_limit_mm"] = max(
+                    5.0, float(options["lateral_limit_mm"])
+                )
+            _send_arm(
+                console,
+                point,
+                f"{label} via {i+1}",
+                model=collision.model,
+                tcp_frame=tcp_frame,
+                collision=collision,
+                start_joints=options["start_joints"],
+                motion_limits=options["motion_limits"],
+                **via_options,
+            )
+            options["start_joints"] = _read_console_joints(console)
+        return _send_arm(console, goal, label, **options)
+
     kinematic_model = collision.model
     support_normal = np.asarray(document["support_normal_base"], dtype=np.float64)
     support_normal /= np.linalg.norm(support_normal)
     support_down_limit_mm = (
         float(document.get("support_clearance_margin_m", 0.0)) + 0.003
     ) * 1000.0
+    linear_contact_path = document.get("planning_mode") == "simple_dm_one_shot"
     print(f"Reviewed plan: {plan_path}")
     print(f"Control mode: {control_mode.upper()}; grip={grip}; matched_timing={args.matched_timing}")
     print(f"Active robot: {robot_model}; URDF={urdf}; TCP={tcp_frame}")
@@ -569,6 +926,10 @@ def main() -> int:
           f"{len(collision.obstacles)} scene boxes)")
     print(f"J7 preopen={preopen_motor:+.4f} rad "
           f"({preopen_width*1000:.1f} mm, {opening_source})")
+    print(
+        f"J7 contact detection starts after {minimum_contact_travel:.4f} rad closure "
+        f"(planned {width*1000:.1f} mm opening, {contact_opening_source})"
+    )
     if any(collision.model.frames[obj.parentFrame].name == "camera_link"
            for obj in collision.geometry.geometryObjects):
         print("Camera and mount collision geometry: loaded from URDF")
@@ -585,67 +946,63 @@ def main() -> int:
         print("DRY RUN COMPLETE: no motor was enabled.")
         return 0
 
-    console_arguments = [str(CONSOLE)]
-    if args.payload is not None:
-        console_arguments.extend(["--payload", str(payload_path)])
-    console = pexpect.spawn(
-        sys.executable,
-        console_arguments,
-        cwd=str(PROJECT_ROOT),
-        encoding="utf-8",
-        timeout=60,
-    )
+    using_camera_hold = console is not None
+    stack = ExitStack()
     completed = False
     object_may_be_held = False
     try:
-        console.expect("请选择 >")
-        console.sendline("3" if control_mode == "posvel" else "4")
-        startup_match = console.expect(
-            [
-                r"确认已托住机械臂.*按回车启动.*> ",
-                r"WIT> ",
-            ],
-            timeout=60,
-        )
-        startup = console.before
-        if startup_match == 0:
-            # Reaching this branch is possible only after this explicitly
-            # armed real-execution tool has passed its offline gates.  Submit
-            # the commissioning console's additional Panthera startup guard,
-            # then wait for the actual hardware command prompt.
-            console.sendline("")
-            console.expect("WIT> ", timeout=60)
-            startup += console.before
-        print(startup, end="" if startup.endswith("\n") else "\n", flush=True)
-        expected_mode = control_mode.upper()
-        if (
-            f"mode={expected_mode}" not in startup
-            and f"实机运动学 {expected_mode}" not in startup
-        ):
-            raise RuntimeError(f"{expected_mode} console did not start")
-
+        if console is None:
+            # Direct execution and the integrated banana demo must use the
+            # same commissioning timing; otherwise the direct path silently
+            # falls back to the old 4 s minimum for every waypoint.
+            _, timing_profile = active_controller(control_mode)
+            timing = timing_profile["grasp_motion"]["timing"]
+            console = stack.enter_context(
+                grasp_console(control_mode, payload_path, timing=timing)
+            )
         start_joints = _read_console_joints(console)
-        collision.check([start_joints, waypoint["observation"]])
+        if using_camera_hold and np.max(np.abs(start_joints - waypoint["observation"])) > 0.002:
+            print(
+                "规划期间 MIT 观察姿态发生轻微漂移；"
+                "将从当前实测姿态检查并前往预抓点。",
+                flush=True,
+            )
+        collision.check([start_joints, waypoint["pregrasp"]])
         _send_reviewed(console, f"g {preopen_motor:.12f}", "preopen gripper")
         # Observation and pregrasp are clearance waypoints, not contact
         # waypoints.  Keep the strict joint/orientation gates, but allow a
         # modest Cartesian tracking error while the fingers remain at least
         # 80 mm away from the object.  The actual grasp/replace waypoints keep
         # the stricter 2 mm gate below.
-        _send_arm(
-            console,
-            waypoint["observation"],
-            "observation",
-            collision=collision,
-            start_joints=_read_console_joints(console),
-            model=kinematic_model,
-            tcp_frame=tcp_frame,
-            motion_limits=motion_limits["free"],
-            position_limit_mm=5.0,
-            joint_limit_rad=0.012,
-            orientation_limit_rad=0.015,
-        )
-        _send_arm(
+        observation_feedback = _read_console_joints(console)
+        if using_camera_hold and np.max(np.abs(observation_feedback - waypoint["observation"])) > 0.002:
+            # The object pose was already transformed into base_link using the
+            # measured joints at capture time.  A later compliant MIT drift does
+            # not move that stationary object.  Start from the current measured
+            # joints and let the normal current->pregrasp collision sweep and
+            # strict pregrasp endpoint gate handle the motion; forcing the arm
+            # back to the camera pose adds error without improving geometry.
+            print(
+                "夹爪预张开后观察姿态发生轻微漂移；"
+                "将从当前实测姿态重新检查到预抓点的路径。",
+                flush=True,
+            )
+        if not using_camera_hold:
+            follow(
+                console,
+                waypoint["observation"],
+                "observation",
+                collision=collision,
+                start_joints=observation_feedback,
+                model=kinematic_model,
+                tcp_frame=tcp_frame,
+                motion_limits=motion_limits["free"],
+                position_limit_mm=5.0,
+                joint_limit_rad=0.012,
+                orientation_limit_rad=0.015,
+            )
+        pick_started = time.monotonic()
+        follow(
             console,
             waypoint["pregrasp"],
             "pregrasp",
@@ -654,9 +1011,13 @@ def main() -> int:
             model=kinematic_model,
             tcp_frame=tcp_frame,
             motion_limits=motion_limits["free"],
-            position_limit_mm=5.0,
-            joint_limit_rad=0.012,
-            orientation_limit_rad=0.015,
+            # This waypoint is 60 mm above the object and is checked against
+            # the full robot/camera collision model.  MIT's compliant hold can
+            # retain about 6 mm / 0.02 rad error here; keep contact waypoints
+            # strict while accepting that harmless free-space residual.
+            position_limit_mm=10.0,
+            joint_limit_rad=0.020,
+            orientation_limit_rad=0.025,
         )
         if args.auto_continue:
             print(
@@ -674,7 +1035,7 @@ def main() -> int:
                 print("Execution aborted at pregrasp; returning safely.")
                 return 2
 
-        _send_arm(
+        follow(
             console,
             waypoint["grasp"],
             "grasp",
@@ -683,6 +1044,7 @@ def main() -> int:
             model=kinematic_model,
             tcp_frame=tcp_frame,
             motion_limits=motion_limits["contact"],
+            cartesian_linear=linear_contact_path,
             # The contact pose is governed primarily by the measured TCP,
             # support-normal and lateral gates below.  Panthera's loaded J2/J4
             # feedback can retain about 0.013 rad error while the TCP is still
@@ -699,9 +1061,11 @@ def main() -> int:
             _read_console_joints(console),
             tcp_frame,
         )[:3, 3]
-        _close_until_contact(console, grip)
+        if progress:
+            progress("gripper")
+        _close_until_contact(console, grip, minimum_contact_travel)
         object_may_be_held = True
-        _send_arm(
+        follow(
             console,
             waypoint["lift"],
             "lift",
@@ -710,6 +1074,7 @@ def main() -> int:
             model=kinematic_model,
             tcp_frame=tcp_frame,
             motion_limits=motion_limits["contact"],
+            cartesian_linear=linear_contact_path,
             # Carrying a load creates a repeatable J2 static offset.  For the
             # non-contact lift waypoint, accept that offset only when the
             # measured TCP still clears the support surface by a useful
@@ -734,41 +1099,174 @@ def main() -> int:
             f"Measured support-normal lift: {measured_lift_m * 1000.0:.1f} mm",
             flush=True,
         )
-        print("Lift reached; holding for 2 seconds before replacing the object.")
-        time.sleep(2.0)
-        _send_arm(
-            console,
-            waypoint["grasp"],
-            "replace",
-            collision=collision,
-            start_joints=_read_console_joints(console),
-            model=kinematic_model,
-            tcp_frame=tcp_frame,
-            motion_limits=motion_limits["contact"],
-            joint_limit_rad=0.015,
-            orientation_limit_rad=0.015,
-            support_normal=support_normal,
-            support_down_limit_mm=support_down_limit_mm,
-            support_up_limit_mm=4.0,
-            lateral_limit_mm=2.0,
+        pick_elapsed_s = time.monotonic() - pick_started
+        print(
+            f"Pick-to-lift elapsed: {pick_elapsed_s:.3f} s "
+            f"({'PASS' if pick_elapsed_s <= 10.0 else 'OVER 10 s TARGET'})",
+            flush=True,
         )
-        _send_reviewed(console, f"g {preopen_motor:.12f}", "release")
-        object_may_be_held = False
-        _send_arm(
+        if place_in_destination:
+            follow(
+                console,
+                waypoint["place_transport"],
+                "place transport",
+                collision=collision,
+                start_joints=_read_console_joints(console),
+                model=kinematic_model,
+                tcp_frame=tcp_frame,
+                motion_limits=motion_limits["free"],
+                position_limit_mm=15.0,
+                joint_limit_rad=0.025,
+                orientation_limit_rad=0.030,
+                trim_position_threshold_mm=4.0,
+            )
+            follow(
+                console,
+                waypoint["place_approach"],
+                "place approach",
+                collision=collision,
+                start_joints=_read_console_joints(console),
+                model=kinematic_model,
+                tcp_frame=tcp_frame,
+                motion_limits=motion_limits["free"],
+                position_limit_mm=12.0,
+                joint_limit_rad=0.025,
+                orientation_limit_rad=0.030,
+                trim_position_threshold_mm=4.0,
+            )
+            follow(
+                console,
+                waypoint["place_release"],
+                "place release",
+                collision=collision,
+                start_joints=_read_console_joints(console),
+                model=kinematic_model,
+                tcp_frame=tcp_frame,
+                motion_limits=motion_limits["contact"],
+                cartesian_linear=True,
+                position_limit_mm=8.0,
+                joint_limit_rad=0.020,
+                orientation_limit_rad=0.025,
+                trim_position_threshold_mm=4.0,
+            )
+            _send_reviewed(
+                console,
+                f"g {preopen_motor:.12f}",
+                "release in destination",
+            )
+            object_may_be_held = False
+            follow(
+                console,
+                waypoint["place_retreat"],
+                "place retreat",
+                collision=collision,
+                start_joints=_read_console_joints(console),
+                model=kinematic_model,
+                tcp_frame=tcp_frame,
+                motion_limits=motion_limits["contact"],
+                cartesian_linear=True,
+                position_limit_mm=12.0,
+                joint_limit_rad=0.025,
+                orientation_limit_rad=0.030,
+                trim_position_threshold_mm=4.0,
+            )
+            follow(
+                console,
+                waypoint["observation"],
+                "placement observation return",
+                collision=collision,
+                start_joints=_read_console_joints(console),
+                model=kinematic_model,
+                tcp_frame=tcp_frame,
+                motion_limits=motion_limits["free"],
+                position_limit_mm=8.0,
+                joint_limit_rad=0.020,
+                orientation_limit_rad=0.025,
+            )
+            if bool(getattr(args, "finish_at_observation", False)):
+                if progress:
+                    progress("placement ready hold")
+                print(
+                    "READY_POSE_REACHED: placement complete; holding torque "
+                    "at the observation/ready pose.",
+                    flush=True,
+                )
+                _hold_ready_then_safe_home(console)
+            completed = True
+            print(
+                "REAL PLACE TEST COMPLETED; banana released in destination "
+                "and arm returned to the ready pose."
+            )
+            return 0
+        pick_only = bool(getattr(args, "pick_only", False))
+        wait_at_observation = bool(
+            getattr(args, "wait_at_observation", False)
+        )
+        if pick_only and wait_at_observation:
+            raise ValueError(
+                "pick-only and wait-at-observation cannot be enabled together"
+            )
+        if pick_only:
+            if progress:
+                progress("pick-only hold")
+            print(
+                "\n抓取和抬升已完成。请用手托住物体，然后按 Enter；"
+                "夹爪将在当前抬升位置松开。",
+                file=sys.__stdout__,
+                flush=True,
+            )
+            input()
+            _send_reviewed(
+                console, f"g {preopen_motor:.12f}", "release at lift"
+            )
+            object_may_be_held = False
+        elif not wait_at_observation:
+            print("Lift reached; holding for 0.5 seconds before replacing the object.")
+            time.sleep(0.5)
+            follow(
+                console,
+                waypoint["grasp"],
+                "replace",
+                collision=collision,
+                start_joints=_read_console_joints(console),
+                model=kinematic_model,
+                tcp_frame=tcp_frame,
+                motion_limits=motion_limits["contact"],
+                cartesian_linear=linear_contact_path,
+                # The object is already held and this waypoint only returns it to
+                # the reviewed support location.  Keep grasp acquisition at 2 mm,
+                # but allow the loaded return the measured 3 mm envelope observed
+                # on Panthera-HT before opening the fingers.
+                position_limit_mm=3.0,
+                joint_limit_rad=0.015,
+                orientation_limit_rad=0.015,
+                support_normal=support_normal,
+                support_down_limit_mm=support_down_limit_mm,
+                support_up_limit_mm=4.0,
+                lateral_limit_mm=2.0,
+            )
+            _send_reviewed(console, f"g {preopen_motor:.12f}", "release")
+            object_may_be_held = False
+        follow(
             console,
             waypoint["pregrasp"],
-            "retreat",
+            (
+                "carry retreat"
+                if wait_at_observation
+                else ("pick-only retreat" if pick_only else "retreat")
+            ),
             collision=collision,
             start_joints=_read_console_joints(console),
             model=kinematic_model,
             tcp_frame=tcp_frame,
             motion_limits=motion_limits["contact"],
-            position_limit_mm=5.0,
-            joint_limit_rad=0.012,
-            orientation_limit_rad=0.015,
+            cartesian_linear=linear_contact_path,
+            position_limit_mm=10.0,
+            joint_limit_rad=0.020,
+            orientation_limit_rad=0.025,
             trim_position_threshold_mm=3.0,
         )
-        _send_arm(
+        follow(
             console,
             waypoint["observation"],
             "observation return",
@@ -781,8 +1279,126 @@ def main() -> int:
             joint_limit_rad=0.012,
             orientation_limit_rad=0.015,
         )
+        if wait_at_observation:
+            if progress:
+                progress("ready hold")
+            print(
+                "\n已夹持物体回到准备抓取点。请选择下一步：\n"
+                "  1  先用手接住物体，夹爪松开，然后机械臂回零\n"
+                "  2  自动回到原抓取点放回物体，然后机械臂回零",
+                file=sys.__stdout__,
+                flush=True,
+            )
+            requested_action = getattr(args, "return_action", None)
+            if requested_action is not None:
+                requested_action = str(requested_action)
+                if requested_action not in {"1", "2"}:
+                    raise ValueError("return_action must be 1 or 2")
+                print(
+                    f"仿真/自动测试已选择 {requested_action}。",
+                    file=sys.__stdout__,
+                    flush=True,
+                )
+            while True:
+                action = requested_action or input("请输入 1 或 2 > ").strip()
+                if action == "1":
+                    _send_reviewed(
+                        console,
+                        f"g {preopen_motor:.12f}",
+                        "release at ready pose",
+                    )
+                    object_may_be_held = False
+                    break
+                if action == "2":
+                    if progress:
+                        progress("replace pregrasp")
+                    follow(
+                        console,
+                        waypoint["pregrasp"],
+                        "replace pregrasp",
+                        collision=collision,
+                        start_joints=_read_console_joints(console),
+                        model=kinematic_model,
+                        tcp_frame=tcp_frame,
+                        motion_limits=motion_limits["free"],
+                        position_limit_mm=5.0,
+                        joint_limit_rad=0.012,
+                        orientation_limit_rad=0.015,
+                    )
+                    follow(
+                        console,
+                        waypoint["grasp"],
+                        "replace",
+                        collision=collision,
+                        start_joints=_read_console_joints(console),
+                        model=kinematic_model,
+                        tcp_frame=tcp_frame,
+                        motion_limits=motion_limits["contact"],
+                        cartesian_linear=linear_contact_path,
+                        position_limit_mm=3.0,
+                        joint_limit_rad=0.015,
+                        orientation_limit_rad=0.015,
+                        support_normal=support_normal,
+                        support_down_limit_mm=support_down_limit_mm,
+                        support_up_limit_mm=4.0,
+                        lateral_limit_mm=2.0,
+                    )
+                    _send_reviewed(
+                        console, f"g {preopen_motor:.12f}", "release"
+                    )
+                    object_may_be_held = False
+                    if progress:
+                        progress("replace retreat")
+                    follow(
+                        console,
+                        waypoint["pregrasp"],
+                        "replace retreat",
+                        collision=collision,
+                        start_joints=_read_console_joints(console),
+                        model=kinematic_model,
+                        tcp_frame=tcp_frame,
+                        motion_limits=motion_limits["contact"],
+                        cartesian_linear=linear_contact_path,
+                        position_limit_mm=5.0,
+                        joint_limit_rad=0.012,
+                        orientation_limit_rad=0.015,
+                        trim_position_threshold_mm=3.0,
+                    )
+                    if progress:
+                        progress("replace observation return")
+                    follow(
+                        console,
+                        waypoint["observation"],
+                        "replace observation return",
+                        collision=collision,
+                        start_joints=_read_console_joints(console),
+                        model=kinematic_model,
+                        tcp_frame=tcp_frame,
+                        motion_limits=motion_limits["free"],
+                        position_limit_mm=5.0,
+                        joint_limit_rad=0.012,
+                        orientation_limit_rad=0.015,
+                    )
+                    break
+                print(
+                    "无效指令：请输入 1（接住物体后回零）或 2（放回后回零）。",
+                    file=sys.__stdout__,
+                    flush=True,
+                )
+        finish_at_observation = bool(
+            getattr(args, "finish_at_observation", False)
+        )
+        if finish_at_observation:
+            print(
+                "READY_POSE_REACHED: holding torque at the observation/ready pose.",
+                flush=True,
+            )
+            _hold_ready_then_safe_home(console)
         completed = True
-        print("REAL GRASP TEST COMPLETED; requesting safe-home and disable.")
+        if finish_at_observation:
+            print("REAL GRASP TEST COMPLETED; safe-home and disable completed.")
+        else:
+            print("REAL GRASP TEST COMPLETED; requesting safe-home and disable.")
         return 0
     finally:
         if object_may_be_held and console.isalive():
@@ -801,9 +1417,13 @@ def main() -> int:
                     f"Emergency release failed ({error}); requesting controlled return home.",
                     flush=True,
                 )
-        _safe_stop(console)
+        stack.close()
         if not completed:
             print("Real grasp sequence stopped; safe-home/disable requested.")
+
+
+def main() -> int:
+    return run_plan(arguments())
 
 
 if __name__ == "__main__":

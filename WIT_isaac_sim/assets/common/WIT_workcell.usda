@@ -1,0 +1,326 @@
+#usda 1.0
+(
+    defaultPrim = "Workcell"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "Workcell"
+{
+    def Scope "Looks"
+    {
+        def Material "IndustrialWhite"
+        {
+            token outputs:surface.connect = </Workcell/Looks/IndustrialWhite/PreviewSurface.outputs:surface>
+            def Shader "PreviewSurface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.96, 0.97, 0.98)
+                float inputs:metallic = 0.05
+                float inputs:roughness = 0.62
+                token outputs:surface
+            }
+        }
+        def Material "WitBlue"
+        {
+            token outputs:surface.connect = </Workcell/Looks/WitBlue/PreviewSurface.outputs:surface>
+            def Shader "PreviewSurface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.13, 0.42, 0.70)
+                float inputs:metallic = 0.05
+                float inputs:roughness = 0.48
+                token outputs:surface
+            }
+        }
+        def Material "WitNavy"
+        {
+            token outputs:surface.connect = </Workcell/Looks/WitNavy/PreviewSurface.outputs:surface>
+            def Shader "PreviewSurface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.055, 0.075, 0.095)
+                float inputs:roughness = 0.55
+                token outputs:surface
+            }
+        }
+        def Material "WitLogo"
+        {
+            token outputs:surface.connect = </Workcell/Looks/WitLogo/PreviewSurface.outputs:surface>
+            def Shader "PreviewSurface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </Workcell/Looks/WitLogo/LogoTexture.outputs:rgb>
+                float inputs:metallic = 0.0
+                float inputs:roughness = 0.75
+                token outputs:surface
+            }
+            def Shader "LogoTexture"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @../../../WIT_description/branding/Wit_Rebot_logo_no_tagline.png@
+                token inputs:sourceColorSpace = "sRGB"
+                float2 inputs:st.connect = </Workcell/Looks/WitLogo/PrimvarReader.outputs:result>
+                color3f outputs:rgb
+            }
+            def Shader "PrimvarReader"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                token inputs:varname = "st"
+                float2 outputs:result
+            }
+        }
+        def Material "ZoneBlue"
+        {
+            token outputs:surface.connect = </Workcell/Looks/ZoneBlue/PreviewSurface.outputs:surface>
+            def Shader "PreviewSurface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.13, 0.42, 0.70)
+                float inputs:opacity = 0.35
+                float inputs:roughness = 0.65
+                token outputs:surface
+            }
+        }
+        def Material "ZoneYellow"
+        {
+            token outputs:surface.connect = </Workcell/Looks/ZoneYellow/PreviewSurface.outputs:surface>
+            def Shader "PreviewSurface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.98, 0.78, 0.05)
+                float inputs:opacity = 0.35
+                float inputs:roughness = 0.65
+                token outputs:surface
+            }
+        }
+        def Material "ZoneGreen"
+        {
+            token outputs:surface.connect = </Workcell/Looks/ZoneGreen/PreviewSurface.outputs:surface>
+            def Shader "PreviewSurface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.16, 0.66, 0.46)
+                float inputs:opacity = 0.35
+                float inputs:roughness = 0.65
+                token outputs:surface
+            }
+        }
+    }
+
+    def Xform "TaskTable"
+    {
+        double3 xformOp:translate = (0.42, 0, -0.023)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Cube "Top" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {
+            rel material:binding = </Workcell/Looks/IndustrialWhite>
+            double size = 1
+            double3 xformOp:scale = (0.60, 0.52, 0.03)
+            uniform token[] xformOpOrder = ["xformOp:scale"]
+        }
+        def Cube "WitBlueFrontEdge"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (0, -0.258, 0.002)
+            double3 xformOp:scale = (0.60, 0.004, 0.034)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+        def Cube "MapZoneBlue"
+        {
+            rel material:binding = </Workcell/Looks/ZoneBlue>
+            double size = 1
+            double3 xformOp:translate = (-0.13, -0.13, 0.016)
+            double3 xformOp:scale = (0.11, 0.10, 0.001)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+        def Cube "MapZoneYellow"
+        {
+            rel material:binding = </Workcell/Looks/ZoneYellow>
+            double size = 1
+            double3 xformOp:translate = (-0.13, 0, 0.016)
+            double3 xformOp:scale = (0.11, 0.10, 0.001)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+        def Cube "MapZoneGreen"
+        {
+            rel material:binding = </Workcell/Looks/ZoneGreen>
+            double size = 1
+            double3 xformOp:translate = (-0.13, 0.13, 0.016)
+            double3 xformOp:scale = (0.11, 0.10, 0.001)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+        def Mesh "TableLogo"
+        {
+            rel material:binding = </Workcell/Looks/WitLogo>
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(-0.06, -0.06, 0.0152), (0.06, -0.06, 0.0152), (0.06, 0.06, 0.0152), (-0.06, 0.06, 0.0152)]
+            texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                interpolation = "vertex"
+            )
+            uniform token subdivisionScheme = "none"
+        }
+    }
+
+    # The brand wall is visual-only.  It intentionally has no collision API.
+    def Xform "WitBrandWall"
+    {
+        token visibility = "invisible"
+        double3 xformOp:translate = (0.36, 0.48, 0.36)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Cube "Panel"
+        {
+            rel material:binding = </Workcell/Looks/IndustrialWhite>
+            double size = 1
+            double3 xformOp:scale = (0.37, 0.02, 0.37)
+            uniform token[] xformOpOrder = ["xformOp:scale"]
+        }
+        def Cube "Header"
+        {
+            token visibility = "invisible"
+            rel material:binding = </Workcell/Looks/WitNavy>
+            double size = 1
+            double3 xformOp:translate = (0, -0.012, 0.145)
+            double3 xformOp:scale = (0.62, 0.004, 0.05)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        # Geometric WIT mark, built from portable USD primitives.
+        def Cube "LogoW1"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (-0.225, -0.013, 0.045)
+            float3 xformOp:rotateXYZ = (0, -33.23, 0)
+            double3 xformOp:scale = (0.120, 0.004, 0.024)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+        }
+        def Cube "LogoW2"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (-0.145, -0.013, 0.045)
+            float3 xformOp:rotateXYZ = (0, 33.23, 0)
+            double3 xformOp:scale = (0.120, 0.004, 0.024)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+        }
+        def Cube "LogoW3"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (-0.065, -0.013, 0.045)
+            float3 xformOp:rotateXYZ = (0, -33.23, 0)
+            double3 xformOp:scale = (0.120, 0.004, 0.024)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+        }
+        def Cube "LogoW4"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (0.015, -0.013, 0.045)
+            float3 xformOp:rotateXYZ = (0, 33.23, 0)
+            double3 xformOp:scale = (0.120, 0.004, 0.024)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+        }
+        def Cube "LogoI"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (0.090, -0.013, 0.048)
+            double3 xformOp:scale = (0.026, 0.004, 0.140)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+        def Cube "LogoIDot"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (0.112, -0.013, 0.132)
+            float3 xformOp:rotateXYZ = (0, -29.79, 0)
+            double3 xformOp:scale = (0.054, 0.004, 0.024)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+        }
+        def Cube "LogoTTop"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (0.205, -0.013, 0.102)
+            double3 xformOp:scale = (0.150, 0.004, 0.026)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+        def Cube "LogoTStem"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (0.185, -0.013, 0.035)
+            float3 xformOp:rotateXYZ = (0, -12.61, 0)
+            double3 xformOp:scale = (0.028, 0.004, 0.130)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+        }
+
+        def Cube "Wordmark1"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (-0.210, -0.013, -0.090)
+            double3 xformOp:scale = (0.100, 0.004, 0.022)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+        def Cube "Wordmark2"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (-0.075, -0.013, -0.090)
+            double3 xformOp:scale = (0.100, 0.004, 0.022)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+        def Cube "Wordmark3"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (0.060, -0.013, -0.090)
+            double3 xformOp:scale = (0.100, 0.004, 0.022)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+        def Cube "Wordmark4"
+        {
+            rel material:binding = </Workcell/Looks/WitBlue>
+            double size = 1
+            double3 xformOp:translate = (0.195, -0.013, -0.090)
+            double3 xformOp:scale = (0.100, 0.004, 0.022)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+        def Cube "Baseline"
+        {
+            rel material:binding = </Workcell/Looks/WitNavy>
+            double size = 1
+            double3 xformOp:translate = (0, -0.013, -0.135)
+            double3 xformOp:scale = (0.53, 0.004, 0.012)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+        def Mesh "LogoPanel"
+        {
+            rel material:binding = </Workcell/Looks/WitLogo>
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(-0.18, -0.016, -0.18), (0.18, -0.016, -0.18), (0.18, -0.016, 0.18), (-0.18, -0.016, 0.18)]
+            texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+                interpolation = "vertex"
+            )
+            uniform token subdivisionScheme = "none"
+        }
+        def Cube "TaglineCover"
+        {
+            rel material:binding = </Workcell/Looks/IndustrialWhite>
+            double size = 1
+            double3 xformOp:translate = (0, -0.018, -0.125)
+            double3 xformOp:scale = (0.36, 0.002, 0.10)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+    }
+}

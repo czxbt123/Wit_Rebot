@@ -1,6 +1,8 @@
 add_library(wit_core
   src/backend/backend_factory.cpp
   src/backend/compact_motion_client.cpp
+  src/backend/mujoco_motor_client.cpp
+  src/backend/shadow_motor_backend.cpp
   src/protocol/compact_motion.cpp
   src/transport/dm_usb2can_serial.cpp
   src/vendors/dm/motor_client.cpp

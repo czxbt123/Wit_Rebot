@@ -176,6 +176,25 @@ def build_command(
         "--safe-home-velocity-limit", f"{safe_home_velocity:g}",
         "--confirm-supported",
     ]
+    simulator = os.environ.get("WIT_SIMULATOR_ENDPOINT", "").strip()
+    if simulator:
+        if "@" not in simulator:
+            raise ValueError(
+                "WIT_SIMULATOR_ENDPOINT 必须为 backend@127.0.0.1:port"
+            )
+        backend, endpoint = simulator.split("@", 1)
+        host, separator, port = endpoint.rpartition(":")
+        if (
+            not backend
+            or separator != ":"
+            or host not in {"127.0.0.1", "localhost"}
+            or not port.isdigit()
+            or not 1 <= int(port) <= 65535
+        ):
+            raise ValueError(
+                "仿真器仅允许 backend@127.0.0.1:port 本机端点"
+            )
+        command.extend(["--simulator", simulator])
     if gravity_mode == "velocity_lock":
         gravity_lock = config["gravity_lock"]
         command.extend(

@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPOSITORY_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 ROS_SETUP="/opt/ros/humble/setup.bash"
 ROS_PYTHON="/usr/bin/python3"
-PRODUCT_ID="panthera_ht_rebot_v1"
+PRODUCT_ID="wit_rebot_ht_v1"
 
 usage() {
   cat <<'EOF'
@@ -14,7 +14,7 @@ usage() {
 
 命令：
   validate  校验工作区结构（不启动 ROS 节点）
-  build     构建公共工作区和 Panthera-HT 工作区
+  build     构建公共工作区和 Wit_Rebot_HT 工作区
   test      运行工作区测试
   display   启动关节滑块和 RViz 模型显示
   moveit    启动 MockSystem、MoveIt 和 RViz（仿真规划执行）
@@ -48,7 +48,7 @@ setup_environment() {
   set -u
   export PYTHONPATH="${REPOSITORY_ROOT}/WIT_ros2${PYTHONPATH:+:${PYTHONPATH}}"
   export WIT_REBOT_ROOT="${REPOSITORY_ROOT}"
-  export WIT_EXPECTED_PRODUCT="PANTHERA_HT_V1"
+  export WIT_EXPECTED_PRODUCT="WIT_REBOT_HT_V1"
   if [[ -z "${WIT_PYTHON_EXECUTABLE:-}" &&
     -x "${REPOSITORY_ROOT}/miniforge3/envs/wit-rebot/bin/python" ]]; then
     export WIT_PYTHON_EXECUTABLE="${REPOSITORY_ROOT}/miniforge3/envs/wit-rebot/bin/python"

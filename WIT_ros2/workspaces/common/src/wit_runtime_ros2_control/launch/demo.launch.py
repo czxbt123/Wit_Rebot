@@ -32,6 +32,12 @@ def _launch_demo(context):
     script = demo_script(product.product_id, LaunchConfiguration("name").perform(context))
     ros_args = shlex.split(LaunchConfiguration("ros_args").perform(context))
     command = [os.environ.get("WIT_PYTHON_EXECUTABLE") or sys.executable, str(script), *ros_args]
+    # 抓取使用项目的 Pinocchio 和相机 SDK，各自的 Python 环境负责装载依赖。
+    if script.stem in {
+        "14_Wit_rebot_pick_banana",
+        "16_Wit_rebot_pick_banana_to_box",
+    }:
+        command = ["env", "-u", "PYTHONPATH", "-u", "LD_LIBRARY_PATH", *command, "--moveit"]
     # 文字示例可以从交互终端读取文本。
     terminal = shlex.quote(os.ctermid())
     command = [

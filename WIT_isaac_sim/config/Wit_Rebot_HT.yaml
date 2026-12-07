@@ -1,13 +1,14 @@
 schema_version: 1
-product_id: panthera_ht_rebot_v1
-display_name: reBot（Panthera-HT 版本）
+product_id: wit_rebot_ht_v1
+display_name: Wit_Rebot_HT
 variant:
   dimension: motor
-  name: Panthera-HT
+  name: high_torque
 environment: config/common/workcell.yaml
 
 asset:
   usd: assets/Wit_Rebot_HT/Wit_Rebot_HT.usda
+  preview_scene: assets/scenes/Wit_Rebot_HT_workcell.usda
   prim_path: /World/Robot
 
 kinematics:
@@ -23,7 +24,20 @@ robot:
   gripper_joint_names: [gripper_L_joint, gripper_R_joint]
   gripper_signs: [-1.0, 1.0]
   gripper_max_per_finger_m: 0.04
-  collision_filter_suffixes: []
+  # The fingers, palm and camera are rigidly/joint-connected parts of one tool.
+  # Filter only their mutual contacts; they still collide with external objects.
+  # Without this group the convex CAD hulls overlap at the closed pose and feed
+  # a high-frequency contact jitter back into J5/J6.
+  collision_filter_suffixes:
+    - /link6/gripper_center_link/gripper_center_black
+    - /link6/gripper_center_link/gripper_center_silver
+    - /gripper_L_link/finger_left_link_silver
+    - /gripper_L_link/finger_left_link_black
+    - /gripper_L_link/finger_left_link_white
+    - /gripper_R_link/finger_right_link_silver
+    - /gripper_R_link/finger_right_link_black
+    - /gripper_R_link/finger_right_link_white
+    - /camera_link/camera_link_black
   actuator:
     # 可复现的 Isaac Sim PD 基线；取得 Panthera-HT 真机辨识值后只替换本节。
     position_stiffness: [500.0, 1500.0, 1000.0, 150.0, 80.0, 50.0]
@@ -38,3 +52,4 @@ network:
   sim_host: 127.0.0.1
   command_port: 5005
   feedback_port: 5006
+  motor_bridge_port: 9767

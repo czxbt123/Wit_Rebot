@@ -96,10 +96,10 @@ if(WIT_BUILD_TESTS)
   add_executable(wit_runtime_test tests/cpp/test_runtime.cpp)
   target_link_libraries(wit_runtime_test PRIVATE WIT::runtime)
   add_test(NAME wit_runtime_test COMMAND wit_runtime_test)
-  # Keep the optional Panthera product files buildable without selecting them
+  # Keep the optional Wit_Rebot_HT product files buildable without selecting them
   # as the active robot or requiring HighTorque hardware/SDK at test time.
   add_test(
-    NAME wit_panthera_profile_generation_test
+    NAME wit_rebot_ht_profile_generation_test
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/generate_wit_profile.py"
             --robot
@@ -117,7 +117,7 @@ if(WIT_BUILD_TESTS)
             --deployment
             "${CMAKE_SOURCE_DIR}/configs/deployments/Wit_Rebot_HT_linux.yaml"
             --output
-            "${CMAKE_CURRENT_BINARY_DIR}/generated/panthera_ht_profile_test.cpp"
+            "${CMAKE_CURRENT_BINARY_DIR}/generated/wit_rebot_ht_profile_test.cpp"
   )
   if(WIT_WITH_PINOCCHIO)
     add_test(

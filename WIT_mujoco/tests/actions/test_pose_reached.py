@@ -10,7 +10,7 @@ from WIT_mujoco.wit_mujoco.actions import SimulationRunner, interpolate_pose
     ("product_id", "goal"),
     [
         ("dm_rebot_v1", np.array([0.0, -0.2, -0.3, 0.0, 0.0, 0.0])),
-        ("panthera_ht_rebot_v1", np.array([0.0, 0.2, 0.3, 0.0, 0.0, 0.0])),
+        ("wit_rebot_ht_v1", np.array([0.0, 0.2, 0.3, 0.0, 0.0, 0.0])),
     ],
 )
 def test_smooth_action_reaches_goal(product_id: str, goal: np.ndarray) -> None:

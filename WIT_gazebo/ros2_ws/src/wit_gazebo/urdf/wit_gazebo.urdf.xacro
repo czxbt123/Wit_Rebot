@@ -1,0 +1,83 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="wit_rebot_ht_gazebo">
+  <xacro:arg name="controllers_file" default="$(find wit_gazebo)/config/controllers.yaml"/>
+  <!-- Collision-free observation pose used only when the Gazebo entity is
+       created. It does not change the calibrated robot zero offsets. -->
+  <xacro:arg name="initial_joint1" default="0.0226194672"/>
+  <xacro:arg name="initial_joint2" default="0.7357610460"/>
+  <xacro:arg name="initial_joint3" default="1.0298140600"/>
+  <xacro:arg name="initial_joint4" default="-0.7879114750"/>
+  <xacro:arg name="initial_joint5" default="-0.00691150455"/>
+  <xacro:arg name="initial_joint6" default="0.0"/>
+  <xacro:include filename="$(find wit_description_ros)/urdf/Wit_Rebot_HT.xacro"/>
+
+  <link name="world"/>
+  <joint name="world_joint" type="fixed">
+    <parent link="world"/>
+    <child link="base_link"/>
+  </joint>
+
+  <!-- Friction/material baseline adapted from HighTorque Panthera-HT_ROS2. -->
+  <xacro:macro name="wit_gazebo_link" params="link friction:=0.5">
+    <gazebo reference="${link}">
+      <material>Gazebo/Grey</material>
+      <mu1>${friction}</mu1>
+      <mu2>${friction}</mu2>
+      <selfCollide>false</selfCollide>
+    </gazebo>
+  </xacro:macro>
+  <xacro:wit_gazebo_link link="base_link"/>
+  <xacro:wit_gazebo_link link="link1"/>
+  <xacro:wit_gazebo_link link="link2"/>
+  <xacro:wit_gazebo_link link="link3"/>
+  <xacro:wit_gazebo_link link="link4"/>
+  <xacro:wit_gazebo_link link="link5"/>
+  <xacro:wit_gazebo_link link="link6"/>
+  <xacro:wit_gazebo_link link="L_finger" friction="1.0"/>
+  <xacro:wit_gazebo_link link="R_finger" friction="1.0"/>
+
+  <ros2_control name="WitGazeboSystem" type="system">
+    <hardware>
+      <plugin>gz_ros2_control/GazeboSimSystem</plugin>
+      <param name="use_sim_time">true</param>
+    </hardware>
+    <xacro:macro name="arm_interface" params="joint initial">
+      <joint name="${joint}">
+        <command_interface name="position"/>
+        <state_interface name="position"><param name="initial_value">${initial}</param></state_interface>
+        <state_interface name="velocity"/>
+        <state_interface name="effort"/>
+      </joint>
+    </xacro:macro>
+    <xacro:arm_interface joint="joint1" initial="$(arg initial_joint1)"/>
+    <xacro:arm_interface joint="joint2" initial="$(arg initial_joint2)"/>
+    <xacro:arm_interface joint="joint3" initial="$(arg initial_joint3)"/>
+    <xacro:arm_interface joint="joint4" initial="$(arg initial_joint4)"/>
+    <xacro:arm_interface joint="joint5" initial="$(arg initial_joint5)"/>
+    <xacro:arm_interface joint="joint6" initial="$(arg initial_joint6)"/>
+    <joint name="L_finger_joint">
+      <command_interface name="position"/>
+      <state_interface name="position"><param name="initial_value">0.0</param></state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+    <joint name="R_finger_joint">
+      <param name="mimic">L_finger_joint</param>
+      <param name="multiplier">-1.0</param>
+      <state_interface name="position"><param name="initial_value">0.0</param></state_interface>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+    </joint>
+  </ros2_control>
+
+  <gazebo>
+    <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+      <ros>
+        <namespace>/gazebo_backend</namespace>
+      </ros>
+      <robot_param>robot_description</robot_param>
+      <robot_param_node>robot_state_publisher</robot_param_node>
+      <parameters>$(arg controllers_file)</parameters>
+    </plugin>
+  </gazebo>
+</robot>

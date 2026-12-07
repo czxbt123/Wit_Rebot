@@ -19,8 +19,9 @@ WIT_ros2/
 └── tests/                   # 目录边界、CLI、注册和硬件边界测试
 ```
 
-CLI 构建产品时先构建 `common`，再加载其环境并构建产品工作区；运行时自动加载 common 和
-产品的 `install/setup.bash`。
+Gazebo 的 ROS 包源码位于顶层 `WIT_gazebo/ros2_ws`，由本管理器登记为共享
+`simulation` overlay。CLI 构建产品时按 `common -> simulation -> product` 的顺序构建；
+运行时加载三层 `install/setup.bash`。
 
 ## 3. 工作区与 ROS 包
 
@@ -30,14 +31,14 @@ CLI 构建产品时先构建 `common`，再加载其环境并构建产品工作�
 | `common` | `wit_moveit_humble_compat` | 只隔离 Humble `move_group` 的已知退出析构缺陷 |
 | `common` | `wit_pinocchio_moveit_plugin` | 把 MoveIt 接口适配到唯一的 `WIT_pinocchio` FK/IK实现 |
 | `common` | `wit_runtime_ros2_control` | 通过本机 `WIT_RPC/1` 连接唯一硬件所有者 `witd` |
-| Panthera-HT | `panthera_interfaces` | 消息和服务定义 |
-| Panthera-HT | `panthera_moveit_config` | URDF/SRDF、控制器、MoveIt、RViz 和 launch |
-| Panthera-HT | `panthera_moveit_commander` | C++ 规划、绘图和抓取应用 Demo |
+| Wit_Rebot_HT | `wit_rebot_ht_interfaces` | 消息和服务定义 |
+| Wit_Rebot_HT | `wit_rebot_ht_moveit_config` | URDF/SRDF、控制器、MoveIt、RViz 和 launch |
+| Wit_Rebot_HT | `wit_rebot_ht_moveit_commander` | C++ 规划、绘图和抓取应用 Demo |
 | 达妙 | `rebotarm_msgs` | 消息、服务和动作定义 |
 | 达妙 | `rebotarm_bringup` | 纯模型显示入口 |
 | 达妙 | `rebotarm_moveit_config` | Mock/runtime ros2_control 和 MoveIt 配置 |
 
-`panthera_moveit_commander` 安装 HT 的笛卡尔正弦、画爱心和画文字程序。
+`wit_rebot_ht_moveit_commander` 安装 HT 的笛卡尔正弦、画爱心和画文字程序。
 通用调试入口读取活动产品配置，DM 和 HT 共用。完整清单见 [ROS2 应用 Demo](EXAMPLES_ZH.md)。
 
 ROS2 Demo 完成验收后，可以把面向用户的选择、启动和报告入口统一放入
@@ -54,6 +55,10 @@ commissioning 只调用这些入口，不能复制第二套规划或控制实现
 | `fake` | `demo.launch.py` | MockSystem、控制器、MoveIt、RViz |
 | `moveit` | 同一个 `demo.launch.py` | 当前是 `fake` 的别名，行为完全相同 |
 | `runtime` | `witd_moveit.launch.py` | MoveIt、ros2_control 和 `WIT_RPC/1` 真机桥接 |
+| `gazebo` | `wit_rebot_ht_moveit_config/gazebo_moveit.launch.py` | Gazebo、仿真电机桥、`witd` 和 MoveIt |
+| `mujoco` | `mujoco_moveit.launch.py` | MuJoCo、`witd`、ros2_control和MoveIt |
+| `isaac` | `isaac_moveit.launch.py` | Isaac PhysX、`witd`、ros2_control和MoveIt |
+| `mujoco_twin` | `mujoco_twin.launch.py` | 实机主反馈与同命令MuJoCo影子对照 |
 
 ### 4.1 Mock 链路
 
@@ -110,9 +115,26 @@ MoveIt的FK/IK不保存第二份数学实现。`wit_pinocchio_moveit_plugin`只�
 因此不应为了让两列看起来完全一样而在commissioning复制碰撞规划，或在ROS2复制MIT、
 重力和轨迹控制器。后续统一的是用户命令入口，底层实现仍按上述职责分层。
 
+### 4.4 统一仿真链路
+
+```text
+MoveIt / ROS2 Demo -> wit_runtime_ros2_control -> WIT_RPC -> witd
+                                                       -> WIT_SIMULATOR/1
+                                                       -> MuJoCo/Gazebo/Isaac
+```
+
+Gazebo 内部的 controller manager、机器人描述和关节状态都放在
+`/gazebo_backend` 命名空间；公共 `/joint_states` 只由连接 `witd` 的 RuntimeSystem 发布。
+因此切换真实硬件、MuJoCo、Gazebo 或 Isaac 时，上层 MoveIt 和 Demo 不需要改变控制接口。
+
+三种物理后端都由只读 `simulator_state_publisher` 建立第二条遥测连接，统一发布
+`/wit/simulation/joint_states`、`/wit/simulation/position_error`与`/diagnostics`。它不持有
+控制租约，也不能发送电机命令。影子联调时，`/joint_states`来自实机，仿真故障只会让
+诊断降级，不会替换实机反馈或安全判断。
+
 ## 5. 当前实现限制
 
-- 当前没有 `mujoco` 入口，也没有 `wit_mujoco_ros2_control` 包。MuJoCo 与 ROS2 是独立后端。
+- MuJoCo 和 Isaac 不复制 ROS 包；它们与 Gazebo 一样通过 `witd` 的统一仿真电机接口接入。
 - `fake` 和 `moveit` 目前都是 `demo.launch.py`，不是两种硬件模式。
 - 公共 `RuntimeSystem` 接受 1～7 个配置关节。每个关节通过 ros2_control 参数声明
   `motor_id`、`position_scale`、`position_offset` 和电机速度上限；不再写死厂商夹爪名称。
@@ -128,7 +150,7 @@ MoveIt的FK/IK不保存第二份数学实现。`wit_pinocchio_moveit_plugin`只�
 规范机器人几何和惯性来自 `WIT_description`。产品工作区只保存 ROS2/MoveIt 所需的薄 Xacro、SRDF、
 控制器和 RViz 配置；`build/`、`install/`、`log/` 都是可重新生成的构建产物，不是源码。
 
-Panthera 的物理 link 均使用规范 collision 几何；`tool_link` 和 `tcp_link` 只是固定坐标帧，
+Panthera 的物理 link 均使用规范 collision 几何；`tcp_link` 是固定在真实指尖中心的坐标帧，
 不重复添加实体。为了在 RViz 同时显示同一零件的黑色和银色子 mesh，launch 会生成若干固定的
-`__panthera_silver_visual` 子 link。它们只承载额外 visual，MoveIt 关于这些子 link 无 collision
+`__wit_rebot_ht_silver_visual` 子 link。它们只承载额外 visual，MoveIt 关于这些子 link 无 collision
 的提示不表示父物理 link 缺少碰撞模型。

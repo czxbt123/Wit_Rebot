@@ -5,13 +5,13 @@ frames:
   result: gripper_from_camera
   meaning: maps color-camera optical-frame points into the gripper frame
 installation:
-  robot_profile: PANTHERA_HT_V1
+  robot_profile: WIT_REBOT_HT_V1
   end_effector_frame: tcp_link
   camera_serial: AY0PC011713
   mount_status: temporary_camera_bracket_not_in_urdf
   recalibrate_after_final_bracket: true
   payload_model_includes_camera: false
-dataset: /home/baitian/WIT_rebot/WIT_vision/camera/geminiproplus/records/calibration/hand_eye_compare/gravity/dataset.json
+dataset: WIT_vision/camera/geminiproplus/records/calibration/hand_eye_compare/gravity/dataset.json
 sample_filter:
   excluded_one_based_indices:
   - 1

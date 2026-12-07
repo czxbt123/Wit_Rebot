@@ -4,11 +4,14 @@ import argparse
 import json
 import signal
 import socket
+import threading
 import time
+import traceback
 
 import numpy as np
 
 from .protocol import JointCommand, StateRequest, StateResponse, decode_packet, encode_packet
+from .motor_bridge import MotorModel, MotorServer
 from .registry import (
     DEFAULT_PRODUCT_ID,
     PACKAGE_ROOT,
@@ -45,7 +48,11 @@ class IsaacJointMirror:
     """One receiver and one workcell implementation shared by every product."""
 
     def __init__(
-        self, spec: ProductSpec, headless: bool = False, control_mode: str | None = None
+        self,
+        spec: ProductSpec,
+        headless: bool = False,
+        control_mode: str | None = None,
+        motor_bridge_port: int | None = None,
     ) -> None:
         self.spec = spec
         self.headless = headless
@@ -60,6 +67,24 @@ class IsaacJointMirror:
         self.command_socket.bind((spec.host, spec.command_port))
         self.command_socket.setblocking(False)
         self.feedback_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.motor_model = MotorModel(
+            spec.position_stiffness,
+            spec.position_damping,
+        )
+        self.motor_state_lock = threading.RLock()
+        self.motor_q = self.latest_q.copy()
+        self.motor_dq = np.zeros(6, dtype=np.float64)
+        self.motor_last_q = self.latest_q.copy()
+        self.motor_last_time: float | None = None
+        self.motor_effort = np.zeros(6, dtype=np.float64)
+        self.motor_gripper_rad = 0.0
+        self.motor_session_active = False
+        self.motor_server = MotorServer(
+            spec.host,
+            motor_bridge_port or spec.motor_bridge_port,
+            spec.product_id,
+            self._motor_request,
+        )
         self.app = None
 
     def _add_ground(self) -> None:
@@ -125,11 +150,26 @@ class IsaacJointMirror:
 
     def setup(self) -> None:
         try:
-            from isaacsim import SimulationApp
+            try:
+                from isaacsim.simulation_app import SimulationApp
+            except ImportError:
+                from isaacsim import SimulationApp
         except ImportError as exc:
             raise RuntimeError("请使用 Isaac Sim 官方 python.sh 启动此模块") from exc
 
-        self.app = SimulationApp({"headless": self.headless})
+        launch_config: dict[str, object] = {"headless": self.headless}
+        if self.headless:
+            # A dynamics-only run must not spend minutes compiling the RTX
+            # path-tracing pipeline.  GUI runs keep Isaac Sim's normal renderer.
+            launch_config.update(
+                {
+                    "renderer": "MinimalRendering",
+                    "minimal_shading_mode": 4,
+                    "disable_viewport_updates": True,
+                    "multi_gpu": False,
+                }
+            )
+        self.app = SimulationApp(launch_config)
         from isaacsim.core.api import World
         from isaacsim.core.prims import SingleArticulation
         from isaacsim.core.utils.stage import add_reference_to_stage
@@ -144,6 +184,9 @@ class IsaacJointMirror:
         )
         self._add_ground()
         self._add_lighting()
+        add_reference_to_stage(
+            str(self.spec.workcell_asset_path), self.spec.workcell_prim_path
+        )
         add_reference_to_stage(str(self.spec.asset_path), self.spec.prim_path)
         self._add_collision_filter()
         self.robot = SingleArticulation(prim_path=self.spec.prim_path, name="selected_robot")
@@ -215,7 +258,14 @@ class IsaacJointMirror:
                 (*self.spec.max_effort, *self.spec.gripper_max_effort), dtype=np.float64
             )
             self.controller.set_max_efforts(efforts, joint_indices=self.all_control_indices)
+        hold_kps, hold_kds = self.controller.get_gains()
+        self.position_hold_kps = np.asarray(hold_kps, dtype=np.float64).copy()
+        self.position_hold_kds = np.asarray(hold_kds, dtype=np.float64).copy()
+        self.applied_kps = self.position_hold_kps.copy()
+        self.applied_kds = self.position_hold_kds.copy()
         self._apply_targets()
+        self._snapshot_motor_state()
+        self.motor_server.start()
 
         if not self.headless:
             from isaacsim.core.utils.viewports import set_camera_view
@@ -233,6 +283,163 @@ class IsaacJointMirror:
             f"[receiver] udp://{self.spec.host}:{self.spec.command_port}; "
             f"mode={self.control_mode}; physics={physics_hz:g}Hz; DOF={dof_names}"
         )
+        print(
+            f"[receiver] WIT_SIMULATOR/1 tcp://{self.spec.host}:"
+            f"{self.motor_server.port} -> witd --simulator isaac@{self.spec.host}:"
+            f"{self.motor_server.port}"
+        )
+
+    def _snapshot_motor_state(self) -> None:
+        q = self.arm_signs * np.asarray(
+            self.robot.get_joint_positions(joint_indices=self.arm_indices), dtype=np.float64
+        )
+        simulation_time = float(getattr(self.world, "current_time", 0.0))
+        gripper_rad = 0.0
+        if self.gripper_indices.size:
+            fingers = np.asarray(
+                self.robot.get_joint_positions(joint_indices=self.gripper_indices), dtype=np.float64
+            )
+            gripper_rad = logical_gripper_position(
+                fingers, self.spec.gripper_max, self.gripper_signs
+            ) / 0.02
+        with self.motor_state_lock:
+            # Isaac 6.2 can report non-zero revolute velocities while the measured
+            # position is stationary (most visible on J5/J6 of the HT asset).
+            # Derive encoder velocity from consecutive physics samples instead;
+            # this is also the signal the external motor bridge actually needs.
+            if self.motor_last_time is None:
+                dq = np.zeros(6, dtype=np.float64)
+            else:
+                dt = simulation_time - self.motor_last_time
+                raw_dq = (
+                    (q - self.motor_last_q) / dt
+                    if dt > 1e-9
+                    else np.zeros(6, dtype=np.float64)
+                )
+                velocity_filter_alpha = 0.25
+                dq = (
+                    velocity_filter_alpha * raw_dq
+                    + (1.0 - velocity_filter_alpha) * self.motor_dq
+                )
+            self.motor_q[:] = q
+            self.motor_dq[:] = dq
+            self.motor_last_q[:] = q
+            self.motor_last_time = simulation_time
+            self.motor_gripper_rad = gripper_rad
+
+    def _motor_state(self) -> dict[str, object]:
+        with self.motor_state_lock:
+            return {
+                "motor_ids": list(range(1, 8)),
+                "positions": [*self.motor_q.tolist(), self.motor_gripper_rad],
+                "velocities": [*self.motor_dq.tolist(), 0.0],
+                "efforts": [*self.motor_effort.tolist(), 0.0],
+                "statuses": self.motor_model.statuses(),
+                "simulation_time": float(getattr(self.world, "current_time", 0.0)),
+            }
+
+    def _motor_request(self, request: dict[str, object]) -> dict[str, object]:
+        command = request.get("command")
+        if command == "motor_state":
+            return self._motor_state()
+        if command == "motor_exchange":
+            with self.motor_state_lock:
+                measured = np.concatenate((self.motor_q, [self.motor_gripper_rad]))
+            self.motor_model.update(request.get("commands", []), measured)
+            self.motor_session_active = True
+            state = self._motor_state()
+            state["sequence"] = request.get("sequence")
+            return state
+        raise ValueError(f"unknown Isaac command {command!r}")
+
+    def _apply_motor_commands(self, dt: float) -> None:
+        from isaacsim.core.utils.types import ArticulationAction
+
+        with self.motor_state_lock:
+            q, dq = self.motor_q.copy(), self.motor_dq.copy()
+        effort, gripper = self.motor_model.step(q, dq, dt)
+        enabled, modes, references = self.motor_model.arm_drive_state()
+        commands = self.motor_model.arm_commands_snapshot()
+        posvel = enabled & np.asarray(
+            [mode == "position_velocity" for mode in modes], dtype=bool
+        )
+        mit = enabled & np.asarray([mode == "mit" for mode in modes], dtype=bool)
+        velocity = enabled & np.asarray([mode == "velocity" for mode in modes], dtype=bool)
+
+        # A real disabled arm is expected to be physically supported.  In an
+        # unattended simulator there is nobody to catch it, so keep the last
+        # measured pose parked until at least one of J1-J6 is enabled.  This
+        # also prevents witd's initial disabled feedback probe from dropping
+        # the model under gravity and tripping the hard-speed safety check.
+        arm_enabled = bool(np.any(enabled))
+        if not arm_enabled:
+            self.latest_q[:] = q
+            if not (
+                np.array_equal(self.applied_kps, self.position_hold_kps)
+                and np.array_equal(self.applied_kds, self.position_hold_kds)
+            ):
+                self.controller.set_gains(
+                    kps=self.position_hold_kps,
+                    kds=self.position_hold_kds,
+                    save_to_usd=False,
+                )
+                self.applied_kps = self.position_hold_kps.copy()
+                self.applied_kds = self.position_hold_kds.copy()
+            if gripper is not None:
+                self.latest_gripper = gripper
+            with self.motor_state_lock:
+                self.motor_effort[:] = 0.0
+            self._apply_targets()
+            return
+
+        # Panthera POS_VEL and MIT are both drive-level commands.  Use PhysX's
+        # implicit joint drives for their PD terms; applying the same stiff PD
+        # as an explicit one-step effort is numerically impulsive on the light
+        # wrist links.  MIT torque_ff remains an explicit effort.
+        kps = self.position_hold_kps.copy()
+        kds = self.position_hold_kds.copy()
+        targets = q.copy()
+        target_velocities = np.zeros(6, dtype=np.float64)
+        feedforward = np.zeros(6, dtype=np.float64)
+        targets[posvel] = references[posvel]
+        kps[self.arm_indices[posvel]] = np.asarray(self.spec.position_stiffness)[posvel]
+        kds[self.arm_indices[posvel]] = np.asarray(self.spec.position_damping)[posvel]
+        targets[mit] = commands["position"][mit]
+        target_velocities[mit] = commands["velocity"][mit]
+        kps[self.arm_indices[mit]] = commands["kp"][mit]
+        kds[self.arm_indices[mit]] = commands["kd"][mit]
+        feedforward[mit] = commands["torque_ff"][mit]
+        kps[self.arm_indices[velocity]] = 0.0
+        kds[self.arm_indices[velocity]] = self.motor_model.velocity_kp[velocity]
+        target_velocities[velocity] = commands["velocity"][velocity]
+        if not (
+            np.array_equal(self.applied_kps, kps)
+            and np.array_equal(self.applied_kds, kds)
+        ):
+            self.controller.set_gains(kps=kps, kds=kds, save_to_usd=False)
+            self.applied_kps = kps.copy()
+            self.applied_kds = kds.copy()
+        self.latest_q[:] = targets
+        if gripper is not None:
+            self.latest_gripper = gripper
+        with self.motor_state_lock:
+            self.motor_effort[:] = feedforward
+        self.robot.apply_action(
+            ArticulationAction(
+                joint_positions=self.arm_signs * targets,
+                joint_velocities=self.arm_signs * target_velocities,
+                joint_efforts=self.arm_signs * feedforward,
+                joint_indices=self.arm_indices,
+            )
+        )
+        if gripper is not None and self.gripper_indices.size:
+            targets = gripper_joint_targets(gripper, self.spec.gripper_max, self.gripper_signs)
+            self.robot.apply_action(
+                ArticulationAction(
+                    joint_positions=targets,
+                    joint_indices=self.gripper_indices,
+                )
+            )
 
     def _apply_targets(self) -> None:
         self.latest_q[:] = np.clip(self.latest_q, self.arm_lower, self.arm_upper)
@@ -259,20 +466,10 @@ class IsaacJointMirror:
         )
 
     def _reply_state(self, request: StateRequest, source: tuple[str, int]) -> None:
-        measured_q = self.arm_signs * np.asarray(
-            self.robot.get_joint_positions(joint_indices=self.arm_indices), dtype=np.float64
-        )
-        measured_qd = self.arm_signs * np.asarray(
-            self.robot.get_joint_velocities(joint_indices=self.arm_indices), dtype=np.float64
-        )
-        measured_gripper = 0.0
-        if self.gripper_indices.size:
-            measured_fingers = np.asarray(
-                self.robot.get_joint_positions(joint_indices=self.gripper_indices), dtype=np.float64
-            )
-            measured_gripper = logical_gripper_position(
-                measured_fingers, self.spec.gripper_max, self.gripper_signs
-            )
+        with self.motor_state_lock:
+            measured_q = self.motor_q.copy()
+            measured_qd = self.motor_dq.copy()
+            measured_gripper = self.motor_gripper_rad * 0.02
         response = StateResponse(
             request_id=request.request_id,
             joint_positions=tuple(measured_q),
@@ -322,14 +519,19 @@ class IsaacJointMirror:
                 self.latest_q[:] = command.joint_positions
                 if command.gripper_position is not None:
                     self.latest_gripper = command.gripper_position
-            self._apply_targets()
+            if self.motor_session_active:
+                self._apply_motor_commands(period)
+            else:
+                self._apply_targets()
             self.world.step(render=(frame % render_every == 0))
+            self._snapshot_motor_state()
             frame += 1
             delay = period - (time.perf_counter() - started)
             if real_time and delay > 0:
                 time.sleep(delay)
 
     def close(self) -> None:
+        self.motor_server.stop()
         self.command_socket.close()
         self.feedback_socket.close()
         if self.app is not None:
@@ -342,21 +544,31 @@ def main() -> None:
         "--product",
         choices=PRODUCT_IDS,
         default=DEFAULT_PRODUCT_ID,
-        help=f"机械臂电机版本（默认 {DEFAULT_PRODUCT_ID}，Panthera-HT电机）",
+        help=f"机械臂产品（默认 {DEFAULT_PRODUCT_ID}，Wit_Rebot_HT）",
     )
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--mode", choices=("physics", "mirror"))
     parser.add_argument("--max-frames", type=int)
+    parser.add_argument("--motor-bridge-port", type=int)
     args = parser.parse_args()
     if args.max_frames is not None and args.max_frames < 1:
         parser.error("--max-frames 必须大于 0")
     signal.signal(signal.SIGINT, _stop)
     mirror = IsaacJointMirror(
-        load_product(args.product), headless=args.headless, control_mode=args.mode
+        load_product(args.product),
+        headless=args.headless,
+        control_mode=args.mode,
+        motor_bridge_port=args.motor_bridge_port,
     )
     try:
         mirror.setup()
         mirror.run(max_frames=args.max_frames)
+    except BaseException:
+        # SimulationApp's fast shutdown may terminate Kit before Python gets a
+        # chance to render an uncaught traceback.  Emit it before close() so a
+        # broken USD/configuration cannot look like a successful exit.
+        traceback.print_exc()
+        raise
     finally:
         mirror.close()
 

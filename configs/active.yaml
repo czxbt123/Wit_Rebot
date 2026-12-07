@@ -1,5 +1,5 @@
 schema_version: 1
-product: PANTHERA_HT_V1
+product: WIT_REBOT_HT_V1
 robot_profile: configs/robots/Wit_Rebot_HT_v1.yaml
 calibration: configs/calibrations/Wit_Rebot_HT_arm.yaml
 deployment: configs/deployments/Wit_Rebot_HT_linux.yaml

@@ -1,0 +1,106 @@
+#!/usr/bin/python3
+"""Keep a simulator alive until witd has completed ROS2 safe shutdown."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import subprocess
+import time
+
+
+def _port_open(host: str, port: int) -> bool:
+    """Check the localhost listener without creating an extra RPC client."""
+    del host
+    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(path, encoding="ascii") as stream:
+                next(stream, None)
+                for line in stream:
+                    fields = line.split()
+                    if len(fields) < 4:
+                        continue
+                    local_port = int(fields[1].rsplit(":", 1)[1], 16)
+                    if local_port == port and fields[3] == "0A":
+                        return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _signal_group(child: subprocess.Popen, value: signal.Signals) -> None:
+    if child.poll() is None:
+        os.killpg(child.pid, value)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--runtime-host", default="127.0.0.1")
+    parser.add_argument("--runtime-port", required=True, type=int)
+    parser.add_argument("--shutdown-grace", default=50.0, type=float)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.runtime_host not in {"127.0.0.1", "localhost"}:
+        parser.error("only a localhost runtime is allowed")
+    if not 1 <= args.runtime_port <= 65535 or args.shutdown_grace <= 0.0:
+        parser.error("invalid runtime port or shutdown grace")
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        parser.error("a command after -- is required")
+
+    shutdown_requested = False
+
+    def request_shutdown(_signum, _frame) -> None:
+        nonlocal shutdown_requested
+        shutdown_requested = True
+
+    signal.signal(signal.SIGINT, request_shutdown)
+    signal.signal(signal.SIGTERM, request_shutdown)
+    child = subprocess.Popen(command, start_new_session=True)
+    runtime_seen = False
+    deadline = None
+    shutdown_started_at = None
+    next_probe = 0.0
+    try:
+        while child.poll() is None:
+            now = time.monotonic()
+            if now >= next_probe:
+                runtime_open = _port_open(args.runtime_host, args.runtime_port)
+                runtime_seen = runtime_seen or runtime_open
+                next_probe = now + 0.25
+            else:
+                runtime_open = runtime_seen
+            if shutdown_requested:
+                if deadline is None:
+                    deadline = now + args.shutdown_grace
+                    shutdown_started_at = now
+                # If witd owned the port, keep physics alive until it releases
+                # it after ros2_control's EXIT-home transaction.  If startup
+                # never reached witd, one second is enough for launch cleanup.
+                if (runtime_seen and not _port_open(args.runtime_host, args.runtime_port)) or (
+                    not runtime_seen
+                    and shutdown_started_at is not None
+                    and now - shutdown_started_at >= 1.0
+                ):
+                    break
+                if now >= deadline:
+                    break
+            time.sleep(0.05)
+    finally:
+        if child.poll() is None:
+            _signal_group(child, signal.SIGINT)
+            try:
+                child.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                _signal_group(child, signal.SIGTERM)
+                try:
+                    child.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    _signal_group(child, signal.SIGKILL)
+                    child.wait()
+    raise SystemExit(child.returncode or 0)
+
+
+if __name__ == "__main__":
+    main()

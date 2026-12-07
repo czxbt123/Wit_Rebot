@@ -1,8 +1,10 @@
 schema_version: 1
-payload: panthera_ht_camera_cad
-source: cad
+payload: wit_rebot_ht_camera_cad
+mass_source: measured
+center_of_mass_source: cad
+inertia_source: cad
 frame: camera_link
-# 相机与支架实测总质量，质心和惯量采用 Panthera-HT-2 的 Linkcamera 局部坐标。
+# 相机与支架实测总质量，质心和惯量采用 Wit_Rebot_HT 的 Linkcamera 局部坐标。
 mass_kg: 0.07233
 center_of_mass_m: [-0.0244173085613352, -0.000247359734812031, -0.0243590715941752]
 inertia_kg_m2:

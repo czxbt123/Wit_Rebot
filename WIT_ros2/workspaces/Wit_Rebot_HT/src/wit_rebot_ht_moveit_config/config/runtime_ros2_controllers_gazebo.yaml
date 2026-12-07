@@ -1,0 +1,40 @@
+# Gazebo-only execution tolerances.  The Humble gz_ros2_control position
+# interface contains a fixed first-order servo (gain 0.1), so it trails the
+# virtual drive reference slightly more than the real POS_VEL controller.
+# Keep the real-hardware controller file unchanged.
+controller_manager:
+  ros__parameters:
+    update_rate: 200
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+    arm_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+    gripper_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+arm_controller:
+  ros__parameters:
+    joints: [joint1, joint2, joint3, joint4, joint5, joint6]
+    command_interfaces: [position]
+    state_interfaces: [position, velocity]
+    allow_nonzero_velocity_at_trajectory_end: false
+    constraints:
+      goal_time: 10.0
+      stopped_velocity_tolerance: 0.05
+      joint1: {trajectory: 0.25, goal: 0.025}
+      joint2: {trajectory: 0.25, goal: 0.025}
+      joint3: {trajectory: 0.25, goal: 0.025}
+      joint4: {trajectory: 0.25, goal: 0.025}
+      joint5: {trajectory: 0.25, goal: 0.025}
+      joint6: {trajectory: 0.25, goal: 0.025}
+
+gripper_controller:
+  ros__parameters:
+    joints: [L_finger_joint]
+    command_interfaces: [position]
+    state_interfaces: [position, velocity]
+    allow_nonzero_velocity_at_trajectory_end: false
+    constraints:
+      goal_time: 3.0
+      stopped_velocity_tolerance: 0.05
+      L_finger_joint: {trajectory: 0.02, goal: 0.002}

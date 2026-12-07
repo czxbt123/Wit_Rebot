@@ -110,7 +110,7 @@ cmake -S . -B build/panthera-ht \
   -DWIT_WITH_HIGH_TORQUE=ON \
   -DWIT_HIGH_TORQUE_SDK_SOURCE_DIR=/absolute/path/Panthera-HT_SDK/panthera_cpp/motor_cpp \
   -DPython3_EXECUTABLE="$PWD/miniforge3/envs/wit-pinocchio/bin/python" \
-  '-DCMAKE_PREFIX_PATH=/home/baitian/WIT_rebot/miniforge3/envs/wit-pinocchio/lib/python3.11/site-packages/cmeel.prefix;/opt/ros/humble' \
+  -DCMAKE_PREFIX_PATH="$PWD/miniforge3/envs/wit-pinocchio/lib/python3.11/site-packages/cmeel.prefix;/opt/ros/humble" \
   -DWIT_ROBOT_PROFILE="$PWD/configs/robots/Wit_Rebot_HT_v1.yaml" \
   -DWIT_CALIBRATION_PROFILE="$PWD/configs/calibrations/Wit_Rebot_HT_arm.yaml" \
   -DWIT_GRAVITY_PROFILE="$PWD/configs/controllers/Wit_Rebot_HT/gravity.yaml" \
@@ -126,7 +126,7 @@ cmake --build build/panthera-ht -j
 profile：
 
 ```bash
-./build/panthera-ht/WIT_runtime/witd \
+./build/wit-rebot-ht/WIT_runtime/witd \
   --serve --instance-id panthera_ht --backend high_torque \
   --vendor-config "$PWD/configs/vendors/high_torque/Wit_Rebot_HT_follower_sdk.yaml" \
   --rpc-host 127.0.0.1 --rpc-port 8766

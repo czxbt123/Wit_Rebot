@@ -1,6 +1,6 @@
-# Panthera-HT 香蕉抓取跟随滞后分析
+# Wit_Rebot_HT 香蕉抓取跟随滞后分析
 
-> 适用对象：Panthera-HT 六轴机械臂与 Gemini Pro Plus 眼在手系统  
+> 适用对象：Wit_Rebot_HT 六轴机械臂与 Gemini Pro Plus 眼在手系统
 > 分析日期：2026-12-01  
 > 数据来源：`ordinary_grasp_20261201_134049` 与对应的 MIT 200 Hz 实机日志
 

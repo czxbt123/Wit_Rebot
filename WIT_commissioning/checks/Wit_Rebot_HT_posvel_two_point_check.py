@@ -22,8 +22,8 @@ BOTTLE_JOINTS_RAD = (-0.14, 1.73, 1.64, -0.60, 0.17, -0.06)
 
 def main() -> int:
     try:
-        if active_profile().get("product") != "PANTHERA_HT_V1":
-            raise RuntimeError("水瓶示教点只适用于 Panthera-HT。")
+        if active_profile().get("product") != "WIT_REBOT_HT_V1":
+            raise RuntimeError("水瓶示教点只适用于 Wit_Rebot_HT。")
         config = load_console_config()
         print("两点测试：1 = 关节原点，2 = 水瓶示教点。")
         return run_real("posvel", config, two_point_target_rad=BOTTLE_JOINTS_RAD)

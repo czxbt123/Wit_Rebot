@@ -36,7 +36,7 @@ Gemini Pro Plus 当前深度流为 1280×800，程序把厂家 640×400 深度�
 官方示例数据（不会打开相机）：
 
 ```bash
-cd /home/baitian/WIT_rebot/WIT_vision/graspnet
+cd "$(git rev-parse --show-toplevel)/WIT_vision/graspnet"
 ./Wit_Rebot_run.sh tools/Wit_Rebot_infer.py --example
 ```
 
@@ -64,7 +64,7 @@ Gemini Pro Plus 单帧推理（只读相机）：
 若要在实时窗口中按键触发GraspNet：
 
 ```bash
-cd /home/baitian/WIT_rebot/WIT_vision/yolo
+cd "$(git rev-parse --show-toplevel)/WIT_vision/yolo"
 ./Wit_Rebot_run.sh tools/Wit_Rebot_live_viewer.py --target-class banana
 ```
 
@@ -77,7 +77,7 @@ cd /home/baitian/WIT_rebot/WIT_vision/yolo
 需要机械臂先到预定观察位时，使用：
 
 ```bash
-cd /home/baitian/WIT_rebot/WIT_vision/yolo
+cd "$(git rev-parse --show-toplevel)/WIT_vision/yolo"
 ./Wit_Rebot_run.sh tools/Wit_Rebot_observe_and_detect.py --target-class banana
 ```
 
@@ -104,7 +104,7 @@ MeshCat 模型加载完成后，需要在终端按 `Enter` 才开始播放。轨
 也可以对已有结果单独预演：
 
 ```bash
-cd /home/baitian/WIT_rebot
+cd "$(git rev-parse --show-toplevel)"
 miniforge3/envs/wit-pinocchio/bin/python \
   WIT_vision/graspnet/tools/Wit_Rebot_grasp_plan_preview.py \
   --input WIT_vision/graspnet/records/live_grasp_YYYYMMDD_HHMMSS.json
@@ -113,7 +113,7 @@ miniforge3/envs/wit-pinocchio/bin/python \
 如果本次只需要识别、不打开轨迹预演：
 
 ```bash
-cd /home/baitian/WIT_rebot/WIT_vision/yolo
+cd "$(git rev-parse --show-toplevel)/WIT_vision/yolo"
 ./Wit_Rebot_run.sh tools/Wit_Rebot_observe_and_detect.py --target-class banana --skip-plan-preview
 ```
 

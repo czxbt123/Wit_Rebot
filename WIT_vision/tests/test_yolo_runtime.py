@@ -1,6 +1,8 @@
+import cv2
 import numpy as np
 
 from yolo.wit_yolo.runtime import (
+    banana_grasp_pixel,
     Detection,
     YoloERuntime,
     dilate_mask,
@@ -42,3 +44,14 @@ def test_hidden_mask_keeps_original_pixels_but_still_draws_box():
     assert shown[7, 7].any()
     assert not hidden[7, 7].any()
     assert hidden[1, 1].any()
+
+
+def test_banana_grasp_pixel_stays_in_thick_central_section():
+    mask = np.zeros((160, 220), dtype=np.uint8)
+    # A curved, tapered object with two thick lobes.  The selected point must
+    # remain inside the narrow middle section instead of jumping to an end.
+    curve = np.array([[30, 35], [65, 60], [105, 90], [155, 95], [195, 70]], np.int32)
+    cv2.polylines(mask, [curve], False, 1, 26)
+    x, y = banana_grasp_pixel(mask.astype(bool))
+    assert mask[y, x]
+    assert 80 <= x <= 145

@@ -1,34 +1,34 @@
 <?xml version='1.0' encoding='utf-8'?>
-<robot name="Panthera_HT_kinematics">
-  <material name="panthera_silver">
+<robot name="wit_rebot_ht_description">
+  <material name="wit_rebot_ht_silver">
     <color rgba="0.796078432 0.823529412 0.937254902 1" />
   </material>
-  <material name="panthera_black">
+  <material name="wit_rebot_ht_black">
     <color rgba="0.066667 0.074510 0.070588 1" />
   </material>
-  <material name="panthera_white">
+  <material name="wit_rebot_ht_white">
     <color rgba="0.988235295 0.988235295 0.988235295 1" />
   </material>
-  <material name="panthera_blue">
+  <material name="wit_rebot_ht_blue">
     <color rgba="0.250980 0.560784 0.721569 1" />
   </material>
   <link name="base_link">
     <inertial>
-      <origin xyz="1.7484E-05 -0.00030745 0.0075661" rpy="0 0 0" />
-      <mass value="0.37792" />
-      <inertia ixx="0.0005722" ixy="-2.2507E-07" ixz="7.3426E-09" iyy="0.00058144" iyz="-2.1122E-08" izz="0.0011476" />
+      <origin xyz="0.00005789 -0.00015938 0.02298649" rpy="0 0 0" />
+      <mass value="0.62922454" />
+      <inertia ixx="0.00061305" ixy="-0.00000132" ixz="0.00000169" iyy="0.00063876" iyz="-0.00000021" izz="0.00075650" />
     </inertial>
     <visual name="base_link_silver">
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/base_link_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="base_cover_black">
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/base_cover_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <collision name="base_link_silver">
       <geometry>
@@ -51,7 +51,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link1_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <collision name="link1_silver">
       <geometry>
@@ -69,19 +69,19 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_silver_elbow.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="link2_fasteners_silver">
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_fasteners_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="link2_silver_shoulder">
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_silver_shoulder.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <collision name="link2_silver_elbow">
       <geometry>
@@ -97,7 +97,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_blue.stl" />
       </geometry>
-      <material name="panthera_blue" />
+      <material name="wit_rebot_ht_blue" />
     </visual>
     <collision name="link2_blue">
       <geometry>
@@ -108,7 +108,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <collision name="link2_black">
       <geometry>
@@ -118,21 +118,21 @@
   </link>
   <link name="link3">
     <inertial>
-      <origin xyz="0.11227 0.0014817 0.046256" rpy="0 0 0" />
-      <mass value="0.42785" />
-      <inertia ixx="0.00061339" ixy="-1.439E-05" ixz="-0.00070321" iyy="0.0053862" iyz="-1.404E-05" izz="0.005329" />
+      <origin xyz="0.16343103 -0.00164646 0.05337427" rpy="0 0 0" />
+      <mass value="0.66917784" />
+      <inertia ixx="0.00061339" ixy="-0.00001439" ixz="-0.00070321" iyy="0.00538615" iyz="-0.00001404" izz="0.00532976" />
     </inertial>
     <visual name="link3_silver">
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link3_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="link3_fasteners_silver">
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link3_fasteners_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <collision name="link3_silver">
       <geometry>
@@ -143,7 +143,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link3_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <collision name="link3_black">
       <geometry>
@@ -154,7 +154,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link3_blue.stl" />
       </geometry>
-      <material name="panthera_blue" />
+      <material name="wit_rebot_ht_blue" />
     </visual>
     <collision name="link3_blue">
       <geometry>
@@ -172,13 +172,13 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link4_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="link4_fasteners_silver">
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link4_fasteners_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <collision name="link4_silver">
       <geometry>
@@ -196,13 +196,13 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link5_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="link5_fasteners_silver">
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link5_fasteners_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <collision name="link5_silver">
       <geometry>
@@ -220,7 +220,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link6_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <collision name="link6_silver">
       <geometry>
@@ -233,7 +233,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/camera_link_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <collision name="camera_link_black">
       <geometry>
@@ -246,7 +246,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/gripper_center_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <collision name="gripper_center_black">
       <geometry>
@@ -257,7 +257,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/gripper_center_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <collision name="gripper_center_silver">
       <geometry>
@@ -270,7 +270,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_left_link_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <collision name="finger_left_link_silver">
       <geometry>
@@ -281,7 +281,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_left_link_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <collision name="finger_left_link_black">
       <geometry>
@@ -292,7 +292,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_left_link_white.stl" />
       </geometry>
-      <material name="panthera_white" />
+      <material name="wit_rebot_ht_white" />
     </visual>
     <collision name="finger_left_link_white">
       <geometry>
@@ -305,7 +305,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_right_link_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <collision name="finger_right_link_silver">
       <geometry>
@@ -316,7 +316,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_right_link_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <collision name="finger_right_link_black">
       <geometry>
@@ -327,7 +327,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/finger_right_link_white.stl" />
       </geometry>
-      <material name="panthera_white" />
+      <material name="wit_rebot_ht_white" />
     </visual>
     <collision name="finger_right_link_white">
       <geometry>
@@ -335,7 +335,6 @@
       </geometry>
     </collision>
   </link>
-  <link name="tool_link" />
   <link name="tcp_link" />
   <joint name="joint1" type="revolute">
     <origin xyz="0 -0.00049448 0.0584" rpy="0 0 0" />
@@ -399,14 +398,9 @@
     <child link="finger_right_link" />
     <origin xyz="0.165 0 0" rpy="0 0 0" />
   </joint>
-  <joint name="tool_joint" type="fixed">
-    <parent link="link6" />
-    <child link="tool_link" />
-    <origin xyz="0.165 0 0" rpy="0 0 0" />
-  </joint>
   <joint name="tcp_joint" type="fixed">
-    <parent link="tool_link" />
+    <parent link="link6" />
     <child link="tcp_link" />
-    <origin xyz="0.00768081 0 0" rpy="0 0 0" />
+    <origin xyz="0.17268081 0 0" rpy="0 0 0" />
   </joint>
 </robot>

@@ -21,18 +21,19 @@ python3 -m pytest WIT_isaac_sim/tests -q
 
 ## 2. 指定 Isaac Sim 安装
 
-CLI 按以下顺序寻找 `python.sh`：
+CLI 按以下顺序寻找 Isaac Sim Python：
 
-1. `--isaac-root`；
-2. 环境变量 `ISAACSIM_ROOT`；
-3. 仓库 `.simulators/isaacsim-6.0`；
-4. `WIT_isaac_sim/isaacsim`。
+1. `--isaac-python`；
+2. 环境变量 `ISAACSIM_PYTHON`；
+3. 仓库 `WIT_isaac_sim/env/bin/python`；
+4. `--isaac-root` 或 `ISAACSIM_ROOT` 下的 `python.sh`。
 
 推荐设置：
 
 ```bash
-export ISAACSIM_ROOT=/你的/isaac-sim目录
-test -x "$ISAACSIM_ROOT/python.sh" && echo "Isaac Sim runtime 已找到"
+export WIT_REBOT_ROOT="$(git rev-parse --show-toplevel)"
+export ISAACSIM_PYTHON="$WIT_REBOT_ROOT/WIT_isaac_sim/env/bin/python"
+test -x "$ISAACSIM_PYTHON" && echo "Isaac Sim runtime 已找到"
 ```
 
 只检查将要执行的命令：
@@ -46,8 +47,9 @@ PYTHONPATH=WIT_isaac_sim python3 -m wit_isaac_sim run --dry-run
 Panthera-HT 图形模式：
 
 ```bash
-PYTHONPATH=WIT_isaac_sim python3 -m wit_isaac_sim run \
-  --product panthera_ht_rebot_v1
+OMNI_KIT_ACCEPT_EULA=YES PYTHONPATH=WIT_isaac_sim \
+  WIT_isaac_sim/env/bin/python -m wit_isaac_sim run \
+  --product wit_rebot_ht_v1
 ```
 
 达妙图形模式：
@@ -61,7 +63,7 @@ PYTHONPATH=WIT_isaac_sim python3 -m wit_isaac_sim run \
 
 ```bash
 PYTHONPATH=WIT_isaac_sim python3 -m wit_isaac_sim run \
-  --product panthera_ht_rebot_v1 --headless
+  --product wit_rebot_ht_v1 --headless
 ```
 
 预期终端输出产品、显示名、`udp://127.0.0.1:5005`、控制模式、240 Hz 和 USD DOF。
@@ -89,7 +91,7 @@ PYTHONPATH=WIT_isaac_sim python3 -m wit_isaac_sim run --mode mirror
 
 ```bash
 PYTHONPATH=WIT_isaac_sim python3 -m wit_isaac_sim state \
-  --product panthera_ht_rebot_v1
+  --product wit_rebot_ht_v1
 ```
 
 输出包括：
@@ -110,7 +112,7 @@ simulation_time: ...
 ```bash
 PYTHONPATH=WIT_isaac_sim python3 -m wit_isaac_sim move-joints \
   0 -0.5 -0.5 0 0 0 \
-  --product panthera_ht_rebot_v1
+  --product wit_rebot_ht_v1
 ```
 
 默认按产品最大速度自动计算时长，以 100 Hz 发送五次最小加加速度插值。也可指定：
@@ -127,7 +129,7 @@ PYTHONPATH=WIT_isaac_sim python3 -m wit_isaac_sim move-joints \
 
 ```bash
 PYTHONPATH=WIT_isaac_sim python3 -m wit_isaac_sim joint-test \
-  --product panthera_ht_rebot_v1 --amplitude 0.10
+  --product wit_rebot_ht_v1 --amplitude 0.10
 ```
 
 程序读取当前姿态，对每个关节选择限位空间较大的方向，依次执行“当前值 → 偏移 → 当前值”；
@@ -139,7 +141,7 @@ PYTHONPATH=WIT_isaac_sim python3 -m wit_isaac_sim joint-test \
 
 ```bash
 PYTHONPATH=WIT_isaac_sim python3 -m wit_isaac_sim fk \
-  --product panthera_ht_rebot_v1
+  --product wit_rebot_ht_v1
 ```
 
 只约束目标位置，XYZ 单位为 m：

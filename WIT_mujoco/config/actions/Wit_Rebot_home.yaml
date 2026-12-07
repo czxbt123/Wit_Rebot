@@ -3,7 +3,7 @@ schema_version: 1
 duration: 3.0
 hold_duration: 1.0
 products:
-  panthera_ht_rebot_v1:
+  wit_rebot_ht_v1:
     joints: [0.0, 0.35, 0.55, 0.0, 0.0, 0.0]
   dm_rebot_v1:
     joints: [0.0, -0.35, -0.55, 0.0, 0.0, 0.0]

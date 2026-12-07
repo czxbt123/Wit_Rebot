@@ -1,0 +1,262 @@
+#!/usr/bin/python3
+"""Publish a WIT_SIMULATOR/1 backend as standard ROS 2 diagnostics.
+
+The public ``/joint_states`` topic remains owned by ros2_control.  This node
+uses a second, read-only connection to the simulator and publishes its state
+under ``/wit/simulation``.  In shadow mode the difference is therefore the
+real-robot minus simulator error; in simulation-only mode it is an end-to-end
+transport consistency check.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import socket
+import threading
+import time
+
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+import rclpy
+from rclpy.node import Node
+from sensor_msgs.msg import JointState
+from std_msgs.msg import Float64MultiArray
+
+
+ARM_JOINTS = tuple(f"joint{index}" for index in range(1, 7))
+GRIPPER_JOINT = "L_finger_joint"
+MOTOR_COUNT = 7
+MAXIMUM_RESPONSE_BYTES = 1024 * 1024
+
+
+class SimulatorConnection:
+    """Small reconnecting JSON-lines client restricted to loopback."""
+
+    def __init__(self, host: str, port: int, product_id: str) -> None:
+        if host not in {"127.0.0.1", "localhost"}:
+            raise ValueError("simulator monitor only accepts a localhost bridge")
+        if not 1 <= port <= 65535:
+            raise ValueError("simulator monitor port must be in range 1..65535")
+        self.host = host
+        self.port = port
+        self.product_id = product_id
+        self.socket: socket.socket | None = None
+        self.reader = None
+        self.lock = threading.Lock()
+
+    def close(self) -> None:
+        with self.lock:
+            if self.reader is not None:
+                self.reader.close()
+            if self.socket is not None:
+                self.socket.close()
+            self.reader = None
+            self.socket = None
+
+    def _request(self, command: str) -> dict:
+        assert self.socket is not None and self.reader is not None
+        request = {
+            "command": command,
+            "schema_version": 1,
+            "product_id": self.product_id,
+        }
+        self.socket.sendall(
+            (json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8")
+        )
+        line = self.reader.readline(MAXIMUM_RESPONSE_BYTES + 1)
+        if not line or len(line) > MAXIMUM_RESPONSE_BYTES:
+            raise ConnectionError("simulator bridge returned no valid response")
+        response = json.loads(line)
+        if not response.get("ok"):
+            raise RuntimeError(str(response.get("error") or "simulator request failed"))
+        return response
+
+    def connect(self) -> None:
+        with self.lock:
+            self.close_unlocked()
+            connection = socket.create_connection((self.host, self.port), timeout=1.0)
+            connection.settimeout(1.0)
+            connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.socket = connection
+            self.reader = connection.makefile("r", encoding="utf-8")
+            hello = self._request("hello")
+            if hello.get("protocol") not in {"WIT_SIMULATOR/1", "WIT_MUJOCO/1"}:
+                raise RuntimeError("simulator bridge protocol mismatch")
+            if int(hello.get("motor_count", -1)) != MOTOR_COUNT:
+                raise RuntimeError("simulator bridge motor count mismatch")
+
+    def close_unlocked(self) -> None:
+        if self.reader is not None:
+            self.reader.close()
+        if self.socket is not None:
+            self.socket.close()
+        self.reader = None
+        self.socket = None
+
+    def state(self) -> dict:
+        with self.lock:
+            if self.socket is None:
+                self.connect_unlocked()
+            try:
+                return self._request("motor_state")
+            except Exception:
+                self.close_unlocked()
+                raise
+
+    def connect_unlocked(self) -> None:
+        connection = socket.create_connection((self.host, self.port), timeout=1.0)
+        connection.settimeout(1.0)
+        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.socket = connection
+        self.reader = connection.makefile("r", encoding="utf-8")
+        hello = self._request("hello")
+        if hello.get("protocol") not in {"WIT_SIMULATOR/1", "WIT_MUJOCO/1"}:
+            self.close_unlocked()
+            raise RuntimeError("simulator bridge protocol mismatch")
+        if int(hello.get("motor_count", -1)) != MOTOR_COUNT:
+            self.close_unlocked()
+            raise RuntimeError("simulator bridge motor count mismatch")
+
+
+class SimulatorStatePublisher(Node):
+    def __init__(self) -> None:
+        super().__init__("wit_simulator_state_publisher")
+        self.declare_parameter("host", "127.0.0.1")
+        self.declare_parameter("port", 9765)
+        self.declare_parameter("product_id", "wit_rebot_ht_v1")
+        self.declare_parameter("backend_name", "simulator")
+        self.declare_parameter("poll_rate_hz", 50.0)
+        self.declare_parameter("stale_timeout_s", 1.0)
+
+        host = str(self.get_parameter("host").value)
+        port = int(self.get_parameter("port").value)
+        product_id = str(self.get_parameter("product_id").value)
+        self.backend_name = str(self.get_parameter("backend_name").value)
+        rate = float(self.get_parameter("poll_rate_hz").value)
+        self.stale_timeout = float(self.get_parameter("stale_timeout_s").value)
+        if not math.isfinite(rate) or rate <= 0.0:
+            raise ValueError("poll_rate_hz must be finite and positive")
+        if not math.isfinite(self.stale_timeout) or self.stale_timeout <= 0.0:
+            raise ValueError("stale_timeout_s must be finite and positive")
+
+        self.connection = SimulatorConnection(host, port, product_id)
+        self.sim_publisher = self.create_publisher(
+            JointState, "/wit/simulation/joint_states", 10
+        )
+        self.error_publisher = self.create_publisher(
+            Float64MultiArray, "/wit/simulation/position_error", 10
+        )
+        self.diagnostic_publisher = self.create_publisher(
+            DiagnosticArray, "/diagnostics", 10
+        )
+        self.real_positions: dict[str, float] = {}
+        self.real_received_at = 0.0
+        self.connected = False
+        self.last_error = "waiting for simulator bridge"
+        self.create_subscription(JointState, "/joint_states", self._real_state, 20)
+        self.create_timer(1.0 / rate, self._poll)
+
+    def _real_state(self, message: JointState) -> None:
+        self.real_positions = {
+            name: float(message.position[index])
+            for index, name in enumerate(message.name)
+            if index < len(message.position)
+        }
+        self.real_received_at = time.monotonic()
+
+    @staticmethod
+    def _validated_array(state: dict, key: str) -> list[float]:
+        values = state.get(key)
+        if not isinstance(values, list) or len(values) != MOTOR_COUNT:
+            raise ValueError(f"simulator response has invalid {key}")
+        result = [float(value) for value in values]
+        if any(not math.isfinite(value) for value in result):
+            raise ValueError(f"simulator response has non-finite {key}")
+        return result
+
+    def _poll(self) -> None:
+        try:
+            state = self.connection.state()
+            positions = self._validated_array(state, "positions")
+            velocities = self._validated_array(state, "velocities")
+            efforts = self._validated_array(state, "efforts")
+            self.connected = True
+            self.last_error = ""
+        except Exception as error:
+            if self.connected or str(error) != self.last_error:
+                self.get_logger().warn(f"Simulator telemetry unavailable: {error}")
+            self.connected = False
+            self.last_error = str(error)
+            self._publish_diagnostic([], stale=True)
+            return
+
+        message = JointState()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.name = [*ARM_JOINTS, GRIPPER_JOINT]
+        message.position = [*positions[:6], 0.02 * positions[6]]
+        message.velocity = [*velocities[:6], 0.02 * velocities[6]]
+        message.effort = [*efforts[:6], efforts[6] / 0.02]
+        self.sim_publisher.publish(message)
+
+        stale = time.monotonic() - self.real_received_at > self.stale_timeout
+        errors = [] if stale else [
+            positions[index] - self.real_positions[name]
+            for index, name in enumerate(ARM_JOINTS)
+            if name in self.real_positions
+        ]
+        if len(errors) == len(ARM_JOINTS):
+            error_message = Float64MultiArray()
+            error_message.data = errors
+            self.error_publisher.publish(error_message)
+        else:
+            stale = True
+        self._publish_diagnostic(errors, stale=stale)
+
+    def _publish_diagnostic(self, errors: list[float], *, stale: bool) -> None:
+        status = DiagnosticStatus()
+        status.name = "WIT digital twin / " + self.backend_name
+        status.hardware_id = self.backend_name
+        status.level = DiagnosticStatus.OK
+        status.message = "simulator connected"
+        values = [KeyValue(key="backend", value=self.backend_name)]
+        if not self.connected:
+            status.level = DiagnosticStatus.ERROR
+            status.message = self.last_error or "simulator disconnected"
+        elif stale:
+            status.level = DiagnosticStatus.WARN
+            status.message = "waiting for public /joint_states"
+        elif errors:
+            rms = math.sqrt(sum(value * value for value in errors) / len(errors))
+            maximum = max(abs(value) for value in errors)
+            values.extend(
+                [
+                    KeyValue(key="rms_position_error_rad", value=f"{rms:.9g}"),
+                    KeyValue(key="max_position_error_rad", value=f"{maximum:.9g}"),
+                ]
+            )
+        status.values = values
+        array = DiagnosticArray()
+        array.header.stamp = self.get_clock().now().to_msg()
+        array.status = [status]
+        self.diagnostic_publisher.publish(array)
+
+    def destroy_node(self) -> bool:
+        self.connection.close()
+        return super().destroy_node()
+
+
+def main() -> None:
+    rclpy.init()
+    node = SimulatorStatePublisher()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

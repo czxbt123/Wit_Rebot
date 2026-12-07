@@ -33,7 +33,7 @@
 #include <utility>
 #include <vector>
 
-namespace panthera_shape_drawing
+namespace wit_rebot_ht_shape_drawing
 {
 namespace
 {
@@ -1812,4 +1812,4 @@ int run(int argc, char ** argv, const std::string & shape_name)
   return exit_code;
 }
 
-}  // namespace panthera_shape_drawing
+}  // namespace wit_rebot_ht_shape_drawing

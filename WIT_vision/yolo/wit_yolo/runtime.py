@@ -134,6 +134,32 @@ class YoloERuntime:
         return max(candidates, key=lambda item: item.score, default=None)
 
 
+def banana_grasp_pixel(mask: np.ndarray) -> tuple[int, int]:
+    """Choose a thick interior cross-section near the middle of the banana."""
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        raise ValueError("香蕉分割掩膜为空")
+    contour = max(contours, key=cv2.contourArea)
+    x, y, w, h = cv2.boundingRect(contour)
+    crop = np.zeros((h, w), dtype=np.uint8)
+    cv2.drawContours(crop, [contour], -1, 1, cv2.FILLED, offset=(-x, -y))
+    crop &= mask[y:y+h, x:x+w].astype(bool)
+    # Padding keeps the distance to the silhouette correct at the crop boundary.
+    depth = cv2.distanceTransform(np.pad(crop, 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
+    rows, cols = np.nonzero(depth)
+    points = np.column_stack((cols, rows))
+    axis = np.linalg.eigh(np.cov(points.T))[1][:, -1] if len(points) > 1 else np.array([1., 0.])
+    along = points @ axis
+    # Restrict the search to a narrow central cross-section.  A broad middle
+    # band on a curved banana can contain two equally thick lobes, causing the
+    # marker to jump by centimetres between otherwise identical frames.
+    low, high = np.quantile(along, [0.45, 0.55])
+    middle = (along >= low) & (along <= high)
+    candidates = points[middle] if middle.any() else points
+    col, row = candidates[np.argmax(depth[candidates[:, 1], candidates[:, 0]])]
+    return x + int(col), y + int(row)
+
+
 def dilate_mask(mask: np.ndarray, pixels: int) -> np.ndarray:
     value = np.asarray(mask, dtype=np.uint8)
     if pixels <= 0:

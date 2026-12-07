@@ -121,6 +121,11 @@ def load_source(
         resolve(cfg["camera"]["factory_rgbd"])
     )
     with GeminiProPlusCamera(camera_config) as camera:
+        expected_serial = getattr(args, "camera_serial", None)
+        if expected_serial:
+            serial = camera.pipeline.get_device().get_device_info().get_serial_number()
+            if serial != expected_serial:
+                raise ValueError(f"RGB-D serial {serial} does not match hand-eye camera {expected_serial}")
         frame = None
         # Gemini's UVC RGB auto-exposure can need several seconds after every
         # pipeline restart.  Twenty frames occasionally produced an almost
@@ -145,16 +150,8 @@ def load_source(
     return depth, intrinsic, color_from_depth, color, "geminiproplus_live"
 
 
-def target_cloud_from_yolo(
-    args: argparse.Namespace,
-    cfg: dict,
-    color_bgr: np.ndarray,
-    depth: np.ndarray,
-    depth_intrinsic: np.ndarray,
-    color_from_depth: np.ndarray,
-    depth_cfg: dict,
-) -> tuple[np.ndarray, dict, np.ndarray]:
-    from wit_yolo.runtime import YoloERuntime, dilate_mask, draw_detections, erode_mask
+def target_detector(args, cfg):
+    from wit_yolo.runtime import YoloERuntime
 
     yolo_config_path = resolve(cfg["targeting"]["yolo_config"])
     yolo_root = yolo_config_path.parents[1]
@@ -168,17 +165,70 @@ def target_cloud_from_yolo(
     if args.target_class.lower() not in {name.lower() for name in classes}:
         classes.insert(0, args.target_class)
     model_cfg = yolo_cfg["model"]
-    detector = YoloERuntime(
+    device = str(getattr(args, "yolo_device", None) or model_cfg["device"])
+    if device == "auto":
+        import torch
+        device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    return YoloERuntime(
         yolo_resolve(model_cfg["weights"]),
         yolo_resolve(model_cfg["text_encoder"]),
         classes,
-        str(getattr(args, "yolo_device", None) or model_cfg["device"]),
+        device,
         int(model_cfg["image_size"]),
         float(model_cfg["confidence_threshold"]),
         float(model_cfg["iou_threshold"]),
     )
-    detections = detector.detect(color_bgr)
-    selected = detector.select(detections, args.target_class)
+
+
+def target_cloud_from_yolo(
+    args: argparse.Namespace,
+    cfg: dict,
+    color_bgr: np.ndarray,
+    depth: np.ndarray,
+    depth_intrinsic: np.ndarray,
+    color_from_depth: np.ndarray,
+    depth_cfg: dict,
+) -> tuple[np.ndarray, dict, np.ndarray]:
+    from wit_yolo.runtime import Detection, dilate_mask, draw_detections, erode_mask
+
+    yolo_cfg = yaml.safe_load(resolve(cfg["targeting"]["yolo_config"]).read_text())
+    detections = None
+    selected = None
+    prompts = None
+    input_path = getattr(args, "input", None)
+    if input_path is not None:
+        with np.load(input_path) as saved:
+            cached_keys = {
+                "selected_target_mask",
+                "selected_target_class",
+                "selected_target_score",
+                "selected_target_bbox_xyxy",
+            }
+            if cached_keys.issubset(saved.files):
+                class_name = str(saved["selected_target_class"].item())
+                if class_name.strip().lower() == args.target_class.strip().lower():
+                    selected = Detection(
+                        class_name=class_name,
+                        score=float(saved["selected_target_score"].item()),
+                        bbox_xyxy=tuple(
+                            int(value)
+                            for value in saved[
+                                "selected_target_bbox_xyxy"
+                            ].tolist()
+                        ),
+                        mask=saved["selected_target_mask"].astype(bool),
+                    )
+                    if selected.mask.shape != color_bgr.shape[:2]:
+                        raise RuntimeError(
+                            "cached target mask does not match the saved color frame"
+                        )
+                    detections = [selected]
+                    prompts = [class_name]
+    if selected is None:
+        detector = target_detector(args, cfg)
+        detections = detector.detect(color_bgr)
+        selected = detector.select(detections, args.target_class)
+        prompts = detector.classes
     if selected is None:
         observed = ", ".join(item.class_name for item in detections) or "none"
         raise RuntimeError(f"target class '{args.target_class}' was not detected; observed: {observed}")
@@ -232,10 +282,18 @@ def target_cloud_from_yolo(
     if not len(mask_columns):
         raise RuntimeError("selected target has an empty segmentation mask")
     mask_points = np.column_stack((mask_columns, mask_rows)).astype(np.float32)
-    mask_obb_center = cv2.minAreaRect(mask_points)[0]
+    mask_obb = cv2.minAreaRect(mask_points)
+    mask_obb_center = mask_obb[0]
+    mask_obb_corners = cv2.boxPoints(mask_obb)
+    mask_obb_edges = np.roll(mask_obb_corners, -1, axis=0) - mask_obb_corners
+    mask_obb_edge_lengths = np.linalg.norm(mask_obb_edges, axis=1)
+    short_axis_px = mask_obb_edges[int(np.argmin(mask_obb_edge_lengths))]
+    short_axis_px /= max(float(np.linalg.norm(short_axis_px)), 1e-9)
+    if short_axis_px[0] < 0.0:
+        short_axis_px = -short_axis_px
     metadata = {
         "requested_class": args.target_class,
-        "prompts": classes,
+        "prompts": prompts,
         "detections": [item.to_dict() for item in detections],
         "selected": selected.to_dict(),
         "foreground_depth_filter": foreground_diagnostics,
@@ -243,8 +301,15 @@ def target_cloud_from_yolo(
         # The mask OBB centre remains stable when transparent or reflective
         # objects have depth only on a small, biased part of their surface.
         "mask_obb_center_px": [float(mask_obb_center[0]), float(mask_obb_center[1])],
+        "mask_obb_short_axis_px": short_axis_px.tolist(),
     }
-    return cloud, metadata, draw_detections(color_bgr, detections, selected)
+    annotated = draw_detections(color_bgr, detections, selected)
+    if selected.class_name == "banana":
+        from wit_yolo.runtime import banana_grasp_pixel
+        pixel = banana_grasp_pixel(selected.mask)
+        metadata["pinch_center_px"] = list(pixel)
+        cv2.drawMarker(annotated, pixel, (0, 0, 255), cv2.MARKER_CROSS, 28, 3)
+    return cloud, metadata, annotated
 
 
 def serializable_grasps(values: np.ndarray) -> list[dict]:

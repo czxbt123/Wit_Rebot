@@ -1,37 +1,41 @@
 <?xml version='1.0' encoding='utf-8'?>
-<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="panthera_ht_ros_description">
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="wit_rebot_ht_description">
   <xacro:arg name="use_mesh_collisions" default="true" />
   <xacro:arg name="use_collisions" default="true" />
   <xacro:arg name="with_camera" default="true" />
-  <material name="panthera_silver">
+  <!-- Defaults are the calibrated product limits. Simulators may pass a
+       small negative margin to avoid a solver lock exactly on the hard stop. -->
+  <xacro:arg name="joint2_lower" default="0.0" />
+  <xacro:arg name="joint3_lower" default="0.0" />
+  <material name="wit_rebot_ht_silver">
     <color rgba="0.796078432 0.823529412 0.937254902 1" />
   </material>
-  <material name="panthera_black">
+  <material name="wit_rebot_ht_black">
     <color rgba="0.066667 0.074510 0.070588 1" />
   </material>
-  <material name="panthera_white">
+  <material name="wit_rebot_ht_white">
     <color rgba="0.988235295 0.988235295 0.988235295 1" />
   </material>
-  <material name="panthera_blue">
+  <material name="wit_rebot_ht_blue">
     <color rgba="0.250980 0.560784 0.721569 1" />
   </material>
   <link name="base_link">
     <inertial>
-      <origin xyz="1.7484E-05 -0.00030745 0.0075661" rpy="0 0 0" />
-      <mass value="0.37792" />
-      <inertia ixx="0.0005722" ixy="-2.2507E-07" ixz="7.3426E-09" iyy="0.00058144" iyz="-2.1122E-08" izz="0.0011476" />
+      <origin xyz="0.00005789 -0.00015938 0.02298649" rpy="0 0 0" />
+      <mass value="0.62922454" />
+      <inertia ixx="0.00061305" ixy="-0.00000132" ixz="0.00000169" iyy="0.00063876" iyz="-0.00000021" izz="0.00075650" />
     </inertial>
     <visual name="base_link_silver">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/base_link_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="base_cover_black">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/base_cover_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <xacro:if value="$(arg use_collisions)">
       <xacro:if value="$(arg use_mesh_collisions)">
@@ -66,7 +70,7 @@
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link1_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <xacro:if value="$(arg use_collisions)">
       <xacro:if value="$(arg use_mesh_collisions)">
@@ -96,31 +100,31 @@
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link2_silver_elbow.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="link2_fasteners_silver">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link2_fasteners_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="link2_silver_shoulder">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link2_silver_shoulder.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="link2_blue">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link2_blue.stl" />
       </geometry>
-      <material name="panthera_blue" />
+      <material name="wit_rebot_ht_blue" />
     </visual>
     <visual name="link2_black">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link2_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <xacro:if value="$(arg use_collisions)">
       <xacro:if value="$(arg use_mesh_collisions)">
@@ -157,33 +161,33 @@
   </link>
   <link name="link3">
     <inertial>
-      <origin xyz="0.11227 0.0014817 0.046256" rpy="0 0 0" />
-      <mass value="0.42785" />
-      <inertia ixx="0.00061339" ixy="-1.439E-05" ixz="-0.00070321" iyy="0.0053862" iyz="-1.404E-05" izz="0.005329" />
+      <origin xyz="0.16343103 -0.00164646 0.05337427" rpy="0 0 0" />
+      <mass value="0.66917784" />
+      <inertia ixx="0.00061339" ixy="-0.00001439" ixz="-0.00070321" iyy="0.00538615" iyz="-0.00001404" izz="0.00532976" />
     </inertial>
     <visual name="link3_silver">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link3_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="link3_fasteners_silver">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link3_fasteners_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="link3_black">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link3_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <visual name="link3_blue">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link3_blue.stl" />
       </geometry>
-      <material name="panthera_blue" />
+      <material name="wit_rebot_ht_blue" />
     </visual>
     <xacro:if value="$(arg use_collisions)">
       <xacro:if value="$(arg use_mesh_collisions)">
@@ -223,13 +227,13 @@
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link4_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="link4_fasteners_silver">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link4_fasteners_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <xacro:if value="$(arg use_collisions)">
       <xacro:if value="$(arg use_mesh_collisions)">
@@ -259,13 +263,13 @@
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link5_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="link5_fasteners_silver">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link5_fasteners_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <xacro:if value="$(arg use_collisions)">
       <xacro:if value="$(arg use_mesh_collisions)">
@@ -295,7 +299,7 @@
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link6_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <xacro:if value="$(arg use_collisions)">
       <xacro:if value="$(arg use_mesh_collisions)">
@@ -320,13 +324,13 @@
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/gripper_center_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <visual name="gripper_center_silver">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/gripper_center_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <xacro:if value="$(arg use_collisions)">
       <xacro:if value="$(arg use_mesh_collisions)">
@@ -352,23 +356,30 @@
     </xacro:if>
   </link>
   <link name="L_finger">
+    <!-- Physical properties adapted from HighTorque-Robotics/Panthera-HT_ROS2
+         (MIT). Gazebo drops movable links that do not have inertial data. -->
+    <inertial>
+      <origin xyz="-0.0685513053302154 0.016863783322054 -0.000510235194009112" rpy="0 0 0" />
+      <mass value="0.127457990512492" />
+      <inertia ixx="2.28803355388279E-05" ixy="-4.20099870625027E-06" ixz="3.42841892600802E-07" iyy="5.15650351948181E-05" iyz="-5.67310171718486E-10" izz="4.64985980845228E-05" />
+    </inertial>
     <visual name="finger_left_link_silver">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/finger_left_link_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="finger_left_link_black">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/finger_left_link_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <visual name="finger_left_link_white">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/finger_left_link_white.stl" />
       </geometry>
-      <material name="panthera_white" />
+      <material name="wit_rebot_ht_white" />
     </visual>
     <xacro:if value="$(arg use_collisions)">
       <xacro:if value="$(arg use_mesh_collisions)">
@@ -399,23 +410,28 @@
     </xacro:if>
   </link>
   <link name="R_finger">
+    <inertial>
+      <origin xyz="-0.0685513053307259 -0.0168637833221451 0.000510464525338844" rpy="0 0 0" />
+      <mass value="0.127457990511979" />
+      <inertia ixx="2.28803355389148E-05" ixy="4.20099870615578E-06" ixz="-3.42841892362391E-07" iyy="5.15650351903219E-05" iyz="-5.67310157866966E-10" izz="4.64985980799091E-05" />
+    </inertial>
     <visual name="finger_right_link_silver">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/finger_right_link_silver.stl" />
       </geometry>
-      <material name="panthera_silver" />
+      <material name="wit_rebot_ht_silver" />
     </visual>
     <visual name="finger_right_link_black">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/finger_right_link_black.stl" />
       </geometry>
-      <material name="panthera_black" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <visual name="finger_right_link_white">
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/finger_right_link_white.stl" />
       </geometry>
-      <material name="panthera_white" />
+      <material name="wit_rebot_ht_white" />
     </visual>
     <xacro:if value="$(arg use_collisions)">
       <xacro:if value="$(arg use_mesh_collisions)">
@@ -445,7 +461,6 @@
       </xacro:unless>
     </xacro:if>
   </link>
-  <link name="tool_link" />
   <link name="tcp_link" />
   <joint name="joint1" type="revolute">
     <origin xyz="0 -0.00049448 0.0584" rpy="0 0 0" />
@@ -459,14 +474,14 @@
     <parent link="link1" />
     <child link="link2" />
     <axis xyz="0 1 0" />
-    <limit lower="0.0" upper="3.2" effort="36" velocity="1.0" />
+    <limit lower="$(arg joint2_lower)" upper="3.2" effort="36" velocity="1.0" />
   </joint>
   <joint name="joint3" type="revolute">
     <origin xyz="-0.26 0 0" rpy="0 0 0" />
     <parent link="link2" />
     <child link="link3" />
     <axis xyz="0 -1 0" />
-    <limit lower="0.0" upper="4.0" effort="36" velocity="1.0" />
+    <limit lower="$(arg joint3_lower)" upper="4.0" effort="36" velocity="1.0" />
   </joint>
   <joint name="joint4" type="revolute">
     <origin xyz="0.23 0 0.06" rpy="0 0 0" />
@@ -509,15 +524,10 @@
     <limit lower="-0.04" upper="0" effort="100" velocity="0.1" />
     <mimic joint="L_finger_joint" multiplier="-1" offset="0" />
   </joint>
-  <joint name="tool_joint" type="fixed">
-    <parent link="link6" />
-    <child link="tool_link" />
-    <origin xyz="0.165 0 0" rpy="0 0 0" />
-  </joint>
   <joint name="tcp_joint" type="fixed">
-    <parent link="tool_link" />
+    <parent link="link6" />
     <child link="tcp_link" />
-    <origin xyz="0.00768081 0 0" rpy="0 0 0" />
+    <origin xyz="0.17268081 0 0" rpy="0 0 0" />
   </joint>
   <xacro:if value="$(arg with_camera)">
     <link name="camera_link">
@@ -530,7 +540,7 @@
         <geometry>
           <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/camera_link_black.stl" />
         </geometry>
-        <material name="panthera_black" />
+        <material name="wit_rebot_ht_black" />
       </visual>
       <xacro:if value="$(arg use_collisions)">
         <xacro:if value="$(arg use_mesh_collisions)">

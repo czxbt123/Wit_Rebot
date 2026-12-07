@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -136,7 +138,7 @@ def test_waypoints_retreat_against_approach_and_lift_from_support():
     assert np.allclose(waypoints.base_from_tcp_lift[:3, 3], [0.0, 0.0, 0.10])
 
 
-def test_panthera_grasp_sweep_checks_self_collision_and_scene_boxes():
+def test_wit_rebot_ht_grasp_sweep_checks_self_collision_and_scene_boxes():
     from pathlib import Path
 
     from wit_vision.grasping.collision import CollisionSweep
@@ -150,6 +152,29 @@ def test_panthera_grasp_sweep_checks_self_collision_and_scene_boxes():
     colliding = np.array([0.3468, 1.4808, 0.2643, -0.8625, -0.6327, -0.019])
     with pytest.raises(RuntimeError, match="sampled robot self-collision"):
         sweep.check([colliding, colliding])
+    with pytest.raises(RuntimeError, match="sampled robot self-collision"):
+        sweep.check(
+            [colliding, home], initial_penetration_tolerance_m=0.0005
+        )
+
+    # Real feedback at the folded home pose can place the collision meshes
+    # about 0.2 mm across their shared boundary.  A one-sample escape is safe,
+    # while the same path remains rejected without the explicit tolerance.
+    near_home = np.array([
+        -0.00125663704, 0.0, 0.0, -0.00565486681,
+        0.00439823, -0.00439823,
+    ])
+    ready = np.array([
+        0.0226194672, 0.735761046, 1.02981406,
+        -0.787911475, -0.00691150455, 0.0,
+    ])
+    with pytest.raises(RuntimeError, match="link2_1 with link5_0"):
+        sweep.check([near_home, ready])
+    assert sweep.check(
+        [near_home, ready], initial_penetration_tolerance_m=0.0005
+    ) > 0
+    with pytest.raises(ValueError, match="initial penetration tolerance"):
+        sweep.check([home, home], initial_penetration_tolerance_m=0.0006)
 
     scene = {"scene_boxes": [
         {"name": "fixture", "center_m": [0.06, 0, 0.02], "size_m": [0.04] * 3},
@@ -157,3 +182,141 @@ def test_panthera_grasp_sweep_checks_self_collision_and_scene_boxes():
     sweep = CollisionSweep(urdf, {}, {}, scene, 0.05)
     with pytest.raises(RuntimeError, match="sampled scene collision.*fixture"):
         sweep.check([home, home])
+
+
+def test_gripper_contact_detection_waits_until_planned_opening():
+    from WIT_vision.graspnet.tools.Wit_Rebot_grasp_execute import (
+        _minimum_contact_travel,
+        _preopen_motor,
+    )
+
+    gripper = {"motor_closed": 0.0, "motor_open": 2.0}
+    preopen, _ = _preopen_motor(gripper, 0.058)
+    travel, source = _minimum_contact_travel(gripper, preopen, 0.028)
+
+    assert travel == pytest.approx(0.6)
+    assert source == "nominal opening estimate"
+
+    gripper["contact_detection_lead_rad"] = 0.12
+    travel, source = _minimum_contact_travel(gripper, preopen, 0.028)
+    assert travel == pytest.approx(0.48)
+    assert source == "nominal opening estimate"
+
+
+def test_grasp_executor_requires_complete_optional_placement_path(tmp_path):
+    from WIT_vision.graspnet.tools.Wit_Rebot_grasp_execute import _load_plan
+
+    source = tmp_path / "grasp.json"
+    source.write_text("{}", encoding="utf-8")
+    plan = {
+        "planning_success": True,
+        "source_grasp_result": str(source),
+        "current_arm_joints_rad": [0.0] * 6,
+        "waypoints": [
+            {"name": name, "arm_joints_rad": [0.0] * 6}
+            for name in ("pregrasp", "grasp", "lift", "place_transport")
+        ],
+    }
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="placement plan is incomplete"):
+        _load_plan(path)
+
+    for name in ("place_approach", "place_release", "place_retreat"):
+        plan["waypoints"].append(
+            {"name": name, "arm_joints_rad": [0.0] * 6}
+        )
+    path.write_text(json.dumps(plan), encoding="utf-8")
+
+    _, waypoints = _load_plan(path)
+    assert all(
+        name in waypoints
+        for name in (
+            "place_transport",
+            "place_approach",
+            "place_release",
+            "place_retreat",
+        )
+    )
+
+
+def test_ready_pose_holds_until_operator_requests_safe_home(monkeypatch):
+    from WIT_vision.graspnet.tools import Wit_Rebot_grasp_execute as executor
+
+    events = []
+    monkeypatch.setattr("builtins.input", lambda: events.append("enter"))
+    monkeypatch.setattr(
+        executor,
+        "_safe_stop",
+        lambda console: events.append(("safe_home", console)),
+    )
+    console = object()
+
+    executor._hold_ready_then_safe_home(console)
+
+    assert events == ["enter", ("safe_home", console)]
+
+
+def test_simple_dm_reachability_adjustment_uses_full_sweep_policy(
+    monkeypatch, tmp_path
+):
+    """A simple-DM wrist adjustment must not require the stricter cloud file."""
+    from types import SimpleNamespace
+
+    from WIT_vision.graspnet.tools import Wit_Rebot_grasp_plan_preview as planner
+
+    candidate = {"rank": 1, "score": 0.8, "width_m": 0.05}
+    monkeypatch.setattr(
+        planner, "candidate_to_camera_tcp", lambda _: np.eye(4)
+    )
+    monkeypatch.setattr(
+        planner,
+        "orientation_perturbations",
+        lambda *_: [("tilt_10", np.eye(3), {"tilt_magnitude_deg": 10.0})],
+    )
+
+    result = SimpleNamespace(q=np.zeros(6))
+
+    def successful_attempt(*args, **kwargs):
+        return {
+            "candidate": candidate,
+            "candidate_rank": 1,
+            "candidate_score": 0.8,
+            "orientation_variant": "tilt_10",
+            "orientation_source": kwargs["orientation_source"],
+            "adjustment": kwargs["adjustment"],
+            "safety_recheck": None,
+            "solved": [
+                {"result": result},
+                {"result": result},
+                {"result": result},
+            ],
+            "success": True,
+            "cost": 1.0,
+        }
+
+    monkeypatch.setattr(planner, "_make_attempt", successful_attempt)
+    accepted, statistics = planner._search_adjusted_orientation(
+        [candidate],
+        {},
+        tmp_path / "capture-that-does-not-exist.json",
+        {},
+        np.eye(4),
+        np.eye(4),
+        np.eye(4),
+        np.array([0.0, 0.0, 1.0]),
+        object(),
+        np.zeros(6),
+        0.06,
+        0.06,
+        0.005,
+        simple_dm=True,
+    )
+
+    assert len(accepted) == 1
+    assert accepted[0]["orientation_source"] == "reachability_adjusted_simple_dm"
+    assert statistics["simple_dm_geometric_recheck_skipped"] is True
+    assert statistics["accepted_orientations"][0]["safety_policy"] == (
+        "full_robot_collision_sweep"
+    )

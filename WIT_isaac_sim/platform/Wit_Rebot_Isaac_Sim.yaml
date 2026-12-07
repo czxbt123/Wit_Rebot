@@ -7,6 +7,6 @@ direct_hardware_access: false
 entrypoint: python3 -m wit_isaac_sim
 variant_axis: motor
 products:
-  - panthera_ht_rebot_v1
+  - wit_rebot_ht_v1
   - dm_rebot_v1
 shared_environment: config/common/workcell.yaml

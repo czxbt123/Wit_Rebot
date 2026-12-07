@@ -133,9 +133,33 @@ class GeminiProPlusCamera(CameraBackend):
                 print(f"Frame sync is unavailable; continuing without it: {error}")
 
         pipeline.start(sdk_config)
+        self._apply_depth_controls(pipeline)
         self._apply_color_controls(pipeline)
         self.pipeline = pipeline
         self._started = True
+
+    def _apply_depth_controls(self, pipeline: Pipeline) -> None:
+        """Apply the Gemini emitter/LDP state required for close-range depth."""
+        controls = self.settings.get("depth_controls") or {}
+        if not controls:
+            return
+
+        device = pipeline.get_device()
+        try:
+            if "laser_enabled" in controls:
+                device.set_bool_property(
+                    OBPropertyID.OB_PROP_LASER_BOOL,
+                    bool(controls["laser_enabled"]),
+                )
+            if "ldp_enabled" in controls:
+                device.set_bool_property(
+                    OBPropertyID.OB_PROP_LDP_BOOL,
+                    bool(controls["ldp_enabled"]),
+                )
+        except OBError as error:
+            raise RuntimeError(
+                f"failed to apply Gemini depth controls: {error}"
+            ) from error
 
     def _apply_color_controls(self, pipeline: Pipeline) -> None:
         """Apply optional, reproducible RGB controls after the stream starts."""
@@ -145,6 +169,11 @@ class GeminiProPlusCamera(CameraBackend):
 
         device = pipeline.get_device()
         try:
+            if "power_line_frequency" in controls:
+                device.set_int_property(
+                    OBPropertyID.OB_PROP_COLOR_POWER_LINE_FREQUENCY_INT,
+                    int(controls["power_line_frequency"]),
+                )
             if "auto_exposure" in controls:
                 device.set_bool_property(
                     OBPropertyID.OB_PROP_COLOR_AUTO_EXPOSURE_BOOL,
@@ -166,6 +195,12 @@ class GeminiProPlusCamera(CameraBackend):
                     OBPropertyID.OB_PROP_COLOR_AUTO_WHITE_BALANCE_BOOL,
                     bool(controls["auto_white_balance"]),
                 )
+            if not bool(controls.get("auto_white_balance", True)):
+                if "white_balance" in controls:
+                    device.set_int_property(
+                        OBPropertyID.OB_PROP_COLOR_WHITE_BALANCE_INT,
+                        int(controls["white_balance"]),
+                    )
         except OBError as error:
             raise RuntimeError(f"failed to apply Gemini RGB controls: {error}") from error
 
@@ -187,6 +222,15 @@ class GeminiProPlusCamera(CameraBackend):
                 depth_frame.get_height(), depth_frame.get_width()
             )
             depth = depth.astype(np.float32) * float(depth_frame.get_depth_scale())
+            minimum_valid = int(
+                self.settings.get("capture", {}).get(
+                    "min_valid_depth_pixels", 1
+                )
+            )
+            if minimum_valid < 1:
+                raise ValueError("capture.min_valid_depth_pixels must be positive")
+            if int(np.count_nonzero(depth)) < minimum_valid:
+                depth = None
 
         return FrameBundle(
             color_bgr=color,

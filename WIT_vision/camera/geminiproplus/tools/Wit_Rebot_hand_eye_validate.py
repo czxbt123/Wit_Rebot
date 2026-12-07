@@ -12,6 +12,7 @@ from wit_vision.calibration.hand_eye import HandEyeSample, evaluate_solution
 
 
 ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 
 
 def main() -> int:
@@ -29,7 +30,7 @@ def main() -> int:
     result = yaml.safe_load(result_path.read_text(encoding="utf-8")) or {}
     manifest_path = Path(result["dataset"]).expanduser()
     if not manifest_path.is_absolute():
-        manifest_path = (ROOT / manifest_path).resolve()
+        manifest_path = (REPOSITORY_ROOT / manifest_path).resolve()
     data = load_manifest(manifest_path, "eye_in_hand")
     sample_filter = result.get("sample_filter", {})
     excluded = set(sample_filter.get("excluded_one_based_indices", []))

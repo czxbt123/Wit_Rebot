@@ -52,6 +52,7 @@ def arguments() -> argparse.Namespace:
         type=Path,
         default=GRASPNET_ROOT / "config/graspnet.yaml",
     )
+    parser.add_argument("--camera-serial", help="Require this calibrated camera for live capture")
     parser.add_argument("--target-class", default="bottle")
     parser.add_argument("--yolo-class", dest="yolo_classes", action="append")
     parser.add_argument("--yolo-device", help="Override the YOLO inference device, for example cpu")
@@ -59,6 +60,21 @@ def arguments() -> argparse.Namespace:
     parser.add_argument(
         "--surface-height-fraction", type=float, default=0.5,
         help="TCP height over the support as a fraction of the visible object height",
+    )
+    parser.add_argument("--target-enclosure-fraction", type=float,
+                        help="Fraction of the object height enclosed from the top at final grasp")
+    parser.add_argument(
+        "--fingertip-to-pinch-center-m",
+        type=float,
+        help="Distance from fingertip TCP back to effective pinch centre [m]",
+    )
+    parser.add_argument(
+        "--simple-dm",
+        action="store_true",
+        help=(
+            "Use the Seeed DM-style one-shot grasp: mask OBB centre, whole-"
+            "object orientation and depth-adaptive TCP insertion"
+        ),
     )
     parser.add_argument("--tcp-down-offset-m", type=float, help="Override the configured TCP insertion depth")
     parser.add_argument(
@@ -87,6 +103,14 @@ def arguments() -> argparse.Namespace:
         default=0.006,
         help="extra opening added to the measured object width [m]",
     )
+    parser.add_argument(
+        "--local-orientation-radius-m",
+        type=float,
+        help=(
+            "support-plane radius around the selected TCP used to estimate the "
+            "local object tangent; useful for curved objects"
+        ),
+    )
     return parser.parse_args()
 
 
@@ -100,6 +124,8 @@ def ordinary_candidate(
     maximum_width_m: float,
     width_clearance_m: float,
     tcp_center_depth: np.ndarray | None = None,
+    local_orientation_radius_m: float | None = None,
+    closing_axis_override: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
     """Return a GraspNet-compatible row using only target/support geometry."""
 
@@ -107,18 +133,46 @@ def ordinary_candidate(
     n = np.asarray(normal, dtype=np.float64)
     n /= np.linalg.norm(n)
 
+    # A global PCA works for a straight bottle but points the jaws along the
+    # wrong cross-section on a curved banana.  When a selected TCP is present,
+    # estimate the tangent only from its neighbourhood in the support plane.
+    # This keeps the rule object-agnostic: straight objects retain the same
+    # axis, while curved objects use the geometry actually entering the jaws.
+    orientation_points = points
+    orientation_source = "whole_target"
+    if tcp_center_depth is not None and local_orientation_radius_m is not None:
+        radius = float(local_orientation_radius_m)
+        if not 0.005 <= radius <= 0.100:
+            raise ValueError("local orientation radius must be within [0.005, 0.100] m")
+        displacement = points - np.asarray(tcp_center_depth, dtype=np.float64)
+        planar = displacement - np.outer(displacement @ n, n)
+        local = points[np.linalg.norm(planar, axis=1) <= radius]
+        minimum_local_points = max(100, int(np.ceil(0.05 * len(points))))
+        if len(local) >= minimum_local_points:
+            orientation_points = local
+            orientation_source = "tcp_local_neighbourhood"
+
     # Remove the support-normal component before PCA. The dominant tangent axis
-    # follows the bottle body; jaws close across its short axis.
-    robust_center = np.median(points, axis=0)
-    tangent = points - robust_center
+    # follows the local object body; jaws close across its short axis.
+    robust_center = np.median(orientation_points, axis=0)
+    tangent = orientation_points - robust_center
     tangent -= np.outer(tangent @ n, n)
     covariance = tangent.T @ tangent / max(1, len(tangent) - 1)
     eigenvalues, eigenvectors = np.linalg.eigh(covariance)
     long_axis = eigenvectors[:, int(np.argmax(eigenvalues))]
     long_axis -= n * float(long_axis @ n)
     long_axis /= np.linalg.norm(long_axis)
-    closing_axis = np.cross(n, long_axis)
-    closing_axis /= np.linalg.norm(closing_axis)
+    if closing_axis_override is None:
+        closing_axis = np.cross(n, long_axis)
+        closing_axis /= np.linalg.norm(closing_axis)
+        closing_axis_source = "point_cloud_pca"
+    else:
+        closing_axis = np.asarray(closing_axis_override, dtype=np.float64)
+        closing_axis -= n * float(closing_axis @ n)
+        closing_axis /= np.linalg.norm(closing_axis)
+        long_axis = np.cross(closing_axis, n)
+        long_axis /= np.linalg.norm(long_axis)
+        closing_axis_source = "mask_obb_short_axis"
 
     # TCP is the centre of the sharp fingertip plane. RGB-D observes mainly the
     # upper bottle surface, so place the pinch centre halfway between that
@@ -133,7 +187,7 @@ def ordinary_candidate(
         tcp = np.asarray(tcp_center_depth, dtype=np.float64).copy()
         centre_source = "yolo_mask_obb_ray"
 
-    across = points @ closing_axis
+    across = orientation_points @ closing_axis
     measured_width = float(np.quantile(across, 0.95) - np.quantile(across, 0.05))
     width = float(
         np.clip(
@@ -166,6 +220,14 @@ def ordinary_candidate(
         "closing_axis_depth_frame": closing_axis.tolist(),
         "approach_axis_depth_frame": approach.tolist(),
         "centre_source": centre_source,
+        "orientation_source": orientation_source,
+        "closing_axis_source": closing_axis_source,
+        "orientation_point_count": int(len(orientation_points)),
+        "target_point_count": int(len(points)),
+        "local_orientation_radius_m": (
+            float(local_orientation_radius_m)
+            if local_orientation_radius_m is not None else None
+        ),
     }
     return row, diagnostics
 
@@ -278,7 +340,12 @@ def main() -> int:
     color_k, color_d, _ = load_color_intrinsics(
         resolve(cfg["camera"]["color_intrinsics"])
     )
-    mask_center = np.asarray(target["mask_obb_center_px"], dtype=np.float64)
+    mask_center_key = (
+        "mask_obb_center_px"
+        if args.simple_dm
+        else ("pinch_center_px" if "pinch_center_px" in target else "mask_obb_center_px")
+    )
+    mask_center = np.asarray(target[mask_center_key], dtype=np.float64)
     tcp_center = mask_center_on_support_midplane(
         mask_center,
         color_k,
@@ -289,13 +356,33 @@ def main() -> int:
         args.surface_height_fraction * float(plane.target_height_m),
     )
     ordinary_cfg = cfg.get("ordinary_grasp", {})
+    local_orientation_radius_m = None
+    if not args.simple_dm:
+        local_orientation_radius_m = float(
+            args.local_orientation_radius_m
+            if args.local_orientation_radius_m is not None
+            else ordinary_cfg.get("local_orientation_radius_m", 0.025)
+        )
     target_enclosure_fraction = float(
-        ordinary_cfg.get("target_enclosure_fraction", 0.75)
+        args.target_enclosure_fraction if args.target_enclosure_fraction is not None
+        else ordinary_cfg.get("target_enclosure_fraction", 0.50)
     )
     if not 0.0 < target_enclosure_fraction < 1.0:
         raise ValueError(
             "ordinary_grasp.target_enclosure_fraction must be within (0, 1)"
         )
+    fingertip_to_pinch_center_m = float(
+        args.fingertip_to_pinch_center_m
+        if args.fingertip_to_pinch_center_m is not None
+        else ordinary_cfg.get("fingertip_to_pinch_center_m", 0.0)
+    )
+    if not 0.0 <= fingertip_to_pinch_center_m <= 0.040:
+        raise ValueError(
+            "ordinary_grasp.fingertip_to_pinch_center_m must be within [0, 0.040]"
+        )
+    tcp_height_bias_m = float(ordinary_cfg.get("tcp_height_bias_m", 0.0))
+    if not -0.030 <= tcp_height_bias_m <= 0.030:
+        raise ValueError("ordinary_grasp.tcp_height_bias_m must be within [-0.030, 0.030]")
     planner_clearance_m = (
         float(args.support_clearance_margin)
         if args.support_clearance_margin is not None
@@ -305,9 +392,18 @@ def main() -> int:
     )
     if not 0.0 <= planner_clearance_m <= 0.020:
         raise ValueError("support clearance margin must be within [0, 0.020]")
-    desired_final_tcp_height_m = (
+    desired_final_pinch_height_m = (
         1.0 - target_enclosure_fraction
-    ) * float(plane.target_height_m)
+    ) * float(plane.target_height_m) + tcp_height_bias_m
+    desired_final_tcp_height_m = (
+        desired_final_pinch_height_m - fingertip_to_pinch_center_m
+    )
+    # The candidate starts on the selected depth section (normally object
+    # half-height).  Lower it only far enough that, after the planner restores
+    # its support clearance, the effective pinch centre remains at the
+    # requested un-enclosed fraction of the measured object height.  The sharp
+    # fingertip TCP is farther along the approach direction by the physical
+    # tip-to-pinch distance.  link6 -> tcp_link is already represented by URDF.
     tcp_down_offset_m = (
         args.surface_height_fraction * float(plane.target_height_m)
         - desired_final_tcp_height_m
@@ -315,14 +411,39 @@ def main() -> int:
     )
     if args.tcp_down_offset_m is not None:
         tcp_down_offset_m = args.tcp_down_offset_m
-    if not 0.0 <= tcp_down_offset_m <= 0.025:
-        raise ValueError("ordinary_grasp.tcp_down_offset_m must be within [0, 0.025]")
+    if not 0.0 <= tcp_down_offset_m <= 0.040:
+        raise ValueError("ordinary_grasp.tcp_down_offset_m must be within [0, 0.040]")
     planned_tcp_height_over_support_m = (
         args.surface_height_fraction * float(plane.target_height_m)
         - tcp_down_offset_m
         + planner_clearance_m
     )
     tcp_center -= plane.normal * tcp_down_offset_m
+    closing_axis_override = None
+    if args.simple_dm:
+        short_axis_px = np.asarray(
+            target["mask_obb_short_axis_px"], dtype=np.float64
+        )
+        axis_pixels = 10.0
+        first_axis_point = mask_center_on_support_midplane(
+            mask_center - axis_pixels * short_axis_px,
+            color_k,
+            color_d,
+            color_from_depth,
+            plane.normal,
+            plane.offset,
+            args.surface_height_fraction * float(plane.target_height_m),
+        )
+        second_axis_point = mask_center_on_support_midplane(
+            mask_center + axis_pixels * short_axis_px,
+            color_k,
+            color_d,
+            color_from_depth,
+            plane.normal,
+            plane.offset,
+            args.surface_height_fraction * float(plane.target_height_m),
+        )
+        closing_axis_override = second_axis_point - first_axis_point
     grasps_depth, diagnostics = ordinary_candidate(
         target_cloud,
         plane.normal,
@@ -333,9 +454,23 @@ def main() -> int:
         args.maximum_width,
         args.width_clearance,
         tcp_center,
+        local_orientation_radius_m,
+        closing_axis_override,
     )
+    if not args.simple_dm and "pinch_center_px" in target:
+        diagnostics["centre_source"] = "banana_interior_ray"
+    elif args.simple_dm:
+        diagnostics["centre_source"] = "mask_obb_ray_simple_dm"
+        diagnostics["pipeline_mode"] = "simple_dm_one_shot"
     diagnostics["tcp_down_offset_m"] = tcp_down_offset_m
     diagnostics["target_enclosure_fraction"] = target_enclosure_fraction
+    diagnostics["fingertip_to_pinch_center_m"] = (
+        fingertip_to_pinch_center_m
+    )
+    diagnostics["planned_pinch_height_over_support_m"] = (
+        desired_final_pinch_height_m
+    )
+    diagnostics["tcp_height_bias_m"] = tcp_height_bias_m
     diagnostics["planner_support_clearance_margin_m"] = planner_clearance_m
     diagnostics["planned_tcp_height_over_support_m"] = (
         planned_tcp_height_over_support_m

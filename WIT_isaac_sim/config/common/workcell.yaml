@@ -1,6 +1,10 @@
 schema_version: 1
 name: shared_workcell
 
+asset:
+  usd: assets/common/WIT_workcell.usda
+  prim_path: /World/Workcell
+
 physics:
   stage_units_in_meters: 1.0
   physics_hz: 240.0
@@ -12,7 +16,7 @@ ground:
   prim_path: /World/defaultGroundPlane
   texture: assets/common/grid_ground.png
   texture_scale: [10.0, 10.0]
-  z_position: 0.0
+  z_position: -0.04
   static_friction: 0.5
   dynamic_friction: 0.5
   restitution: 0.8
@@ -24,5 +28,7 @@ lighting:
   distant_rotation_deg: [-45.0, 45.0, 0.0]
 
 camera:
-  eye: [0.595, 0.532, 0.636]
-  target: [0.0, 0.0, 0.35]
+  # Overview framing: robot base at x=0 and the complete 0.60 x 0.52 m
+  # task table centred at x=0.42 must both remain visible.
+  eye: [1.05, 0.82, 0.78]
+  target: [0.30, 0.0, 0.06]

@@ -7,7 +7,7 @@ The local, ignored installation is Orbbec SDK and Viewer v2.10.6 under
 `vendor/OrbbecSDK_v2.10.6/`. Launch the viewer with:
 
 ```bash
-cd /home/baitian/WIT_rebot/WIT_vision/camera/gemini305g
+cd "$(git rev-parse --show-toplevel)/WIT_vision/camera/gemini305g"
 ./Wit_Rebot_launch_orbbec_viewer.sh
 ```
 

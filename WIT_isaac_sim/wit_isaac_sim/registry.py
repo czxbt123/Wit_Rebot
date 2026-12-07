@@ -10,11 +10,11 @@ import yaml
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 MONOREPO_ROOT = PACKAGE_ROOT.parent
 PRODUCT_CONFIGS = {
-    "panthera_ht_rebot_v1": "Wit_Rebot_HT.yaml",
+    "wit_rebot_ht_v1": "Wit_Rebot_HT.yaml",
     "dm_rebot_v1": "Wit_Rebot_DM.yaml",
 }
 PRODUCT_IDS = tuple(PRODUCT_CONFIGS)
-DEFAULT_PRODUCT_ID = "panthera_ht_rebot_v1"
+DEFAULT_PRODUCT_ID = "wit_rebot_ht_v1"
 _REFERENCE_PATTERN = re.compile(r"@([^@]+)@")
 
 
@@ -41,7 +41,10 @@ class ProductSpec:
     display_name: str
     config_path: Path
     environment_path: Path
+    workcell_asset_path: Path
+    workcell_prim_path: str
     asset_path: Path
+    preview_scene_path: Path
     urdf_path: Path
     end_effector_frame: str
     prim_path: str
@@ -62,6 +65,7 @@ class ProductSpec:
     host: str
     command_port: int
     feedback_port: int
+    motor_bridge_port: int
     environment: dict[str, Any]
 
 
@@ -124,6 +128,8 @@ def load_product(product_id: str) -> ProductSpec:
         raise ValueError(f"{product_id} 的夹爪驱动参数不能为负数")
 
     environment_path = _root_path(str(data["environment"]))
+    environment = _load_yaml(environment_path)
+    workcell = environment.get("asset", {})
     urdf_path = (MONOREPO_ROOT / str(data["kinematics"]["urdf"])).resolve()
     try:
         urdf_path.relative_to(MONOREPO_ROOT.resolve())
@@ -134,7 +140,10 @@ def load_product(product_id: str) -> ProductSpec:
         display_name=str(data["display_name"]),
         config_path=config_path,
         environment_path=environment_path,
+        workcell_asset_path=_root_path(str(workcell["usd"])),
+        workcell_prim_path=str(workcell["prim_path"]),
         asset_path=_root_path(str(asset["usd"])),
+        preview_scene_path=_root_path(str(asset["preview_scene"])),
         urdf_path=urdf_path,
         end_effector_frame=str(data["kinematics"]["end_effector_frame"]),
         prim_path=str(asset["prim_path"]),
@@ -155,13 +164,16 @@ def load_product(product_id: str) -> ProductSpec:
         host=str(network["sim_host"]),
         command_port=int(network["command_port"]),
         feedback_port=int(network["feedback_port"]),
-        environment=_load_yaml(environment_path),
+        motor_bridge_port=int(network.get("motor_bridge_port", 9767)),
+        environment=environment,
     )
 
 
 def _check_usd_references(path: Path, visited: set[Path], errors: list[str]) -> None:
     path = path.resolve()
-    if path in visited or path.suffix in {".usd", ".usdc"}:
+    # Only USDA is guaranteed to be UTF-8 text.  Binary USD and referenced
+    # textures are existence-checked by their parent, but must not be parsed.
+    if path in visited or path.suffix.lower() != ".usda":
         return
     visited.add(path)
     try:
@@ -184,7 +196,9 @@ def validate_product(spec: ProductSpec) -> list[str]:
     for path, label in (
         (spec.config_path, "产品配置"),
         (spec.environment_path, "共享环境配置"),
+        (spec.workcell_asset_path, "共享工作站 USD"),
         (spec.asset_path, "USD 入口"),
+        (spec.preview_scene_path, "Isaac 预览场景"),
         (spec.urdf_path, "运动学 URDF"),
     ):
         if not path.is_file():
@@ -203,6 +217,12 @@ def validate_product(spec: ProductSpec) -> list[str]:
         for joint in (*spec.joint_names, *spec.gripper_joint_names):
             if joint not in usd_text:
                 errors.append(f"USD 中未找到关节名: {joint}")
+    if spec.workcell_asset_path.is_file():
+        visited = set()
+        _check_usd_references(spec.workcell_asset_path, visited, errors)
+    if spec.preview_scene_path.is_file():
+        visited = set()
+        _check_usd_references(spec.preview_scene_path, visited, errors)
     physics = spec.environment.get("physics", {})
     for key in ("physics_hz", "render_hz"):
         if float(physics.get(key, 0.0)) <= 0:
