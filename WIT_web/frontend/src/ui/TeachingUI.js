@@ -1,0 +1,226 @@
+import { i18n } from '../utils/i18n.js';
+
+const STORAGE_KEY = 'wit-teaching-waypoints-v1';
+const ACTIVE_STATES = new Set(['starting', 'running', 'stopping']);
+
+function validPoint(point) {
+    return Array.isArray(point?.positions) && point.positions.length === 6 &&
+        point.positions.every(Number.isFinite);
+}
+
+export class TeachingUI {
+    constructor(connection, panels) {
+        this.connection = connection;
+        this.panels = panels;
+        this.points = this.load();
+        this.status = { state: 'idle', active: false };
+        this.pending = false;
+
+        this.panel = document.getElementById('floating-teaching-panel');
+        this.toggle = document.getElementById('toggle-teaching');
+        this.recordButton = document.getElementById('teaching-record');
+        this.clearButton = document.getElementById('teaching-clear');
+        this.playButton = document.getElementById('teaching-play');
+        this.stopButton = document.getElementById('teaching-stop');
+        this.speed = document.getElementById('teaching-speed');
+        this.repeats = document.getElementById('teaching-repeats');
+        this.list = document.getElementById('teaching-waypoints');
+        this.empty = document.getElementById('teaching-empty');
+        this.message = document.getElementById('teaching-status');
+        this.progress = document.getElementById('teaching-progress');
+
+        this.toggle.addEventListener('click', () => {
+            const open = this.panels.togglePanel(this.panel.id, 'flex', {
+                anchorEl: this.toggle, align: 'left',
+            });
+            this.toggle.classList.toggle('active', open);
+            this.toggle.setAttribute('aria-expanded', String(open));
+            if (open) this.refreshStatus();
+        });
+        this.panel.querySelector('.panel-close-btn').addEventListener('click', () => {
+            this.panels.hidePanel(this.panel.id);
+            this.toggle.classList.remove('active');
+            this.toggle.setAttribute('aria-expanded', 'false');
+        });
+        this.recordButton.addEventListener('click', () => this.record());
+        this.clearButton.addEventListener('click', () => {
+            this.points = [];
+            this.save();
+            this.render();
+        });
+        this.playButton.addEventListener('click', () => this.start());
+        this.stopButton.addEventListener('click', () => this.stop());
+        this.render();
+    }
+
+    load() {
+        try {
+            const value = JSON.parse(localStorage.getItem(STORAGE_KEY));
+            return Array.isArray(value) ? value.filter(validPoint).slice(0, 100) : [];
+        } catch {
+            return [];
+        }
+    }
+
+    save() {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.points));
+    }
+
+    updateConnection() {
+        if (!this.connection.isRosConnected() && this.status.active) {
+            clearTimeout(this.pollTimer);
+            this.status = { ...this.status, state: 'stopped', active: false };
+        }
+        this.renderControls();
+    }
+
+    record() {
+        const positions = this.connection.rosStatus?.measured_positions;
+        if (!this.connection.isRosConnected() || !Array.isArray(positions) ||
+            positions.length !== 6 || !positions.every(Number.isFinite)) {
+            this.showError(i18n.t('teachingFeedbackRequired'));
+            return;
+        }
+        if (this.points.length >= 100) {
+            this.showError(i18n.t('teachingPointLimit'));
+            return;
+        }
+        this.points.push({ positions: [...positions], recordedAt: new Date().toISOString() });
+        this.save();
+        this.render();
+    }
+
+    remove(index) {
+        if (this.status.active) return;
+        this.points.splice(index, 1);
+        this.save();
+        this.render();
+    }
+
+    async start() {
+        if (!this.connection.rosSessionId || !this.points.length) return;
+        this.pending = true;
+        this.renderControls();
+        try {
+            this.status = await this.connection.request('/api/teaching/playback', {
+                method: 'POST',
+                body: JSON.stringify({
+                    session_id: this.connection.rosSessionId,
+                    points: this.points.map(point => point.positions),
+                    repeats: this.repeats.valueAsNumber,
+                    velocity_scaling: this.speed.valueAsNumber,
+                }),
+            });
+            this.error = '';
+            this.schedulePoll();
+        } catch (error) {
+            this.showError(error.message);
+        } finally {
+            this.pending = false;
+            this.renderControls();
+        }
+    }
+
+    async stop() {
+        if (!this.connection.rosSessionId) return;
+        this.pending = true;
+        this.renderControls();
+        try {
+            this.status = await this.connection.request('/api/teaching/playback/stop', {
+                method: 'POST',
+                body: JSON.stringify({ session_id: this.connection.rosSessionId }),
+            });
+            this.error = '';
+        } catch (error) {
+            this.showError(error.message);
+        } finally {
+            this.pending = false;
+            this.renderControls();
+        }
+    }
+
+    schedulePoll() {
+        clearTimeout(this.pollTimer);
+        if (!this.status.active) return;
+        this.pollTimer = setTimeout(() => this.refreshStatus(), 150);
+    }
+
+    async refreshStatus() {
+        if (!this.connection.rosSessionId || this.refreshing) return;
+        this.refreshing = true;
+        try {
+            const session = encodeURIComponent(this.connection.rosSessionId);
+            this.status = await this.connection.request(`/api/teaching/playback?session_id=${session}`, {
+                cache: 'no-store',
+            });
+            this.error = '';
+        } catch (error) {
+            this.error = error.message;
+        } finally {
+            this.refreshing = false;
+            this.renderControls();
+            this.schedulePoll();
+        }
+    }
+
+    showError(message) {
+        this.error = message;
+        this.renderControls();
+    }
+
+    render() {
+        this.list.replaceChildren();
+        this.points.forEach((point, index) => {
+            const item = document.createElement('li');
+            const title = document.createElement('strong');
+            title.textContent = i18n.format('teachingPointName', { index: index + 1 });
+            const values = document.createElement('span');
+            values.textContent = point.positions
+                .map((value, joint) => `J${joint + 1} ${(value * 180 / Math.PI).toFixed(1)}°`)
+                .join(' · ');
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'teaching-remove';
+            remove.textContent = '×';
+            remove.title = i18n.t('teachingDeletePoint');
+            remove.addEventListener('click', () => this.remove(index));
+            item.append(title, values, remove);
+            this.list.append(item);
+        });
+        this.empty.hidden = this.points.length > 0;
+        this.list.hidden = this.points.length === 0;
+        this.renderControls();
+    }
+
+    renderControls() {
+        const ros = this.connection.rosStatus || {};
+        const connected = this.connection.isRosConnected();
+        const feedback = connected && ros.feedback_valid &&
+            Array.isArray(ros.measured_positions) && ros.measured_positions.length === 6;
+        const ready = feedback && ros.control_ready && ros.control_allowed &&
+            ros.motors_enabled && ros.control_lease_valid;
+        const active = Boolean(this.status.active || ACTIVE_STATES.has(this.status.state));
+        this.recordButton.disabled = this.pending || active || !feedback || this.points.length >= 100;
+        this.clearButton.disabled = this.pending || active || !this.points.length;
+        this.playButton.disabled = this.pending || active || !ready || !this.points.length;
+        this.stopButton.disabled = this.pending || !active;
+        this.speed.disabled = this.repeats.disabled = this.pending || active;
+        for (const button of this.list.querySelectorAll('.teaching-remove')) button.disabled = active;
+
+        const { state = 'idle', repeat = 0, repeats = 0, point = 0, points = 0 } = this.status;
+        const messages = {
+            idle: 'teachingIdle', starting: 'teachingStarting', running: 'teachingRunning',
+            stopping: 'teachingStopping', stopped: 'teachingStopped',
+            completed: 'teachingCompleted', failed: 'teachingFailed',
+        };
+        this.message.textContent = this.error || i18n.format(messages[state] || 'teachingIdle', {
+            repeat, repeats, point, points, error: this.status.error || '',
+        });
+        this.message.dataset.tone = this.error || state === 'failed' ? 'error'
+            : state === 'completed' ? 'success' : '';
+        const total = repeats * points;
+        this.progress.hidden = total === 0 || !['running', 'starting', 'completed'].includes(state);
+        this.progress.max = Math.max(1, total);
+        this.progress.value = state === 'completed' ? total : Math.max(0, (repeat - 1) * points + point - 1);
+    }
+}

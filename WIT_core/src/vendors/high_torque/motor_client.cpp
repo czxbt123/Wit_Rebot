@@ -286,6 +286,10 @@ void HighTorqueMotorClient::setZero(std::uint8_t motor_id)
 {
   auto& item = impl_->requireMotor(motor_id);
   auto& port = impl_->requireCanPort(item);
+  // Follow the vendor's documented single-motor zeroing sequence: reset the
+  // shared CAN port first, while every drive is disabled, then address the
+  // selected motor with MODE_RESET_ZERO.
+  impl_->robot->set_reset();
   if (port.set_reset_zero(item.get_motor_id()) != 0)
   {
     throw std::runtime_error("HighTorque motor zero command was not acknowledged");

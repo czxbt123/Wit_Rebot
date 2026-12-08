@@ -44,6 +44,7 @@ RuntimeSystem::~RuntimeSystem()
 hardware_interface::CallbackReturn RuntimeSystem::on_init(
   const hardware_interface::HardwareInfo & info)
 {
+  activated_ = false;
   if (hardware_interface::SystemInterface::on_init(info) !=
     hardware_interface::CallbackReturn::SUCCESS)
   {
@@ -182,7 +183,7 @@ std::vector<hardware_interface::CommandInterface> RuntimeSystem::export_command_
 hardware_interface::CallbackReturn RuntimeSystem::on_activate(
   const rclcpp_lifecycle::State &)
 {
-  if (!connect_runtime() || !validate_handshake()) {
+  if (socket_fd_ < 0 && (!connect_runtime() || !validate_handshake())) {
     close_runtime();
     return hardware_interface::CallbackReturn::ERROR;
   }
@@ -192,13 +193,39 @@ hardware_interface::CallbackReturn RuntimeSystem::on_activate(
   // Current WIT_RPC/1 HOLD takes one velocity and atomically owns J1..J7.
   hold << std::setprecision(12) << "HOLD " << velocity_limit_;
   if (!request(hold.str(), response) || !update_state(response)) {
+    activated_ = false;
+    close_runtime();
+    return hardware_interface::CallbackReturn::ERROR;
+  }
+  std::copy(state_positions_.begin(), state_positions_.end(), command_positions_.begin());
+  std::copy(state_positions_.begin(), state_positions_.end(), last_sent_positions_.begin());
+  activated_ = true;
+  RCLCPP_INFO(
+    rclcpp::get_logger(kLogger),
+    "Explicit enable acquired the witd arm and gripper lease at %s:%d",
+    host_.c_str(), port_);
+  return hardware_interface::CallbackReturn::SUCCESS;
+}
+
+hardware_interface::CallbackReturn RuntimeSystem::on_configure(
+  const rclcpp_lifecycle::State &)
+{
+  activated_ = false;
+  // Configuring a ROS/Web session is read-only.  HOLD is reserved for the
+  // explicit inactive -> active transition initiated by the Web enable action.
+  if (!connect_runtime() || !validate_handshake()) {
+    close_runtime();
+    return hardware_interface::CallbackReturn::ERROR;
+  }
+  std::string response;
+  if (!request("SNAPSHOT", response) || !update_state(response)) {
     close_runtime();
     return hardware_interface::CallbackReturn::ERROR;
   }
   std::copy(state_positions_.begin(), state_positions_.end(), command_positions_.begin());
   std::copy(state_positions_.begin(), state_positions_.end(), last_sent_positions_.begin());
   RCLCPP_INFO(
-    rclcpp::get_logger(kLogger), "Connected to witd at %s:%d; arm and gripper lease acquired",
+    rclcpp::get_logger(kLogger), "Read-only witd feedback session configured at %s:%d",
     host_.c_str(), port_);
   return hardware_interface::CallbackReturn::SUCCESS;
 }
@@ -206,46 +233,60 @@ hardware_interface::CallbackReturn RuntimeSystem::on_activate(
 hardware_interface::CallbackReturn RuntimeSystem::on_deactivate(
   const rclcpp_lifecycle::State &)
 {
-  std::string response;
-  // A normal controller-manager shutdown must never drop an elevated arm.
-  // witd keeps ownership while it executes a synchronized minimum-jerk
-  // return, verifies the final feedback, and only then disables J1..J7.
-  // The normal 1 s RPC timeout remains in force for the realtime read/write
-  // path.  Only the deliberate blocking home transition gets a longer wait.
-  timeval home_timeout{};
-  home_timeout.tv_sec = 45;
-  ::setsockopt(
-    socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &home_timeout, sizeof(home_timeout));
-  std::ostringstream command;
-  command << std::setprecision(12) << "EXIT home " << safe_home_velocity_limit_;
-  const bool received = request(command.str(), response, true);
-  const bool homed = received && response.find("\"accepted\":true") != std::string::npos;
-  std::string state;
-  if (!received) {
+  // Close the write gate before relinquishing control.  Returning to a named
+  // pose is a separate, explicitly confirmed Web operation; ordinary disable
+  // must not move the robot.
+  activated_ = false;
+  if (socket_fd_ < 0 && (!connect_runtime() || !validate_handshake())) {
+    close_runtime();
     RCLCPP_ERROR(
       rclcpp::get_logger(kLogger),
-      "Safe-home did not return a result during ros2_control shutdown; check witd state");
-  } else if (!homed) {
-    parse_string(response, "state", state);
+      "Cannot reconnect to witd for explicit motor disable");
+    return hardware_interface::CallbackReturn::ERROR;
+  }
+  std::string response;
+  const bool disabled = request("EXIT disable", response, true);
+  if (!disabled) {
     RCLCPP_ERROR(
-      rclcpp::get_logger(kLogger), "Safe-home tolerance not reached; witd state: %s",
-      state.c_str());
+      rclcpp::get_logger(kLogger),
+      "Explicit motor disable failed; retaining the read-only session for diagnosis");
   } else {
     RCLCPP_INFO(
       rclcpp::get_logger(kLogger),
-      "Safe-home completed; witd disabled the arm after verified return");
+      "Motors disabled; read-only feedback session remains configured");
   }
-  close_runtime();
-  return homed ? hardware_interface::CallbackReturn::SUCCESS :
+  return disabled ? hardware_interface::CallbackReturn::SUCCESS :
          hardware_interface::CallbackReturn::ERROR;
+}
+
+hardware_interface::CallbackReturn RuntimeSystem::on_cleanup(
+  const rclcpp_lifecycle::State &)
+{
+  activated_ = false;
+  close_runtime();
+  return hardware_interface::CallbackReturn::SUCCESS;
 }
 
 hardware_interface::return_type RuntimeSystem::read(
   const rclcpp::Time &, const rclcpp::Duration &)
 {
+  // Inactive hardware remains a passive observer.  A temporary telemetry
+  // timeout must not make a later explicit Web enable impossible.
+  if (socket_fd_ < 0 && !activated_) {
+    if (!connect_runtime() || !validate_handshake()) {
+      close_runtime();
+      return hardware_interface::return_type::OK;
+    }
+  }
   std::string response;
   if (!request("SNAPSHOT", response) || !update_state(response)) {
     close_runtime();
+    if (!activated_) {
+      RCLCPP_WARN(
+        rclcpp::get_logger(kLogger),
+        "Inactive witd telemetry timed out; retaining the last frame and retrying");
+      return hardware_interface::return_type::OK;
+    }
     return hardware_interface::return_type::ERROR;
   }
   return hardware_interface::return_type::OK;
@@ -254,6 +295,12 @@ hardware_interface::return_type RuntimeSystem::read(
 hardware_interface::return_type RuntimeSystem::write(
   const rclcpp::Time &, const rclcpp::Duration &)
 {
+  // controller_manager may still call write() while the component is inactive.
+  // Never send a motion command until on_activate() has acquired the witd lease.
+  if (!activated_) {
+    return hardware_interface::return_type::OK;
+  }
+
   for (std::size_t index = 0; index < info_.joints.size(); ++index) {
     if (!std::isfinite(command_positions_[index])) {
       command_positions_[index] = state_positions_[index];

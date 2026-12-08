@@ -16,6 +16,8 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -60,6 +62,131 @@ class ConstantGravity final : public wit::control::IGravityModel {
     assert(position.size() == 8);
     return {0.0, -1.0, -7.0, -2.0, 0.0, 0.0, 0.0, 0.0};
   }
+};
+
+// Models the HighTorque shared CAN-port command batch. A flush containing
+// more than one control mode across enabled motors is a hard failure.
+class ModeExclusiveBackend final : public wit::core::IMotorBackend {
+ public:
+  bool isOpen() const noexcept override { return open_; }
+  wit::core::MotorBackendCapabilities capabilities() const override {
+    return {"mode-exclusive-mock", "shared-packet", "none",
+            true, true, true, false, true, true};
+  }
+  void configureMotor(
+      std::uint8_t motor_id, std::uint16_t,
+      const wit::core::MotionLimits& limits) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    limits_[motor_id] = limits;
+    positions_[motor_id] = 0.0;
+  }
+  void enable(std::uint8_t motor_id) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    enabled_.insert(motor_id);
+  }
+  void disable(std::uint8_t motor_id) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    enabled_.erase(motor_id);
+  }
+  void clearError(std::uint8_t) override {}
+  void setZero(std::uint8_t) override {}
+  void storeParameters(std::uint8_t) override {}
+  void sendMit(
+      std::uint8_t motor_id, const wit::core::JointCommand& command,
+      const wit::core::MotionLimits&) override {
+    stage(motor_id, command);
+  }
+  void sendPositionVelocity(
+      std::uint8_t motor_id,
+      const wit::core::JointCommand& command) override {
+    stage(motor_id, command);
+  }
+  void sendVelocity(
+      std::uint8_t motor_id,
+      const wit::core::JointCommand& command) override {
+    stage(motor_id, command);
+  }
+  void flushCommands() override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!enabled_.empty()) {
+      std::set<wit::core::ControlMode> modes;
+      for (const auto motor_id : enabled_) {
+        const auto found = staged_.find(motor_id);
+        if (found == staged_.end()) {
+          throw std::logic_error("mock shared packet is missing a motor command");
+        }
+        modes.insert(found->second.mode);
+      }
+      if (modes.size() != 1) {
+        ++mixed_mode_cycles_;
+        throw std::logic_error("mock detected MIT/POS_VEL mode mixing");
+      }
+      if (*modes.begin() == wit::core::ControlMode::mit) {
+        ++mit_cycles_;
+      } else if (*modes.begin() ==
+                 wit::core::ControlMode::position_velocity) {
+        ++posvel_cycles_;
+      }
+    }
+    staged_.clear();
+    enqueueFeedbackLocked();
+  }
+  void requestFeedback() override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    enqueueFeedbackLocked();
+  }
+  std::optional<wit::core::MotionFeedback> receiveFeedback(
+      std::chrono::milliseconds) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (feedback_.empty()) return std::nullopt;
+    auto result = feedback_.front();
+    feedback_.pop_front();
+    return result;
+  }
+  void close() noexcept override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    open_ = false;
+  }
+  std::size_t mixedModeCycles() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mixed_mode_cycles_;
+  }
+  std::size_t mitCycles() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return mit_cycles_;
+  }
+  std::size_t posvelCycles() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return posvel_cycles_;
+  }
+
+ private:
+  void stage(
+      std::uint8_t motor_id, const wit::core::JointCommand& command) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    staged_[motor_id] = command;
+  }
+  void enqueueFeedbackLocked() {
+    feedback_.clear();
+    for (const auto& [motor_id, limits] : limits_) {
+      (void)limits;
+      feedback_.push_back(wit::core::MotionFeedback{
+          motor_id,
+          static_cast<std::uint8_t>(enabled_.count(motor_id) ? 1 : 0),
+          positions_[motor_id], 0.0, 0.0, 35.0, 33.0, 0.0});
+    }
+  }
+
+  mutable std::mutex mutex_;
+  bool open_{true};
+  std::map<std::uint8_t, wit::core::MotionLimits> limits_;
+  std::map<std::uint8_t, double> positions_;
+  std::set<std::uint8_t> enabled_;
+  std::map<std::uint8_t, wit::core::JointCommand> staged_;
+  std::deque<wit::core::MotionFeedback> feedback_;
+  std::size_t mixed_mode_cycles_{};
+  std::size_t mit_cycles_{};
+  std::size_t posvel_cycles_{};
 };
 
 class FakeTransport final : public wit::core::ICanTransport {
@@ -292,11 +419,168 @@ void testStreamedTrackingStep(const wit::runtime::PosVelCompensationProfile& pro
   }
 }
 
+void testGravityStopRestoresPosVel() {
+  using namespace wit;
+  using namespace std::chrono_literals;
+  const auto require = [](bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+  };
+  const auto ok = [](const std::string& response) {
+    return response.find("\"ok\":true") != std::string::npos;
+  };
+
+  auto backend = std::make_unique<ModeExclusiveBackend>();
+  auto* bus = backend.get();
+  runtime::RuntimeConfig config;
+  config.hardware_enabled = true;
+  config.watchdog_timeout = 250ms;
+  config.control_rate_hz = 200.0;
+  config.feedback_timeout = 80ms;
+  config.feedback_startup_grace = 80ms;
+  config.idle_feedback_interval = 5ms;
+  runtime::RuntimeCore arm(config, std::move(backend));
+  const core::MotionLimits limits{12.5, 10.0, 10.0};
+  const runtime::JointSafetyLimit safety{
+      -4.0, 4.0, 3.0, 70.0, 60.0, 0.02};
+  for (std::uint8_t id = 1; id <= 7; ++id) {
+    arm.configureJoint(id, static_cast<std::uint16_t>(0x10U + id),
+                       limits, safety);
+  }
+  arm.start();
+
+  const auto startGravity = [&arm]() {
+    control::GravityClosedLoopConfig gravity;
+    gravity.kp = std::vector<double>(6, 2.0);
+    gravity.kd = std::vector<double>(6, 1.0);
+    gravity.target_scales = {0.02, 0.90, 0.90, 0.80, 0.50, 0.80};
+    gravity.torque_limits = {6.0, 9.0, 9.0, 3.0, 3.0, 3.0};
+    arm.attachGravityController(
+        std::make_unique<control::GravityClosedLoopController>(
+            gravity, std::make_unique<ConstantGravity>()),
+        {1, 2, 3, 4, 5, 6});
+    arm.prepareGravityControl(200ms, {7});
+    arm.activate({3, 4, 5, 6, 2, 1, 7});
+  };
+  runtime::WitdService::DemoHooks hooks;
+  hooks.start_gravity = [&startGravity](const std::string&, const auto&) {
+    startGravity();
+  };
+  hooks.stop_gravity = [&arm] { arm.stopGravityControl(); };
+  runtime::WitdService service(arm, "gravity-posvel-regression", {}, hooks);
+
+  require(ok(service.handle(
+              1, "DEMO START GRAVITY damped 1,2,3,4,5,6 0")),
+          "gravity demo did not start");
+  const auto gravity_deadline = runtime::RuntimeCore::Clock::now() + 150ms;
+  while (bus->mitCycles() < 3 &&
+         runtime::RuntimeCore::Clock::now() < gravity_deadline) {
+    service.handle(1, "SNAPSHOT");
+    std::this_thread::sleep_for(3ms);
+  }
+  require(arm.state() == runtime::RuntimeState::active &&
+              bus->mitCycles() >= 3 && bus->mixedModeCycles() == 0,
+          "gravity control did not run clean MIT cycles");
+
+  const auto stopped = service.handle(1, "DEMO STOP disable");
+  require(ok(stopped) &&
+              stopped.find("\"result\":\"stopped_disabled\"") !=
+                  std::string::npos,
+          "gravity demo did not report a disabled stop");
+  require(arm.state() == runtime::RuntimeState::ready &&
+              arm.activeMotorIds().empty() &&
+              !arm.gravityControlSnapshot().has_value(),
+          "gravity stop left runtime control state active");
+  const auto disabled_feedback_deadline =
+      runtime::RuntimeCore::Clock::now() + 150ms;
+  while (runtime::RuntimeCore::Clock::now() < disabled_feedback_deadline) {
+    const auto feedback = arm.feedbackSnapshot();
+    if (feedback.size() == 7 &&
+        std::all_of(feedback.begin(), feedback.end(), [](const auto& entry) {
+          return entry.second.motion.status_code == 0;
+        })) {
+      break;
+    }
+    std::this_thread::sleep_for(3ms);
+  }
+  const auto disabled_feedback = arm.feedbackSnapshot();
+  require(disabled_feedback.size() == 7 &&
+              std::all_of(
+                  disabled_feedback.begin(), disabled_feedback.end(),
+                  [](const auto& entry) {
+                    return entry.second.motion.status_code == 0;
+                  }),
+          "gravity stop did not preserve refreshed disabled feedback");
+
+  require(ok(service.handle(2, "HOLD 0.5")),
+          "manual POS_VEL enable failed after gravity stop");
+  constexpr auto move =
+      "MOVE_ARM_POSVEL 0 0.1 0.1 0.1 0 0 0.5 0.5 0.5 0.5 0.5 0.5";
+  const auto posvel_before = bus->posvelCycles();
+  for (int cycle = 0; cycle < 12; ++cycle) {
+    const auto response = service.handle(2, move);
+    if (!ok(response)) {
+      std::ostringstream detail;
+      detail << "streamed POS_VEL failed after gravity stop: " << response
+             << "; state=" << runtime::toString(arm.state())
+             << "; fault=" << arm.fault() << "; active=";
+      for (const auto id : arm.activeMotorIds()) detail << static_cast<int>(id) << ',';
+      throw std::runtime_error(
+          detail.str());
+    }
+    std::this_thread::sleep_for(6ms);
+  }
+  require(arm.state() == runtime::RuntimeState::active &&
+              bus->posvelCycles() >= posvel_before + 5 &&
+              bus->mixedModeCycles() == 0,
+          "MIT commands leaked into post-gravity POS_VEL cycles");
+  require(ok(service.handle(2, "EXIT disable")),
+          "post-gravity POS_VEL session did not disable");
+
+  const auto mit_before_restart = bus->mitCycles();
+  require(ok(service.handle(
+              3, "DEMO START GRAVITY free 1,2,3,4,5,6 0")),
+          "gravity could not restart after POS_VEL");
+  const auto restart_deadline = runtime::RuntimeCore::Clock::now() + 150ms;
+  while (bus->mitCycles() < mit_before_restart + 3 &&
+         runtime::RuntimeCore::Clock::now() < restart_deadline) {
+    service.handle(3, "SNAPSHOT");
+    std::this_thread::sleep_for(3ms);
+  }
+  require(bus->mitCycles() >= mit_before_restart + 3 &&
+              bus->mixedModeCycles() == 0,
+          "restarted gravity did not run clean MIT cycles");
+  service.clientDisconnected(3);
+  require(arm.state() == runtime::RuntimeState::ready &&
+              arm.activeMotorIds().empty() &&
+              !arm.gravityControlSnapshot().has_value(),
+          "gravity client disconnect did not clear runtime gravity state");
+
+  runtime::WitdService::DemoHooks failing_hooks;
+  failing_hooks.start_gravity = [&startGravity](const std::string&, const auto&) {
+    startGravity();
+    throw std::runtime_error("injected failure after gravity activation");
+  };
+  failing_hooks.stop_gravity = [&arm] { arm.stopGravityControl(); };
+  runtime::WitdService failing_service(
+      arm, "gravity-start-failure", {}, std::move(failing_hooks));
+  require(failing_service
+                  .handle(4, "DEMO START GRAVITY damped 1,2,3,4,5,6 0")
+                  .find("injected failure") != std::string::npos,
+          "injected gravity startup failure was not reported");
+  require(arm.state() == runtime::RuntimeState::ready &&
+              arm.activeMotorIds().empty() &&
+              !arm.gravityControlSnapshot().has_value() &&
+              bus->mixedModeCycles() == 0,
+          "gravity startup failure did not atomically clean up");
+  arm.shutdown();
+}
+
 }  // namespace
 
 int main() {
   using namespace wit;
 
+  testGravityStopRestoresPosVel();
   testFullArmProtectiveHold(false);
   testFullArmProtectiveHold(true);
 
@@ -570,7 +854,18 @@ int main() {
   service_runtime.configureJoint(
       4, 0x14, limits, {-1.571, 1.571, 3.0, 70.0, 60.0, 0.02});
   service_runtime.start();
-  runtime::WitdService service(service_runtime);
+  std::vector<std::string> gravity_modes;
+  std::vector<std::vector<std::uint8_t>> gravity_motor_sets;
+  std::size_t gravity_stop_count = 0;
+  runtime::WitdService::DemoHooks demo_hooks;
+  demo_hooks.start_gravity = [&](const std::string& mode,
+                                 const std::vector<std::uint8_t>& ids) {
+    gravity_modes.push_back(mode);
+    gravity_motor_sets.push_back(ids);
+  };
+  demo_hooks.stop_gravity = [&] { ++gravity_stop_count; };
+  runtime::WitdService service(
+      service_runtime, "mock", {}, std::move(demo_hooks));
   assert(service.handle(1, "SCAN 4 4 100").find("\"ok\":true") !=
          std::string::npos);
   assert(service.handle(1, "PREPARE 4 pos_vel").find("\"ok\":true") !=
@@ -588,6 +883,49 @@ int main() {
   assert(service.handle(1, "EXIT disable").find("\"ok\":true") !=
          std::string::npos);
   assert(service_runtime.state() == runtime::RuntimeState::ready);
+  assert(service.handle(2, "DEMO STATUS").find("\"kind\":\"idle\"") !=
+         std::string::npos);
+  assert(service.handle(2, "DEMO STOP disable").find("\"ok\":true") !=
+         std::string::npos);
+
+  for (const auto* mode : {"free", "damped", "velocity_lock"}) {
+    const auto started = service.handle(
+        1, std::string("DEMO START GRAVITY ") + mode + " 2,4 0");
+    assert(started.find("\"kind\":\"gravity\"") != std::string::npos);
+    assert(started.find(std::string("\"mode\":\"") + mode + "\"") !=
+           std::string::npos);
+    assert(service.handle(1,
+        "MOVE_ARM_POSVEL 0 0 0 0 0 0 0.5 0.5 0.5 0.5 0.5 0.5")
+        .find("conflicts with active demo") != std::string::npos);
+    assert(service.handle(1, "DEMO STOP disable").find("\"ok\":true") !=
+           std::string::npos);
+  }
+  assert((gravity_modes ==
+          std::vector<std::string>{"free", "damped", "velocity_lock"}));
+  for (const auto& ids : gravity_motor_sets) {
+    assert((ids == std::vector<std::uint8_t>{2, 4}));
+  }
+  assert(gravity_stop_count == 3);
+
+  assert(service.handle(1, "DEMO START GRAVITY damped 4 0")
+             .find("\"active\":true") != std::string::npos);
+  service.clientDisconnected(1);
+  assert(gravity_stop_count == 4);
+  assert(service.handle(2, "DEMO STATUS").find("\"kind\":\"idle\"") !=
+         std::string::npos);
+
+  runtime::WitdService::DemoHooks failing_demo_hooks;
+  failing_demo_hooks.start_gravity = [](const std::string&, const auto&) {
+    throw std::runtime_error("mock gravity startup failure");
+  };
+  runtime::WitdService failing_service(
+      service_runtime, "mock-failure", {}, std::move(failing_demo_hooks));
+  assert(failing_service.handle(3, "DEMO START GRAVITY damped 1,2,3,4,5,6 0")
+             .find("mock gravity startup failure") != std::string::npos);
+  assert(service_runtime.state() == runtime::RuntimeState::ready);
+  assert(service_runtime.activeMotorIds().empty());
+  assert(failing_service.handle(3, "DEMO STATUS").find("\"kind\":\"idle\"") !=
+         std::string::npos);
   service.clientDisconnected(1);
   service_runtime.shutdown();
 

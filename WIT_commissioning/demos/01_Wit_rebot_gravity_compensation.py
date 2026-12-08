@@ -8,12 +8,17 @@ safety supervision and motor lifecycle remain exclusively in C++ witd.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
+import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlsplit
+from urllib.request import Request, urlopen
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPOSITORY_ROOT) not in sys.path:
@@ -144,6 +149,114 @@ def parse_motors(text: str) -> list[int]:
     if len(set(motors)) != len(motors) or any(motor < 1 or motor > 6 for motor in motors):
         raise ValueError("只能选择不重复的 J1～J6")
     return motors
+
+
+def _loopback_endpoint(value: str, default_port: int) -> tuple[str, int]:
+    parsed = urlsplit(value if "://" in value else f"http://{value}")
+    if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost"}:
+        raise RuntimeError("控制端点只允许本机 HTTP loopback")
+    return parsed.hostname, parsed.port or default_port
+
+
+def _endpoint_is_listening(value: str, default_port: int) -> bool:
+    host, port = _loopback_endpoint(value, default_port)
+    try:
+        with socket.create_connection((host, port), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
+def _web_request(
+    endpoint: str,
+    method: str,
+    path: str,
+    payload: dict | None = None,
+) -> dict:
+    host, port = _loopback_endpoint(endpoint, 8088)
+    body = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = Request(
+        f"http://{host}:{port}{path}",
+        data=body,
+        method=method,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urlopen(request, timeout=4.0) as response:
+            result = json.load(response)
+    except HTTPError as exc:
+        try:
+            detail = json.loads(exc.read().decode("utf-8")).get("detail")
+        except Exception:  # noqa: BLE001
+            detail = None
+        raise RuntimeError(detail or f"Web API 返回 HTTP {exc.code}") from exc
+    except (URLError, TimeoutError) as exc:
+        raise RuntimeError(f"无法连接 Motion Studio：{exc}") from exc
+    if not isinstance(result, dict):
+        raise RuntimeError("Motion Studio 返回了无效响应")
+    return result
+
+
+def run_via_motion_studio(
+    session_id: str,
+    endpoint: str,
+    motors: list[int],
+    gravity_mode: str,
+    csv_enabled: bool,
+) -> int:
+    """Run one task through the browser-owned ROS session and existing witd."""
+    status_path = f"/api/demos/status?session_id={quote(session_id, safe='')}"
+    initial = _web_request(endpoint, "GET", status_path)
+    if not initial.get("ros_connected") or not initial.get("feedback_valid"):
+        raise RuntimeError("网页 ROS 会话或关节反馈未就绪")
+    started = _web_request(endpoint, "POST", "/api/demos/gravity", {
+        "session_id": session_id,
+        "mode": gravity_mode,
+        "motor_ids": motors,
+        "csv_enabled": csv_enabled,
+        "safety_confirmed": True,
+    })
+    task = started.get("task", {})
+    if task.get("kind") != "gravity" or not task.get("active"):
+        raise RuntimeError(task.get("error") or "witd 未确认进入重力补偿")
+
+    print("已通过当前网页 ROS 会话进入重力补偿。")
+    print("按 Ctrl+C 停止；停止后保持 ROS 连接和失能状态。", flush=True)
+    stop_requested = threading.Event()
+    previous_handlers: dict[int, object] = {}
+
+    def request_stop(_signum: int, _frame: object) -> None:
+        if not stop_requested.is_set():
+            print("\n已请求停止重力补偿……", flush=True)
+        stop_requested.set()
+
+    for signal_name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        signum = getattr(signal, signal_name, None)
+        if signum is not None:
+            previous_handlers[signum] = signal.getsignal(signum)
+            signal.signal(signum, request_stop)
+    try:
+        while not stop_requested.wait(0.5):
+            current = _web_request(endpoint, "GET", status_path)
+            current_task = current.get("task", {})
+            if not current_task.get("active"):
+                if current_task.get("error"):
+                    raise RuntimeError(current_task["error"])
+                print("重力补偿已由 witd 停止。")
+                return 0
+    finally:
+        try:
+            stopped = _web_request(endpoint, "POST", "/api/demos/stop", {
+                "session_id": session_id,
+            })
+            stopped_task = stopped.get("task", {})
+            if stopped_task.get("active"):
+                raise RuntimeError("停止请求返回后任务仍处于活动状态")
+            print("已停止并保持失能；ROS 连接与关节反馈保留。", flush=True)
+        finally:
+            for signum, handler in previous_handlers.items():
+                signal.signal(signum, handler)
+    return 0
 
 
 def build_command(
@@ -425,7 +538,6 @@ def parse_arguments() -> argparse.Namespace:
 def main() -> int:
     arguments = parse_arguments()
     config = load_config()
-    config["verified_witd"] = verify_witd(config.get("witd"))
     default_motors = parse_motors(
         ",".join(
             str(value)
@@ -465,6 +577,30 @@ def main() -> int:
     if confirmation:
         print("未识别输入，已取消；启动时请直接按回车。")
         return 0
+    web_session = os.environ.get("WTZN_ROS_SESSION_ID", "").strip()
+    if web_session:
+        web_endpoint = os.environ.get(
+            "WTZN_WEB_ENDPOINT", "http://127.0.0.1:8088"
+        ).strip()
+        try:
+            return run_via_motion_studio(
+                web_session, web_endpoint, motors, gravity_mode, csv_enabled
+            )
+        except RuntimeError as exc:
+            print(f"启动失败：{exc}", file=sys.stderr)
+            return 2
+
+    runtime_url = str(config.get("runtime_url", "http://127.0.0.1:8765"))
+    if _endpoint_is_listening(runtime_url, 8765):
+        print(
+            "启动失败：检测到 127.0.0.1:8765 已有常驻 witd。"
+            "请连接 ROS 后从 Motion Studio 网页终端运行本脚本；"
+            "为避免争用串口，本次不会另起 witd。",
+            file=sys.stderr,
+        )
+        return 2
+
+    config["verified_witd"] = verify_witd(config.get("witd"))
     command = build_command(config, motors, gravity_mode, csv_enabled)
     if os.environ.get("WIT_CONSOLE_VERBOSE") == "1":
         command.append("--console-verbose")

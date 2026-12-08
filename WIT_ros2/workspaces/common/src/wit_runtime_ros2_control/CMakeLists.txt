@@ -37,6 +37,9 @@ install(PROGRAMS
   scripts/simulator_state_publisher
   scripts/wait_for_simulator
   DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS scripts/witd_joint_state_publisher.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME witd_joint_state_publisher)
 install(FILES wit_runtime_ros2_control.xml DESTINATION share/${PROJECT_NAME})
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)

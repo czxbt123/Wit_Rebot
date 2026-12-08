@@ -89,6 +89,15 @@ def draw_label(image, text, point):
         cv2.putText(image, text, point, cv2.FONT_HERSHEY_SIMPLEX, 1, color, thickness, cv2.LINE_AA)
 
 
+def publish_web_frame(path, image):
+    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 86])
+    if not ok:
+        raise RuntimeError("带标注预览帧 JPEG 编码失败")
+    temporary = path.with_suffix(".tmp.jpg")
+    temporary.write_bytes(encoded.tobytes())
+    temporary.replace(path)
+
+
 def fullscreen_size(window):
     # Qt HighGUI can center a native-size image even inside a fullscreen window.
     x, y, w, h = cv2.getWindowImageRect(window)
@@ -116,6 +125,10 @@ def main():
         "--destination-class",
         help="同时要求识别该放置目标；确认帧会固化它的掩膜和深度",
     )
+    parser.add_argument(
+        "--web-stream", type=Path,
+        help="无窗口运行，并把带标注画面发布给 Motion Studio",
+    )
     args = parser.parse_args()
     cfg = yaml.safe_load((VISION / "graspnet/config/graspnet.yaml").read_text())
     factory, size, transform = load_factory(resolve(cfg["camera"]["factory_rgbd"]))
@@ -139,8 +152,9 @@ def main():
         serial = camera.pipeline.get_device().get_device_info().get_serial_number()
         if serial != args.serial:
             raise ValueError(f"相机序列号 {serial} 与手眼标定不符")
-        cv2.namedWindow(window, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_NORMAL)
-        cv2.resizeWindow(window, 1280, 720)
+        if args.web_stream is None:
+            cv2.namedWindow(window, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_NORMAL)
+            cv2.resizeWindow(window, 1280, 720)
         opts = argparse.Namespace(yolo_classes=None, target_class="banana", yolo_device="auto")
         loading = pool.submit(target_detector, opts, cfg)
         pending = None
@@ -162,7 +176,8 @@ def main():
                         "Depth unavailable - waiting, grasp disabled",
                         (20, 88),
                     )
-                    cv2.imshow(window, live)
+                    if args.web_stream is None:
+                        cv2.imshow(window, live)
                     if time.monotonic() - waiting_for_frame > 8:
                         raise RuntimeError(
                             "深度连续 8 秒无有效数据；请检查激光/LDP和相机连接"
@@ -230,7 +245,11 @@ def main():
                             "Esc: cancel"
                         )
                     elif selectable:
-                        label = "Enter: pick banana | Esc: cancel"
+                        label = (
+                            "Enter in terminal: pick banana"
+                            if args.web_stream is not None
+                            else "Enter: pick banana | Esc: cancel"
+                        )
                     elif marker is not None and args.destination_class:
                         label = (
                             f"Looking for {args.destination_class} | Esc: cancel"
@@ -249,17 +268,24 @@ def main():
                 if not confirmed and loading.done():
                     rates += f"   YOLO {yolo_rate} Hz ({loading.result().device})"
                 draw_label(live, rates, (20, 44))
-                draw_label(live, label + " | F: fullscreen", (20, live.shape[0] - 24))
+                suffix = "" if args.web_stream is not None else " | F: fullscreen"
+                draw_label(live, label + suffix, (20, live.shape[0] - 24))
                 if fullscreen and screen:
                     height, width = live.shape[:2]
                     scale = min(screen[0] / width, screen[1] / height)
                     if scale != 1:
                         live = cv2.resize(live, (round(width * scale), round(height * scale)))
-                cv2.imshow(window, live)
+                if args.web_stream is not None:
+                    publish_web_frame(args.web_stream, live)
+                else:
+                    cv2.imshow(window, live)
             elif time.monotonic() - waiting_for_frame > 8:
                 raise RuntimeError("相机连续 8 秒没有返回完整 RGB-D 帧")
-            key = cv2.waitKey(1) & 0xff
-            if key in (27, ord("q")) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
+            key = (cv2.waitKey(1) & 0xff) if args.web_stream is None else -1
+            if key in (27, ord("q")) or (
+                args.web_stream is None
+                and cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1
+            ):
                 return 0
             if key in (ord("f"), ord("F")):
                 if not fullscreen:
@@ -267,7 +293,13 @@ def main():
                 fullscreen = not fullscreen
                 cv2.setWindowProperty(window, cv2.WND_PROP_FULLSCREEN,
                                       cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL)
-            if valid and (key in (10, 13) or args.auto_confirm) and selectable:
+            terminal_confirm = (
+                args.web_stream is not None
+                and (directory / "confirm.request").exists()
+            )
+            if valid and (
+                key in (10, 13) or args.auto_confirm or terminal_confirm
+            ) and selectable:
                 save_frame(
                     directory / "confirmed_rgbd.npz",
                     chosen_frame,
@@ -278,6 +310,8 @@ def main():
                     chosen_destination,
                 )
                 confirmed = True
+                if terminal_confirm:
+                    (directory / "confirm.request").unlink(missing_ok=True)
     return 0
 
 

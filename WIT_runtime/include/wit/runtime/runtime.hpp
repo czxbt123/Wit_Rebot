@@ -112,6 +112,10 @@ class RuntimeCore final {
   bool tryProtectiveHold();
   void deactivate(const std::vector<std::uint8_t>& motor_ids);
   void deactivateAll();
+  // Atomically leave the persistent gravity-control session.  Unlike the
+  // generic deactivation path, this also destroys the gravity controller and
+  // its MIT command state while retaining the latest read-only feedback.
+  void stopGravityControl();
   void heartbeat(Clock::time_point now = Clock::now());
   void sendMit(std::uint8_t motor_id,
                const wit::core::JointCommand& command,

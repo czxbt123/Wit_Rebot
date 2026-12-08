@@ -1697,6 +1697,11 @@ void configureProfiles(wit::runtime::RuntimeCore& runtime, bool include_j7);
 #ifdef WIT_WITH_PINOCCHIO
 std::unique_ptr<wit::pinocchio::PinocchioGravityModel> makeGravityModel(
     const Options& options);
+void startPersistentGravity(
+    wit::runtime::RuntimeCore& runtime,
+    const Options& options,
+    const std::string& mode,
+    const std::vector<std::uint8_t>& selected_motor_ids);
 
 // Stateful streamed POS_VEL filter shared by every external adapter.  It uses
 // the generated Panthera profile and the same WIT_control building blocks as
@@ -1962,6 +1967,15 @@ int runRpcServer(const Options& options,
 #ifdef WIT_WITH_PINOCCHIO
   std::optional<StreamedPosVelController> posvel_controller;
   if (!observer) posvel_controller.emplace(options);
+  wit::runtime::WitdService::DemoHooks demo_hooks;
+  if (!observer) {
+    demo_hooks.start_gravity = [&runtime, &options](
+        const std::string& mode,
+        const std::vector<std::uint8_t>& selected_motor_ids) {
+      startPersistentGravity(runtime, options, mode, selected_motor_ids);
+    };
+    demo_hooks.stop_gravity = [&runtime] { runtime.stopGravityControl(); };
+  }
   wit::runtime::WitdService service(
       runtime, options.instance_id,
       [&posvel_controller](
@@ -1971,7 +1985,7 @@ int runRpcServer(const Options& options,
           const std::vector<double>& actual_velocity) {
         return posvel_controller->update(
             nominal, velocity_limits, actual, actual_velocity);
-      });
+      }, std::move(demo_hooks));
 #else
   wit::runtime::WitdService service(runtime, options.instance_id);
 #endif
@@ -2114,7 +2128,23 @@ int runMotorZero(const Options& options)
   wit::runtime::RuntimeCore runtime(
       hardwareRuntimeConfig(options.rate_hz, options.use_simulator),
       openHardware(options));
-  configureProfiles(runtime, true);
+  // Establishing a drive zero must not depend on the existing software
+  // calibration already mapping every joint into its model limits.  A stale
+  // offset on an unselected joint would otherwise prevent us from verifying
+  // that the whole arm is disabled.  For this maintenance-only session,
+  // preserve the normal speed and temperature limits but interpret feedback
+  // directly in the motor's full wire position range.
+  for (const auto& profile : wit::runtime::witAllJointProfiles()) {
+    auto probe_safety = profile.safety_limits;
+    probe_safety.position_min = -profile.wire_limits.position_max;
+    probe_safety.position_max = profile.wire_limits.position_max;
+    probe_safety.position_tolerance_rad = 0.0;
+    runtime.configureJoint(profile.motor_id,
+                           profile.feedback_id,
+                           profile.wire_limits,
+                           probe_safety,
+                           {1, 0.0});
+  }
   runtime.start();
   const auto stationary_sample = [&runtime, motor_id, timeout, &label](
       const std::vector<std::uint8_t>& ids) {
@@ -2153,6 +2183,7 @@ int runMotorZero(const Options& options)
   std::cout << "正在设置 " << label << " 的电机零位……\n" << std::flush;
   try {
     runtime.setMotorZero(motor_id);
+    runtime.storeMotorParameters(motor_id);
     const auto after = stationary_sample({motor_id}).motor_position_rad;
     if (std::abs(after) > kZeroToleranceRad) {
       throw std::runtime_error("回读角度为 " + std::to_string(after) + " rad");
@@ -2490,6 +2521,89 @@ std::unique_ptr<wit::pinocchio::PinocchioDynamicsModel> makeDynamicsModel(
   }
   return std::make_unique<wit::pinocchio::PinocchioDynamicsModel>(
       options.urdf_path, 6);
+}
+
+void startPersistentGravity(
+    wit::runtime::RuntimeCore& runtime,
+    const Options& options,
+    const std::string& mode,
+    const std::vector<std::uint8_t>& selected_motor_ids) {
+  auto config = wit::runtime::witGravityControllerConfig();
+  const auto selected = [&selected_motor_ids](std::size_t index) {
+    const auto motor_id = static_cast<std::uint8_t>(index + 1);
+    return std::find(
+        selected_motor_ids.begin(), selected_motor_ids.end(), motor_id) !=
+        selected_motor_ids.end();
+  };
+  for (std::size_t index = 0; index < 6; ++index) {
+    if (!selected(index)) {
+      config.target_scales[index] = 0.0;
+      config.kp[index] = 0.0;
+      config.kd[index] = 0.0;
+    }
+  }
+
+  std::unique_ptr<wit::control::IKinematicsModel> kinematics;
+  std::unique_ptr<wit::control::IDynamicsModel> dynamics;
+  if (mode == "free") {
+    std::fill(config.kp.begin(), config.kp.end(), 0.0);
+    std::fill(config.kd.begin(), config.kd.end(), 0.0);
+    config.target_j4_bias_nm = 0.0;
+    config.j4_auto_lock = false;
+  } else if (mode == "velocity_lock") {
+    // Conservative Panthera velocity-lock defaults. Gravity scales, torque
+    // limits and payload remain sourced from the active generated profile.
+    config.kp = {8.0, 18.0, 12.0, 10.0, 8.0, 8.0};
+    config.kd = {1.5, 3.0, 2.5, 2.0, 1.2, 1.2};
+    config.velocity_lock_braking_kd = {2.0, 4.0, 3.5, 2.5, 1.5, 1.5};
+    config.velocity_lock_ki = {1.0, 6.0, 3.0, 3.0, 1.0, 1.0};
+    config.velocity_lock_integral_limits_nm =
+        {0.3, 1.0, 0.5, 0.4, 0.3, 0.3};
+    config.velocity_lock_bias_preload_scales =
+        {0.0, 0.5, 0.5, 0.5, 0.0, 0.0};
+    config.velocity_lock_joint_relock_speed_limits_rad_s =
+        {0.03, 0.03, 0.03, 0.03, 0.03, 0.03};
+    config.velocity_lock_enabled = true;
+    config.external_contact_detection_enabled = true;
+    config.external_contact_thresholds_nm =
+        {0.60, 0.80, 0.80, 0.40, 0.25, 0.20};
+    config.external_contact_bias_limits_nm =
+        {1.50, 3.00, 3.00, 1.50, 0.80, 0.50};
+    config.external_contact_release_ratio = 0.60;
+    config.external_contact_on_duration_s = 0.04;
+    config.external_contact_off_duration_s = 0.08;
+    config.external_contact_residual_filter_time_constant_s = 0.05;
+    config.external_contact_acceleration_filter_time_constant_s = 0.04;
+    config.external_contact_bias_adaptation_time_constant_s = 2.0;
+    config.target_j4_bias_nm = 0.0;
+    config.j4_auto_lock = false;
+    for (std::size_t index = 0; index < 6; ++index) {
+      if (!selected(index)) {
+        config.kp[index] = 0.0;
+        config.kd[index] = 0.0;
+        config.velocity_lock_braking_kd[index] = 0.0;
+        config.velocity_lock_ki[index] = 0.0;
+        config.velocity_lock_integral_limits_nm[index] = 0.0;
+      }
+    }
+    kinematics =
+        std::make_unique<wit::pinocchio::PinocchioKinematicsModel>(
+            options.urdf_path, "tcp_link", 6);
+    dynamics = makeDynamicsModel(options);
+  }
+
+  auto controller =
+      std::make_unique<wit::control::GravityClosedLoopController>(
+          std::move(config), makeGravityModel(options), std::move(kinematics),
+          std::move(dynamics));
+  const auto arm_ids = wit::runtime::witArmMotorIds();
+  runtime.attachGravityController(std::move(controller), arm_ids);
+  const auto auxiliary = gravityAuxiliaryMotorIds(options);
+  runtime.prepareGravityControl(
+      std::chrono::milliseconds(options.probe_timeout_ms), auxiliary);
+  auto enable_order = wit::runtime::witArmEnableOrder();
+  enable_order.insert(enable_order.end(), auxiliary.begin(), auxiliary.end());
+  runtime.activate(enable_order);
 }
 #endif
 

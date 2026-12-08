@@ -2,8 +2,10 @@
 """用 Gemini Pro Plus 在观察位识别香蕉，以指尖 TCP 软夹取。"""
 
 import argparse
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
+from importlib.util import find_spec
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -27,6 +29,28 @@ SUPPORT_MARGIN_M = 0.005
 # without rejecting an otherwise reachable grasp point.
 PREGRASP_DISTANCE_M = 0.060
 LIFT_DISTANCE_M = 0.060
+
+
+def _ensure_runtime_python():
+    """Keep the documented ``python 14_*.py`` command environment-neutral."""
+    if find_spec("pinocchio") is not None and find_spec("numpy") is not None:
+        return
+    python = Path("/home/lyl/miniforge3/envs/wit-pinocchio/bin/python")
+    if not python.is_file() or not os.access(python, os.X_OK):
+        raise RuntimeError(
+            "缺少 Pinocchio/Numpy，且未找到 "
+            "/home/lyl/miniforge3/envs/wit-pinocchio/bin/python"
+        )
+    marker = "WIT_BANANA_DEMO_BOOTSTRAPPED"
+    if os.environ.get(marker) == "1":
+        raise RuntimeError("wit-pinocchio 环境仍缺少 14 号 Demo 依赖")
+    environment = dict(os.environ)
+    environment[marker] = "1"
+    os.execve(
+        str(python),
+        [str(python), str(Path(__file__).resolve()), *sys.argv[1:]],
+        environment,
+    )
 
 
 def _destination_frame(source, output):
@@ -364,6 +388,27 @@ def main():
     box_frame = directory / "box_rgbd.npz"
     box_result = directory / "box.json"
     print(f"本次记录 {directory}", flush=True)
+    web_session_id = os.environ.get("WTZN_ROS_SESSION_ID", "").strip()
+    web_endpoint = os.environ.get(
+        "WTZN_WEB_ENDPOINT", "http://127.0.0.1:8088"
+    ).strip()
+    if web_session_id:
+        if args.control_mode != "posvel":
+            raise ValueError("Motion Studio 终端接入当前只允许 POS_VEL 模式")
+        try:
+            confirmation = input(
+                "现场安全确认：工作区已清空、急停可用、人员已离开运动范围。"
+                "确认后直接按 Enter；输入 q 取消 > "
+            ).strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            print("\n已取消，未发送运动命令。")
+            return 0
+        if confirmation in {"q", "quit", "exit"}:
+            print("已取消，未发送运动命令。")
+            return 0
+        if confirmation:
+            print("未识别输入，已取消；确认时请直接按 Enter。")
+            return 0
 
     def detect(camera_args, output, log):
         # 现场和回放使用同一模型和设备选择规则。
@@ -440,9 +485,13 @@ def main():
         return plan_and_execute(joints)
 
     terminal = sys.stdout
+    terminal_log = directory / "terminal.log"
 
     def status(message):
         print(message, file=terminal, flush=True)
+        timestamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        with terminal_log.open("a", encoding="utf-8") as stream:
+            stream.write(f"{timestamp} {message}\n")
 
     stages = {
         "pregrasp": "前往香蕉上方", "grasp": "沿接近方向下降",
@@ -493,7 +542,13 @@ def main():
            else "红色准星出现后，按 Enter 抓香蕉，按 Esc 取消。")
     )
     confirmed = directory / "confirmed_rgbd.npz"
-    with view_log.open("w") as camera_log, (directory / "execution.log").open("w", buffering=1) as log:
+    web_context = (
+        arm.motion_studio_grasp_session(web_session_id, web_endpoint, directory)
+        if web_session_id else nullcontext(None)
+    )
+    with web_context as web_console, view_log.open("w") as camera_log, (
+        directory / "execution.log"
+    ).open("w", buffering=1) as log:
         viewer_command = [
             GRASP / "Wit_Rebot_run.sh",
             VISION / "yolo/tools/Wit_Rebot_banana_preview.py",
@@ -502,6 +557,8 @@ def main():
         ]
         if args.auto_confirm:
             viewer_command.append("--auto-confirm")
+        if web_session_id:
+            viewer_command.extend(["--web-stream", str(directory / "preview.jpg")])
         if args.place_in_box:
             viewer_command.extend(
                 ["--destination-class", settings["banana_to_box_demo"]["destination_class"]]
@@ -513,7 +570,12 @@ def main():
             if not wait_frame(viewer, directory / "camera.ready", view_log, timeout=90):
                 status("已取消。")
                 return 0
-            with redirect_stdout(log), arm.grasp_console(args.control_mode, payload_path, timing=timing) as console:
+            console_context = (
+                nullcontext(web_console)
+                if web_console is not None
+                else arm.grasp_console(args.control_mode, payload_path, timing=timing)
+            )
+            with redirect_stdout(log), console_context as console:
                 current = arm._read_console_joints(console)
                 if viewer.poll() is not None:
                     status("相机已关闭，本次取消。")
@@ -544,8 +606,16 @@ def main():
                 status(
                     "已到示教观察位。"
                     + ("等待稳定识别后自动抓取。" if args.auto_confirm
-                       else "确认红色准星对准香蕉后，在画面按 Enter 抓取。")
+                       else (
+                           "请在右侧视觉面板核对香蕉框和红色准星，"
+                           "然后在本终端按 Enter 抓取。"
+                           if web_session_id
+                           else "确认红色准星对准香蕉后，在画面按 Enter 抓取。"
+                       ))
                 )
+                if web_session_id and not args.auto_confirm:
+                    input()
+                    (directory / "confirm.request").touch()
                 if not wait_frame(viewer, confirmed, view_log):
                     status("已取消，正在受控退出。")
                     return 0
@@ -607,7 +677,12 @@ def main():
                     status("正在受控结束本次抓取。")
             if code == 0:
                 status("抓取流程已完成。")
+                if web_console is not None:
+                    web_console.mark_completed()
             return code
+        except BaseException as error:
+            status(f"本轮异常：{type(error).__name__}: {error}")
+            raise
         finally:
             (directory / "preview.stop").touch()
             try:
@@ -619,6 +694,7 @@ def main():
 
 if __name__ == "__main__":
     try:
+        _ensure_runtime_python()
         raise SystemExit(main())
     except KeyboardInterrupt:
         raise SystemExit(130)

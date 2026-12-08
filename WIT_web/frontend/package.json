@@ -1,0 +1,24 @@
+{
+  "name": "digital-twin",
+  "version": "1.0.0",
+  "description": "Digital Twin - Real-time robot visualization and control",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "node --test tests/*.test.mjs",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0",
+    "d3": "^7.9.2",
+    "three": "^0.163.0",
+    "three-mesh-bvh": "0.8.3",
+    "urdf-loader": "^0.12.5"
+  },
+  "devDependencies": {
+    "vite": "^5.4.21"
+  }
+}

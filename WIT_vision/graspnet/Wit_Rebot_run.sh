@@ -15,7 +15,7 @@ if [[ ! -x "${env_dir}/bin/python" ]]; then
 fi
 
 export PYTHONPATH="${root_dir}:${vision_dir}:${vision_dir}/yolo:${camera_dir}/src:${camera_sdk_lib}:${api_dir}:${baseline_dir}/models:${baseline_dir}/dataset:${baseline_dir}/utils:${baseline_dir}/pointnet2${PYTHONPATH:+:${PYTHONPATH}}"
-export LD_LIBRARY_PATH="${camera_sdk_lib}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+export LD_LIBRARY_PATH="${env_dir}/lib:${camera_sdk_lib}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 export MPLCONFIGDIR="${root_dir}/.matplotlib"
 exec "${env_dir}/bin/python" "$@"
 

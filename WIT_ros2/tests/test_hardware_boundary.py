@@ -37,9 +37,36 @@ def test_runtime_bridge_is_the_only_real_hardware_adapter() -> None:
     assert "WIT_RPC/1" in source
     assert "MOVE_ARM_POSVEL" in source
     assert "HOLD " in source
-    assert "EXIT home" in source
+    assert "EXIT disable" in source
+    assert "EXIT home" not in source
     assert "safe_home_velocity_limit" in source
     assert "wit_runtime_ros2_control/RuntimeSystem" in plugin
+
+
+def test_runtime_starts_read_only_and_requires_explicit_enable() -> None:
+    bridge = WORKSPACES / "common/src/wit_runtime_ros2_control"
+    system = (bridge / "src/system.cpp").read_text(encoding="utf-8")
+    publisher = (bridge / "scripts/witd_joint_state_publisher.py").read_text(
+        encoding="utf-8"
+    )
+    launch = (
+        WORKSPACES
+        / "Wit_Rebot_HT/src/wit_rebot_ht_moveit_config/launch/witd_moveit.launch.py"
+    ).read_text(encoding="utf-8")
+
+    write_body = system.split("RuntimeSystem::write(", 1)[1].split(
+        "RuntimeSystem::connect_runtime", 1
+    )[0]
+    assert "if (!activated_)" in write_body
+    assert write_body.index("if (!activated_)") < write_body.index("send_arm_positions")
+    assert 'command not in ("HELLO", "SNAPSHOT")' in publisher
+    assert 'self.request("SNAPSHOT")' in publisher
+    assert "MOVE" not in publisher and "HOLD" not in publisher and "EXIT" not in publisher
+    assert '"inactive": ["WitRebotHTRuntimeSystem"]' in launch
+    assert '"arm_controller", "--inactive"' in launch
+    assert '"gripper_controller", "--inactive"' in launch
+    assert 'executable="witd_joint_state_publisher"' in launch
+    assert '"joint_state_broadcaster", "arm_controller"' not in launch
 
 
 def test_active_sources_do_not_open_motor_transports() -> None:

@@ -366,6 +366,93 @@ def show_preview(
     cv2.destroyWindow(window)
 
 
+def draw_grasp_candidates(
+    image_bgr: np.ndarray,
+    target_metadata: dict | None,
+    grasps_color: np.ndarray,
+    color_intrinsics_path: Path,
+) -> np.ndarray:
+    """Render ranked GraspNet candidate centres and axes on the color image."""
+
+    canvas = image_bgr.copy()
+    values = yaml.safe_load(color_intrinsics_path.read_text(encoding="utf-8"))["color"]
+    intrinsic = np.array(
+        [
+            [values["fx"], 0.0, values["cx"]],
+            [0.0, values["fy"], values["cy"]],
+            [0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    distortion = np.asarray(values["distortion_opencv"], dtype=np.float64)
+
+    def project(points: np.ndarray) -> np.ndarray | None:
+        if np.any(points[:, 2] <= 0.0):
+            return None
+        pixels, _ = cv2.projectPoints(
+            points.astype(np.float64),
+            np.zeros(3),
+            np.zeros(3),
+            intrinsic,
+            distortion,
+        )
+        return np.rint(pixels.reshape(-1, 2)).astype(int)
+
+    height, width = canvas.shape[:2]
+    rendered = 0
+    for rank, row in enumerate(grasps_color[:10], start=1):
+        rotation = row[4:13].reshape(3, 3)
+        center = row[13:16]
+        half_width = max(float(row[1]) * 0.5, 0.012)
+        points = np.stack(
+            (
+                center,
+                center - rotation[:, 1] * half_width,
+                center + rotation[:, 1] * half_width,
+                center - rotation[:, 0] * 0.04,
+            )
+        )
+        pixels = project(points)
+        if pixels is None:
+            continue
+        if not (0 <= pixels[0, 0] < width and 0 <= pixels[0, 1] < height):
+            continue
+        center_px, jaw_a, jaw_b, approach = map(tuple, pixels)
+        cv2.line(canvas, jaw_a, jaw_b, (0, 255, 255), 3, cv2.LINE_AA)
+        cv2.arrowedLine(
+            canvas, approach, center_px, (0, 80, 255), 3, cv2.LINE_AA,
+            tipLength=0.25,
+        )
+        cv2.circle(canvas, center_px, 6, (50, 255, 50), -1, cv2.LINE_AA)
+        cv2.putText(
+            canvas,
+            str(rank),
+            (center_px[0] + 8, center_px[1] - 8),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.65,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+        rendered += 1
+
+    panel_height = 74
+    overlay = canvas.copy()
+    cv2.rectangle(overlay, (0, 0), (width, panel_height), (16, 19, 24), -1)
+    cv2.addWeighted(overlay, 0.82, canvas, 0.18, 0.0, canvas)
+    target_name = target_metadata["selected"]["class_name"] if target_metadata else "scene"
+    first = f"YOLOE target={target_name}  GraspNet candidates={len(grasps_color)}"
+    second = (
+        f"displayed={rendered}  top score={grasps_color[0, 0]:.3f}  "
+        f"width={grasps_color[0, 1] * 1000.0:.1f} mm"
+        if len(grasps_color)
+        else "No grasp survived the configured safety filters"
+    )
+    cv2.putText(canvas, first, (18, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (0, 255, 255), 2)
+    cv2.putText(canvas, second, (18, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (255, 255, 255), 2)
+    return canvas
+
+
 def main() -> None:
     args = arguments()
     cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
@@ -673,6 +760,13 @@ def main() -> None:
     output.write_text(json.dumps(document, indent=2), encoding="utf-8")
     if annotated is not None:
         cv2.imwrite(str(output.with_suffix(".target.png")), annotated)
+        candidate_preview = draw_grasp_candidates(
+            annotated,
+            target_metadata,
+            grasps_color,
+            resolve(cfg["camera"]["color_intrinsics"]),
+        )
+        cv2.imwrite(str(output.with_suffix(".preview.png")), candidate_preview)
     if cfg["output"].get("save_capture", True):
         np.savez_compressed(
             output.with_suffix(".npz"),

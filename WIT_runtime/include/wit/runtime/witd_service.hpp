@@ -4,11 +4,14 @@
 #include "wit/runtime/wit_profile.hpp"
 
 #include <cstdint>
+#include <atomic>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace wit::runtime {
@@ -23,10 +26,22 @@ class WitdService final {
       const std::vector<double>& actual_positions,
       const std::vector<double>& actual_velocities)>;
 
+  // Product-specific controller construction remains in witd_main. The RPC
+  // service owns arbitration and invokes these hooks only after confirming
+  // that the persistent runtime is fully disabled.
+  struct DemoHooks {
+    std::function<void(
+        const std::string& mode,
+        const std::vector<std::uint8_t>& selected_motor_ids)> start_gravity;
+    std::function<void()> stop_gravity;
+  };
+
   explicit WitdService(
       RuntimeCore& runtime,
       std::string instance_id = "default",
-      ArmPosVelFilter arm_posvel_filter = {});
+      ArmPosVelFilter arm_posvel_filter = {},
+      DemoHooks demo_hooks = {});
+  ~WitdService();
   std::string handle(std::uint64_t client_id, const std::string& request) noexcept;
   void clientDisconnected(std::uint64_t client_id) noexcept;
 
@@ -48,6 +63,17 @@ class WitdService final {
       const RuntimeFeedback* sample) const;
   const WitJointProfile& profile(std::uint8_t motor_id) const;
   void ensureScanned(std::uint8_t motor_id);
+  void ensureNoDemoTask(const char* operation) const;
+  std::string taskJson() const;
+  void stopDemoTask(const std::string& result);
+  std::string gripperTaskJson() const;
+  void startGripperGrasp(
+      std::uint64_t client_id, const std::string& mode,
+      double minimum_travel_rad);
+  void stopGripperGrasp(const std::string& result);
+  void runGripperGrasp(
+      std::string mode, double minimum_travel_rad,
+      double start_position_rad, double initial_torque_nm);
 
   RuntimeCore& runtime_;
   std::string instance_id_;
@@ -56,6 +82,38 @@ class WitdService final {
   std::mutex mutex_;
   std::optional<std::uint64_t> control_owner_;
   ArmPosVelFilter arm_posvel_filter_;
+  DemoHooks demo_hooks_;
+  std::string task_kind_{"idle"};
+  std::string task_mode_;
+  std::string task_result_;
+  std::string task_error_;
+  std::vector<std::uint8_t> task_motor_ids_;
+  bool task_csv_enabled_{false};
+  std::string task_csv_path_;
+  std::ofstream task_csv_;
+  RuntimeCore::Clock::time_point task_started_{};
+
+  mutable std::mutex gripper_mutex_;
+  std::thread gripper_thread_;
+  std::atomic_bool gripper_stop_{false};
+  std::optional<std::uint64_t> gripper_owner_;
+  std::string gripper_result_{"idle"};
+  std::string gripper_error_;
+  double gripper_target_position_rad_{};
+  double gripper_measured_position_rad_{};
+  double gripper_velocity_rad_s_{};
+  double gripper_torque_nm_{};
+  double gripper_closure_travel_rad_{};
+  double gripper_required_travel_rad_{};
+  double gripper_target_lag_rad_{};
+  double gripper_required_lag_rad_{};
+  double gripper_required_torque_nm_{};
+  double gripper_contact_dwell_s_{};
+  bool gripper_travel_ok_{false};
+  bool gripper_velocity_ok_{false};
+  bool gripper_torque_ok_{false};
+  bool gripper_lag_ok_{false};
+  bool gripper_dwell_ok_{false};
 };
 
 }  // namespace wit::runtime
