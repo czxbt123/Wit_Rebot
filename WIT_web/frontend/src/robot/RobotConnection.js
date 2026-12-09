@@ -43,7 +43,7 @@ class EventBridge {
 }
 
 const ROS_GRIPPER_TRAVEL_METERS = 0.04;
-const WEB_GRIPPER_MAX_RADIANS = 1.8;
+const WEB_GRIPPER_MAX_RADIANS = 2.0;
 const MAX_ROS_HEARTBEAT_FAILURES = 3;
 const ROS_STATUS_POLL_MS = 250;
 const ROS_FOLLOW_INTERVAL_MS = 50;
@@ -603,12 +603,16 @@ export class RobotConnection {
     }
 
     async moveRosJoints(jointPositions, velocity, gripper) {
+        const armTargets = Object.entries(jointPositions || {});
         const measured = this.rosStatus?.measured_positions;
-        if (!Array.isArray(measured) || measured.length !== 6) {
+        if (armTargets.length > 0 && (!Array.isArray(measured) || measured.length !== 6)) {
             throw new Error(this.t('rosFeedbackIncomplete', 'Complete joint1-joint6 feedback is unavailable'));
         }
-        const positions = [...measured];
-        for (const [indexText, position] of Object.entries(jointPositions || {})) {
+        // A gripper-only edit must not create an unnecessary J1-J6 trajectory.
+        // The backend accepts positions=null and still applies the same ROS,
+        // feedback, enable, authorization and motion-conflict gates.
+        const positions = armTargets.length > 0 ? [...measured] : null;
+        for (const [indexText, position] of armTargets) {
             const index = Number(indexText);
             if (!Number.isInteger(index) || index < 0 || index >= 6 || !Number.isFinite(Number(position))) {
                 throw new Error(this.t('rosTargetInvalid', 'The ROS joint target is invalid'));

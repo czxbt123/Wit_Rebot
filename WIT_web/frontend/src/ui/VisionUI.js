@@ -15,14 +15,6 @@ export class VisionUI {
         this.modelStatus = document.getElementById('vision-model-status');
         this.image = document.getElementById('vision-camera-image');
         this.placeholder = document.getElementById('vision-camera-placeholder');
-        this.algorithmMode = document.getElementById('vision-algorithm-mode');
-        this.targetClass = document.getElementById('vision-target-class');
-        this.extraClasses = document.getElementById('vision-extra-classes');
-        this.algorithmStart = document.getElementById('vision-algorithm-start');
-        this.algorithmStop = document.getElementById('vision-algorithm-stop');
-        this.algorithmStatus = document.getElementById('vision-algorithm-status');
-        this.algorithmLog = document.getElementById('vision-algorithm-log');
-        this.algorithmResult = document.getElementById('vision-algorithm-result');
         this.cameraGeometry = null;
         this.cameraMesh = null;
         this.loadingModel = null;
@@ -30,8 +22,6 @@ export class VisionUI {
         this.connected = false;
         this.panelOpen = false;
         this.autoRecover = false;
-        this.resumePreviewAfterAlgorithm = false;
-        this.algorithmWasRunning = false;
         this.busy = false;
         this.nextRecoveryAt = 0;
         this.streamMode = null;
@@ -54,13 +44,10 @@ export class VisionUI {
             if (this.deviceSelect.value) this.connect(this.deviceSelect.value);
         });
         this.disconnectButton?.addEventListener('click', () => this.disconnect());
-        this.algorithmStart?.addEventListener('click', () => this.startAlgorithm());
-        this.algorithmStop?.addEventListener('click', () => this.stopAlgorithm());
         window.addEventListener('pagehide', () => {
             if (this.connected) navigator.sendBeacon('/api/vision/camera/disconnect');
         });
         this.renderStatus({ state: 'disconnected', connected: false });
-        this.renderAlgorithmStatus({ state: 'idle', running: false, logs: [], capabilities: [] });
     }
 
     togglePanel() {
@@ -154,95 +141,6 @@ export class VisionUI {
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
         return data;
-    }
-
-    algorithmLabel(status) {
-        const mode = status.mode === 'grasp'
-            ? this.t('visionGraspMode', 'YOLOE + GraspNet candidates')
-            : this.t('visionDetectMode', 'YOLOE detection + segmentation');
-        if (status.state === 'starting') return this.t('visionAlgorithmStarting', 'Starting algorithm…');
-        if (status.state === 'running') return `${mode} · ${status.elapsed_seconds ?? 0}s`;
-        if (status.state === 'completed') return `${this.t('visionAlgorithmCompleted', 'Algorithm completed')} · ${status.result_name || ''}`;
-        if (status.state === 'failed') return `${this.t('visionAlgorithmFailed', 'Algorithm failed')}: ${status.error || ''}`;
-        if (status.state === 'stopping') return this.t('visionAlgorithmStopping', 'Stopping algorithm…');
-        if (status.state === 'stopped') return this.t('visionAlgorithmStopped', 'Algorithm stopped');
-        return this.t('visionAlgorithmIdle', 'Algorithm idle');
-    }
-
-    renderAlgorithmStatus(status) {
-        const running = Boolean(status.running || ['starting', 'stopping'].includes(status.state));
-        this.algorithmStart.disabled = running;
-        this.algorithmStop.disabled = !running;
-        this.algorithmMode.disabled = running;
-        this.targetClass.disabled = running;
-        this.extraClasses.disabled = running;
-        this.algorithmStatus.textContent = this.algorithmLabel(status);
-        const capability = status.capabilities?.find(item => item.mode === this.algorithmMode.value);
-        if (capability && !capability.available && !running) {
-            this.algorithmStart.disabled = true;
-            const details = [...(capability.missing || []), ...(capability.issues || [])];
-            const suffix = details.length ? ` · ${details.join(' · ')}` : '';
-            this.algorithmStatus.textContent = `${capability.label}: ${this.t('visionAlgorithmUnavailable', 'runtime unavailable')}${suffix}`;
-        }
-        const logs = status.logs || [];
-        this.algorithmLog.textContent = logs.join('\n');
-        this.algorithmLog.hidden = logs.length === 0;
-        if (status.result_url) {
-            if (this.algorithmResult.dataset.resultUrl !== status.result_url) {
-                this.algorithmResult.src = `${status.result_url}?t=${Date.now()}`;
-                this.algorithmResult.dataset.resultUrl = status.result_url;
-            }
-            this.algorithmResult.hidden = false;
-        } else if (running) {
-            this.algorithmResult.removeAttribute('src');
-            this.algorithmResult.removeAttribute('data-result-url');
-            this.algorithmResult.hidden = true;
-        }
-    }
-
-    async startAlgorithm() {
-        const target = this.targetClass.value.trim();
-        if (!target) {
-            this.algorithmStatus.textContent = this.t('visionTargetRequired', 'Enter a target class');
-            this.targetClass.focus();
-            return;
-        }
-        const classes = this.extraClasses.value.split(',').map(item => item.trim()).filter(Boolean);
-        this.resumePreviewAfterAlgorithm = this.connected || this.autoRecover;
-        this.autoRecover = false;
-        this.algorithmStart.disabled = true;
-        try {
-            const status = await this.request('/api/vision/algorithm/start', {
-                method: 'POST',
-                body: JSON.stringify({ mode: this.algorithmMode.value, target_class: target, classes }),
-            });
-            this.algorithmWasRunning = Boolean(status.running);
-            this.renderStatus({ state: 'disconnected', connected: false, previewing: false });
-            this.renderAlgorithmStatus(status);
-        } catch (error) {
-            this.renderAlgorithmStatus({ state: 'failed', running: false, error: error.message, logs: [] });
-            this.autoRecover = this.resumePreviewAfterAlgorithm;
-            this.resumePreviewAfterAlgorithm = false;
-            this.nextRecoveryAt = 0;
-            if (this.autoRecover) this.scanAndConnect();
-        }
-    }
-
-    async stopAlgorithm() {
-        this.algorithmStop.disabled = true;
-        try {
-            const status = await this.request('/api/vision/algorithm/stop', {
-                method: 'POST', body: '{}',
-            });
-            this.renderAlgorithmStatus(status);
-            this.algorithmWasRunning = false;
-            this.autoRecover = this.resumePreviewAfterAlgorithm;
-            this.resumePreviewAfterAlgorithm = false;
-            this.nextRecoveryAt = 0;
-            if (this.autoRecover) this.scanAndConnect();
-        } catch (error) {
-            this.renderAlgorithmStatus({ state: 'failed', running: false, error: error.message, logs: [] });
-        }
     }
 
     setStateLabel(key, fallback, detail = '') {
@@ -370,23 +268,10 @@ export class VisionUI {
 
     async refreshStatus() {
         try {
-            const [status, algorithm] = await Promise.all([
-                this.request('/api/vision/camera/status'),
-                this.request('/api/vision/algorithm/status'),
-            ]);
-            const algorithmRunning = Boolean(
-                algorithm.running || ['starting', 'stopping'].includes(algorithm.state)
-            );
-            if (this.algorithmWasRunning && !algorithmRunning) {
-                this.autoRecover = this.resumePreviewAfterAlgorithm;
-                this.resumePreviewAfterAlgorithm = false;
-                this.nextRecoveryAt = 0;
-            }
-            this.algorithmWasRunning = algorithmRunning;
+            const status = await this.request('/api/vision/camera/status');
             this.renderStatus(status);
-            this.renderAlgorithmStatus(algorithm);
             if (status.previewing) this.ensureStream();
-            else if (this.panelOpen && this.autoRecover && !algorithm.running && Date.now() >= this.nextRecoveryAt) {
+            else if (this.panelOpen && this.autoRecover && Date.now() >= this.nextRecoveryAt) {
                 this.nextRecoveryAt = Date.now() + 2000;
                 this.scanAndConnect();
             }

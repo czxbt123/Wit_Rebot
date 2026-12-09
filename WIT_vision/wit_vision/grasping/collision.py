@@ -7,6 +7,7 @@ from pathlib import Path
 import coal
 import numpy as np
 import pinocchio as pin
+from wit_pinocchio.kinematics.robot_model import load_robot_geometry
 
 
 def _finite_vector(value: object, size: int, name: str) -> np.ndarray:
@@ -23,10 +24,7 @@ class CollisionSweep:
                  opening_m: float):
         self.model = pin.buildModelFromUrdf(str(urdf))
         self.data = self.model.createData()
-        self.geometry = pin.buildGeomFromUrdf(
-            self.model, str(urdf), pin.GeometryType.COLLISION,
-            package_dirs=[str(urdf.parent), str(urdf.parents[1])],
-        )
+        self.geometry = load_robot_geometry(self.model, str(urdf), pin.GeometryType.COLLISION)
         self.vertices = {}
         self.fingers = {}
         for index, obj in enumerate(self.geometry.geometryObjects):

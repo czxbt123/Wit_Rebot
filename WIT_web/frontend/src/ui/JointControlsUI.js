@@ -45,7 +45,7 @@ export class JointControlsUI {
         this.sendPositionsButton = null;
         this.robotJointConfigs = [];
         this.gripperConfig = null;
-        this.gripperUiLimits = { min: 0, max: 1.8 };
+        this.gripperUiLimits = { min: 0, max: 2.0 };
         this.dragPreview = null;
         this.dragPreviewHideTimer = null;
         this.previewRenderer = null;
@@ -96,17 +96,28 @@ export class JointControlsUI {
     }
 
     isFingerJointName(name) {
-        return name === 'L_finger_joint' || name === 'R_finger_joint';
+        return ['L_finger_joint', 'R_finger_joint', 'finger_left', 'finger_right'].includes(name);
     }
 
-    createGripperJoint() {
-        const lower = this.gripperUiLimits.min;
-        const upper = this.gripperUiLimits.max;
+    hasGripperModel(model) {
+        const names = model?.joints ? new Set(model.joints.keys()) : new Set();
+        return (
+            (names.has('L_finger_joint') && names.has('R_finger_joint')) ||
+            (names.has('finger_left') && names.has('finger_right')) ||
+            names.has('gripper_center_joint')
+        );
+    }
+
+    createGripperJoint(config = null) {
+        const lower = Number.isFinite(config?.min) ? config.min : this.gripperUiLimits.min;
+        const upper = Number.isFinite(config?.max) ? config.max : this.gripperUiLimits.max;
+        const currentValue = Number.isFinite(config?.currentValue)
+            ? this.clampValue(config.currentValue, lower, upper) : lower;
         return {
             name: 'gripper',
             type: 'prismatic',
             limits: { lower, upper },
-            currentValue: lower,
+            currentValue,
             isVirtualGripper: true
         };
     }
@@ -154,17 +165,47 @@ export class JointControlsUI {
         return normalized * GRIPPER_FINGER_TRAVEL_METERS;
     }
 
+    getFingerJointPair(model) {
+        const pairs = [
+            ['L_finger_joint', 'R_finger_joint'],
+            ['finger_left', 'finger_right'],
+        ];
+        return pairs.find(([left, right]) => model?.joints?.has(left) && model.joints.has(right)) || null;
+    }
+
     getFingerOpenings(model) {
-        const left = model.joints.get('L_finger_joint');
-        const right = model.joints.get('R_finger_joint');
-        if (!Number.isFinite(left?.currentValue) || !Number.isFinite(right?.currentValue)) return null;
-        return [left.currentValue, -right.currentValue];
+        const pair = this.getFingerJointPair(model);
+        if (!pair) return null;
+        const [leftName, rightName] = pair;
+        const left = model.joints.get(leftName);
+        const right = model.joints.get(rightName);
+        // The canonical HT display URDF has fixed finger joints. Their visual
+        // offset starts at zero and is animated locally from the virtual J7.
+        const leftValue = Number.isFinite(left?.currentValue) ? left.currentValue : 0;
+        const rightValue = Number.isFinite(right?.currentValue) ? right.currentValue : 0;
+        return [leftValue, -rightValue];
     }
 
     setFingerOpenings(model, [left, right]) {
+        const pair = this.getFingerJointPair(model);
+        if (!pair) return;
         // Set the mimicked joint last so an offline contact can hold either jaw independently.
-        for (const [name, target] of [['L_finger_joint', left], ['R_finger_joint', -right]]) {
-            if (model.getJoint?.(name)) ModelLoaderFactory.setJointAngle(model, name, target, true, false);
+        for (const [name, target] of [[pair[0], left], [pair[1], -right]]) {
+            const joint = model.getJoint?.(name) || model.joints.get(name);
+            if (!joint) continue;
+            if (joint.type === 'fixed' && (name === 'finger_left' || name === 'finger_right')) {
+                const node = joint.threeObject;
+                if (!node?.position?.set) continue;
+                if (!Array.isArray(node.userData?.webGripperOrigin)) {
+                    node.userData ||= {};
+                    node.userData.webGripperOrigin = [node.position.x, node.position.y, node.position.z];
+                }
+                const [x, y, z] = node.userData.webGripperOrigin;
+                node.position.set(x, y + target, z);
+                joint.currentValue = target;
+            } else {
+                ModelLoaderFactory.setJointAngle(model, name, target, true, false);
+            }
         }
     }
 
@@ -458,7 +499,7 @@ export class JointControlsUI {
 
             if (this.gripperConfig) {
                 controlsToCreate.push({
-                    joint: this.createGripperJoint(),
+                    joint: this.createGripperJoint(this.gripperConfig),
                     index: this.gripperConfig.index
                 });
             }
@@ -468,7 +509,7 @@ export class JointControlsUI {
                 if (joint.type === 'fixed' || this.isGripperControlName(name)) return;
                 controlsToCreate.push({ joint, index: fallbackIndex++ });
             });
-            if (Array.from(model.joints.keys()).some(name => this.isFingerJointName(name))) {
+            if (this.hasGripperModel(model)) {
                 controlsToCreate.push({
                     joint: this.createGripperJoint(),
                     index: fallbackIndex
@@ -541,9 +582,9 @@ export class JointControlsUI {
         const name = document.createElement('div');
         name.className = 'joint-name';
         name.textContent = isGripper
-            ? (window.i18n?.t('gripper') || 'Gripper')
+            ? (window.i18n?.t('gripperJ7') || 'Gripper J7')
             : joint.name;
-        if (isGripper) name.dataset.i18n = 'gripper';
+        if (isGripper) name.dataset.i18n = 'gripperJ7';
         name.title = joint.name;
 
         header.appendChild(name);

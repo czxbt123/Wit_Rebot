@@ -86,6 +86,27 @@ def test_foreground_depth_filter_keeps_single_continuous_layer():
     assert np.array_equal(filtered, points)
 
 
+def test_foreground_depth_filter_counts_a_far_layer_split_across_bins():
+    # Regression from banana_ka2z1_k6: the table pixels comprised more than 5%
+    # of the selected cloud, but their peak was split across adjacent 5 mm bins
+    # (74 + 218).  The former per-bin 5% gate was 230 and therefore left the
+    # table attached to the banana/fixture foreground layer.
+    near_counts = [869, 402, 502, 383, 361, 496, 369, 568, 168, 126]
+    near = np.concatenate(
+        [np.full(count, 0.4775 + index * 0.005) for index, count in enumerate(near_counts)]
+    )
+    far = np.concatenate((np.full(74, 0.5775), np.full(218, 0.5825)))
+    z = np.concatenate((near, far))
+    points = np.column_stack((np.zeros_like(z), np.zeros_like(z), z)).astype(np.float32)
+
+    filtered, diagnostics = filter_foreground_depth_layer(points)
+
+    assert diagnostics["applied"] is True
+    assert diagnostics["second_layer_points"] == len(far)
+    assert len(filtered) == len(near)
+    assert filtered[:, 2].max() < 0.53
+
+
 def test_local_context_crop_keeps_target_neighborhood():
     scene = np.array([[0.0, 0.0, 0.5], [0.05, 0.0, 0.5], [0.4, 0.0, 0.5]])
     target = np.array([[0.0, 0.0, 0.5], [0.01, 0.0, 0.5]])

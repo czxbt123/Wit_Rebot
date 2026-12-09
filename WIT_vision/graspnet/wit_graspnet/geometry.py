@@ -320,31 +320,44 @@ def filter_foreground_depth_layer(
     edges = np.arange(lower, upper + histogram_bin_m * 0.5, histogram_bin_m)
     histogram, _ = np.histogram(z, bins=edges)
     peak_count = int(histogram.max(initial=0))
-    significant = max(
-        12,
-        int(np.ceil(len(cloud) * minimum_second_peak_fraction)),
-        int(np.ceil(peak_count * 0.12)),
-    )
-    significant_bins = np.flatnonzero(histogram >= significant)
-    if len(significant_bins) < 2:
+    # A real surface commonly straddles two adjacent histogram bins.  Requiring
+    # one *individual* far bin to contain the configured fraction misses that
+    # surface when its combined population is large enough but each half is
+    # just below the threshold.  Use a per-bin threshold only to locate a real
+    # peak, then apply minimum_second_peak_fraction to the complete layer after
+    # the separating valley.
+    peak_threshold = max(12, int(np.ceil(peak_count * 0.12)))
+    significant_bins = np.flatnonzero(histogram >= peak_threshold)
+    if not len(significant_bins):
         return cloud.copy(), {
             "applied": False,
             "input_points": len(cloud),
             "output_points": len(cloud),
             "cutoff_m": None,
+            "second_layer_points": 0,
         }
 
     first_peak = int(significant_bins[0])
     valley_limit = max(5, int(np.ceil(histogram[first_peak] * valley_ratio)))
     cumulative = np.cumsum(histogram)
     cutoff = None
+    second_layer_points = 0
+    minimum_second_layer_points = int(
+        np.ceil(len(cloud) * minimum_second_peak_fraction)
+    )
     for start in range(first_peak + 1, len(histogram) - minimum_gap_bins):
         stop = start + minimum_gap_bins
         before_fraction = cumulative[start - 1] / len(cloud)
         low_run = np.all(histogram[start:stop] <= valley_limit)
-        second_layer = np.any(histogram[stop:] >= significant)
+        far_histogram = histogram[stop:]
+        far_count = int(np.sum(far_histogram))
+        second_layer = (
+            far_count >= minimum_second_layer_points
+            and np.any(far_histogram >= peak_threshold)
+        )
         if before_fraction >= minimum_layer_fraction and low_run and second_layer:
             cutoff = float(edges[start] + cutoff_padding_m)
+            second_layer_points = far_count
             break
 
     if cutoff is None:
@@ -359,6 +372,7 @@ def filter_foreground_depth_layer(
         "output_points": len(filtered),
         "cutoff_m": cutoff,
         "histogram_bin_m": float(histogram_bin_m),
+        "second_layer_points": second_layer_points,
     }
 
 

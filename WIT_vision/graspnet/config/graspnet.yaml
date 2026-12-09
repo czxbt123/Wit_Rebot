@@ -13,9 +13,10 @@ banana_demo:
 banana_to_box_demo:
   destination_class: box
   minimum_destination_score: 0.20
-  # Reject small/ambiguous containers before any motor command.  The span is
-  # estimated from the central 90% of the segmented box point cloud.
-  minimum_box_span_m: 0.12
+  # Keep the measured short span as an operator diagnostic only. Small boxes
+  # are allowed: placement is planned from the detected box-bottom/rim centre,
+  # while reachability, rim clearance and the full path checks remain binding.
+  box_span_warning_m: 0.12
   # Carry above the detected rim, lower to a release point above the rim, then
   # retreat to the same approach clearance.  The banana falls a short distance
   # into the box instead of pushing the fingers between cardboard walls.
@@ -23,6 +24,14 @@ banana_to_box_demo:
   # unreachable. 40 mm still keeps the sharp fingertip TCP above the rim.
   approach_above_rim_m: 0.04
   release_above_rim_m: 0.015
+  # Prefer a vertical release. Near the arm's forward reach boundary J4 may
+  # hit its lower limit, so search the smallest equivalent oblique release
+  # orientation before rejecting an otherwise reachable box centre.
+  placement_maximum_tilt_deg: 45.0
+  placement_tilt_step_deg: 5.0
+  # The complete HT front-finger STL, not only tcp_link, must remain above the
+  # detected box rim at the release waypoint.
+  minimum_finger_clearance_above_rim_m: 0.005
 
 execution:
   control_mode: posvel
@@ -92,8 +101,11 @@ support_surface:
     # tcp_link is the centre of the two sharp fingertips (mesh local X=0).
     # GraspNet depth is reduced when its requested insertion would push the
     # physical WIT gripper through the fitted support surface.
-    left_finger: ../../WIT_description/meshes/visual/colored_left_finger_finger_black.stl
-    right_finger: ../../WIT_description/meshes/visual/colored_right_finger_finger_black.stl
+    # Current HT white fingers. Their STL coordinates are expressed from the
+    # finger-link origin; tcp_link is 7.68081 mm farther along local +X.
+    left_finger: ../../WIT_description/meshes/Wit_Rebot_HT/cad2/finger_left_link_white.stl
+    right_finger: ../../WIT_description/meshes/Wit_Rebot_HT/cad2/finger_right_link_white.stl
+    mesh_to_tcp_translation_m: [-0.00768081, 0.0, 0.0]
     # The infinite support plane is only valid near the target. Rear carriage
     # and base collisions are checked against measured scene points instead.
     support_tip_length_m: 0.020
@@ -114,7 +126,10 @@ support_surface:
 # the fingertip mesh, support plane and local point-cloud safety checks again.
 reachability_adjustment:
   enabled: true
-  maximum_tilt_deg: 45.0
+  # Larger automatic tilts previously produced a 15--21 mm downward
+  # correction at the banana. Prefer an explicit unreachable result over a
+  # 30--45 degree pose that has not been physically commissioned.
+  maximum_tilt_deg: 20.0
   tilt_step_deg: 10.0
   maximum_accepted_orientations: 24
 
@@ -158,8 +173,22 @@ output:
 
 # DM-style YOLO/geometry grasp tuning.  This does not affect GraspNet output.
 ordinary_grasp:
-  # Put the effective pinch centre at half the visible object height so the
-  # fingers enclose roughly 50% of the object.
+  # Robust quantiles measure the visible upper skin without allowing a small
+  # amount of mask-edge/background contamination to dominate the result.
+  object_lower_height_quantile: 0.05
+  object_upper_height_quantile: 0.95
+  minimum_visible_object_height_m: 0.003
+  # Recover the physical bottom from non-target points surrounding the mask.
+  # This selects the table for a table-top object and the top of a pedestal or
+  # fixture for a raised object. The visible target band alone contains mostly
+  # the upper skin and must not be treated as the full object height.
+  local_support_search_radius_m: 0.025
+  local_support_histogram_bin_m: 0.002
+  local_support_plane_tolerance_m: 0.003
+  local_support_minimum_inliers: 80
+  minimum_estimated_object_height_m: 0.006
+  # Put the desired pinch centre halfway between the recovered local support
+  # and visible top so the fingers enclose roughly 50% of the object.
   # tcp_link itself is at the two sharp fingertips, not at the pinch centre.
   target_enclosure_fraction: 0.50
   # Distance from the sharp fingertip TCP back to the effective finger-pad
@@ -168,6 +197,24 @@ ordinary_grasp:
   # successful fixture-referenced grasp both place the useful contact region
   # about 18 mm behind the tips.
   fingertip_to_pinch_center_m: 0.018
+  # The 18 mm value above is a maximum insertion, not an unconditional
+  # downward offset. Its support-normal projection is clamped automatically
+  # so a top-down grasp cannot drive the fingertips through the target's local
+  # bottom/support height. A tilted approach may insert farther because its
+  # downward projection is smaller.
+  minimum_fingertip_clearance_above_object_bottom_m: 0.002
+  # Approximate fallback for environments without the complete finger STL.
+  # The current planner has both finger meshes and therefore does not apply
+  # this span*sin(theta) correction a second time.
+  oblique_front_face_span_m: 0.040
+  # Do not add an empirical tilted-grasp descent. The exact front mesh and
+  # target-local support surface are the only vertical-clearance authorities.
+  oblique_additional_descent_gain: 0.0
+  oblique_additional_descent_maximum_m: 0.0
+  # Keep every retained front-finger mesh vertex above the target's local
+  # support (table, fixture or pedestal). This prevents an oblique pose from
+  # entering the support just to reach the nominal pinch centre.
+  minimum_front_mesh_clearance_from_target_bottom_m: 0.002
   planner_support_clearance_margin_m: 0.005
   # Keep zero unless a fixture-referenced TCP calibration establishes a
   # physical offset.  A manually demonstrated absolute base Z must not be

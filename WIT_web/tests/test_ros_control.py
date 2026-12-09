@@ -94,6 +94,20 @@ def test_authorized_motion_only_sends_on_explicit_call():
     assert [item["command"] for item in commands] == ["move"]
 
 
+def test_authorized_gripper_only_move_does_not_send_an_arm_target():
+    session, commands = owned_session(control_allowed=True, motion_blocked=False), []
+
+    async def send(command):
+        commands.append(command)
+
+    session._send = send
+    asyncio.run(session.move(session.session_id, None, .2, .02))
+    assert commands == [{
+        "command": "move", "positions": None,
+        "velocity_scaling": .2, "gripper_position": .02,
+    }]
+
+
 def test_terminal_demo_converts_web_authorization_to_internal_ros_lease():
     session = owned_session(control_allowed=True, motion_blocked=False)
     commands = []

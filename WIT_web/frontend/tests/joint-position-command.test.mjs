@@ -144,7 +144,49 @@ test('rad/deg conversion also applies to the gripper motor value', () => {
     assert.ok(Math.abs(ui.fromDisplayAngle(90) - Math.PI / 2) < 1e-9);
     assert.equal(ui.isFingerJointName('L_finger_joint'), true);
     assert.equal(ui.isFingerJointName('R_finger_joint'), true);
+    assert.equal(ui.isFingerJointName('finger_left'), true);
+    assert.equal(ui.isFingerJointName('finger_right'), true);
     assert.equal(ui.isGripperControlName('L_finger_joint'), true);
+});
+
+test('the canonical HT model exposes the virtual J7 gripper control while disconnected', () => {
+    const ui = new JointControlsUI({});
+    const htModel = { joints: new Map([
+        ['joint1', {}],
+        ['finger_left', { type: 'fixed' }],
+        ['finger_right', { type: 'fixed' }],
+        ['gripper_center_joint', { type: 'fixed' }],
+    ]) };
+    assert.equal(ui.hasGripperModel(htModel), true);
+    assert.deepEqual(ui.createGripperJoint({ min: 0, max: 2, currentValue: 0.75 }), {
+        name: 'gripper', type: 'prismatic', limits: { lower: 0, upper: 2 },
+        currentValue: 0.75, isVirtualGripper: true,
+    });
+});
+
+test('virtual J7 animates the canonical fixed HT fingers without accumulating offsets', () => {
+    const position = () => ({
+        x: 0.165, y: 0, z: 0,
+        set(x, y, z) { this.x = x; this.y = y; this.z = z; },
+    });
+    const left = { type: 'fixed', currentValue: 0, threeObject: { position: position(), userData: {} } };
+    const right = { type: 'fixed', currentValue: 0, threeObject: { position: position(), userData: {} } };
+    const model = {
+        joints: new Map([['finger_left', left], ['finger_right', right]]),
+        getJoint(name) { return this.joints.get(name); },
+        threeObject: { updateMatrixWorld() {} },
+    };
+    const ui = new JointControlsUI({});
+
+    ui.applyJointToModel(model, 'gripper', 2.0);
+    assert.equal(left.threeObject.position.y, 0.04);
+    assert.equal(right.threeObject.position.y, -0.04);
+    assert.equal(ui.getModelGripperAngle(model), 2.0);
+
+    ui.applyJointToModel(model, 'gripper', 1.0);
+    assert.equal(left.threeObject.position.y, 0.02);
+    assert.equal(right.threeObject.position.y, -0.02);
+    assert.equal(ui.getModelGripperAngle(model), 1.0);
 });
 
 test('offline joint editing stages the preview until Send Position', () => {

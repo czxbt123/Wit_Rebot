@@ -69,17 +69,15 @@ test('Vision panel lazy-loads the camera model and keeps preview independent fro
     assert.match(indexSource, /id="toggle-vision"[\s\S]*?data-i18n="visual"/);
 });
 
-test('Vision algorithm control exposes read-only YOLOE and GraspNet workflows', () => {
+test('Vision panel omits algorithm launch controls in favor of the Web terminal', () => {
     for (const id of ['vision-algorithm-mode', 'vision-target-class', 'vision-extra-classes',
         'vision-algorithm-start', 'vision-algorithm-stop', 'vision-algorithm-status']) {
-        assert.match(indexSource, new RegExp(`id="${id}"`));
+        assert.doesNotMatch(indexSource, new RegExp(`id="${id}"`));
     }
-    assert.match(indexSource, /value="detect"/);
-    assert.match(indexSource, /value="grasp"/);
-    assert.match(visionSource, /\/api\/vision\/algorithm\/start/);
-    assert.match(visionSource, /\/api\/vision\/algorithm\/stop/);
-    assert.match(visionSource, /\/api\/vision\/algorithm\/status/);
-    assert.doesNotMatch(visionSource, /observe_and_detect|\/api\/ros\/move|sendPosition/);
+    assert.doesNotMatch(indexSource, /visionAlgorithmControl|Algorithm control|算法控制/);
+    assert.doesNotMatch(visionSource, /\/api\/vision\/algorithm\//);
+    assert.match(indexSource, /id="toggle-terminal"/);
+    assert.match(indexSource, /id="vision-camera-image"/);
 });
 
 test('TCP free drag, axis translation, tool rotation and joint-ring rotation share one staged target path', () => {
@@ -178,6 +176,20 @@ test('authorized target sends exactly one request only when explicitly invoked',
     assert.equal(requests[0].path, '/api/ros/move');
     assert.deepEqual(requests[0].body.positions, [0,0,.5,0,0,0]);
     assert.equal(requests[0].body.velocity_scaling, .4);
+});
+
+test('a J7-only edit sends no J1-J6 trajectory', async () => {
+    const connection = readyConnection();
+    const requests = [];
+    connection.request = async (path, options) => {
+        requests.push({ path, body: JSON.parse(options.body) });
+        return { ...connection.rosStatus, executing: true };
+    };
+    await connection.moveRosJoints({}, .2, 1.0);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].path, '/api/ros/move');
+    assert.equal(requests[0].body.positions, null);
+    assert.equal(requests[0].body.gripper_position, .02);
 });
 
 test('live drag follow rate limits requests, keeps only the latest target, and stops explicitly', async () => {

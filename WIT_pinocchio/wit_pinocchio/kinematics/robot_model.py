@@ -9,6 +9,7 @@ from copy import deepcopy
 import os
 from pathlib import Path
 from typing import List, Tuple
+from xml.etree import ElementTree as ET
 
 import numpy as np
 import pinocchio as pin
@@ -88,6 +89,57 @@ def _resolve_urdf(urdf_path: str | None = None) -> Tuple[str, List[str]]:
 def load_robot_model(urdf_path: str | None = None) -> pin.Model:
     path, _ = _resolve_urdf(urdf_path)
     return pin.buildModelFromUrdf(path)
+
+
+def load_robot_geometry(model: pin.Model, urdf_path: str, geometry_type: pin.GeometryType) -> pin.GeometryModel:
+    """Apply the selected HT accessory meshes to the canonical six-axis model."""
+    path, package_dirs = _resolve_urdf(urdf_path)
+    urdf = Path(path).resolve()
+    config = urdf.with_name("Wit_Rebot_HT_accessories.yaml")
+    if urdf.name != "Wit_Rebot_HT.urdf" or not config.is_file():
+        return pin.buildGeomFromUrdf(model, path, geometry_type, package_dirs=package_dirs)
+
+    accessories = yaml.safe_load(config.read_text(encoding="utf-8"))
+    for name in ("camera", "finger_rings", "handle"):
+        if accessories[name]["enabled"] not in (0, 1):
+            raise ValueError(f"{name}.enabled 必须为 0 或 1")
+    camera = accessories["camera"]
+
+    robot = ET.parse(urdf).getroot()
+    camera_link = robot.find("./link[@name='camera_link']")
+    if camera["enabled"]:
+        payload = accessories["camera_profiles"][camera["model"]]
+        mesh_root = urdf.parent.parent / "meshes"
+        for mesh in camera_link.findall("collision/geometry/mesh"):
+            mesh.set("filename", str(mesh_root / payload["mesh"]))
+        for mesh in camera_link.findall("visual/geometry/mesh"):
+            mesh.set("filename", str(mesh_root / payload.get("visual_black_mesh", payload["mesh"])))
+        if silver_mesh := payload.get("visual_silver_mesh"):
+            visual = ET.SubElement(camera_link, "visual", name="camera_link_silver")
+            geometry = ET.SubElement(visual, "geometry")
+            ET.SubElement(geometry, "mesh", filename=str(mesh_root / silver_mesh))
+            ET.SubElement(visual, "material", name="wit_rebot_ht_silver")
+    else:
+        camera_link.clear()
+        camera_link.set("name", "camera_link")
+    selected = ["left_ring", "right_ring"] if accessories["finger_rings"]["enabled"] else []
+    if accessories["handle"]["enabled"]:
+        selected.append("handle")
+    if selected:
+        parts = accessories["parts"]
+        for name in selected:
+            part = parts[name]
+            parent = robot.find(f"./link[@name='{part['frame']}']")
+            filename = str(urdf.parent.parent / "meshes" / part["mesh"])
+            visual = ET.SubElement(parent, "visual", name=name)
+            ET.SubElement(ET.SubElement(visual, "geometry"), "mesh", filename=filename)
+            ET.SubElement(ET.SubElement(visual, "material", name="accessory_black"), "color",
+                          rgba="0.066667 0.074510 0.070588 1")
+            collision = ET.SubElement(parent, "collision", name=name)
+            ET.SubElement(ET.SubElement(collision, "geometry"), "mesh", filename=filename)
+    return pin.buildGeomFromUrdfString(
+        model, ET.tostring(robot, encoding="unicode"), geometry_type, package_dirs=package_dirs,
+    )
 
 
 def get_end_effector_frame() -> str:
