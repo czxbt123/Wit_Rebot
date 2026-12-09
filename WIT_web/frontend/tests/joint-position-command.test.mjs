@@ -1,0 +1,283 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import * as THREE from 'three';
+
+// Load command logic without initializing a renderer or a network connection.
+async function loadClass(path) {
+    const source = await readFile(new URL(path, import.meta.url), 'utf8');
+    return import(`data:text/javascript;base64,${Buffer.from(source.replace(/^import .*;?\r?\n/gm, '')).toString('base64')}`);
+}
+
+const { JointControlsUI } = await loadClass('../src/ui/JointControlsUI.js');
+const { RobotConnection } = await loadClass('../src/robot/RobotConnection.js');
+
+test('WebSocket telemetry publishes one complete state per message', () => {
+    const connection = new RobotConnection();
+    const states = [];
+    connection.onStateUpdate = state => states.push(state.positions);
+    connection.handleRuntimeMessage(JSON.stringify({ motor: { motor_id: 1, position: 0.25 } }));
+    connection.handleRuntimeMessage(JSON.stringify({ motors: [
+        { motor_id: 1, position: 0.5 }, { motor_id: 2, position: 0.75 },
+    ] }));
+    assert.deepEqual(states, [[0.25, 0, 0, 0, 0, 0], [0.5, 0.75, 0, 0, 0, 0]]);
+});
+
+test('the animation loop applies only the latest telemetry and discards it on disconnect', async () => {
+    const source = await readFile(new URL('../src/main.js', import.meta.url), 'utf8');
+    const appClass = source.slice(source.indexOf('class DigitalTwinApp'), source.indexOf('// Create and start application'));
+    const { DigitalTwinApp } = await import(`data:text/javascript;base64,${Buffer.from(
+        `const TEACHING_JOINTS = ${JSON.stringify(Array.from({ length: 6 }, (_, index) => `joint${index + 1}`))};\n` +
+        appClass + '\nexport { DigitalTwinApp };'
+    ).toString('base64')}`);
+    const connection = new RobotConnection();
+    connection.connected = true;
+    const applied = [];
+    const app = Object.assign(Object.create(DigitalTwinApp.prototype), {
+        isConnectedMode: true,
+        currentModel: {},
+        robotConnection: connection,
+        connectionUI: {},
+        robotStatusLog: { sampleHardware() {}, connectionChanged() {} },
+        jointControlsUI: {
+            updateFromRobotState: state => applied.push(state.positions[0]),
+            setConnectedMode() {},
+            setControlMode() {},
+        },
+        clearExternalWrench() {},
+    });
+    app.setupRobotConnectionCallbacks();
+    const send = position => connection.handleRuntimeMessage(JSON.stringify({ motor: { motor_id: 1, position } }));
+    send(0.25);
+    send(0.5);
+    assert.deepEqual(applied, []);
+    app.flushRobotState();
+    app.flushRobotState();
+    assert.deepEqual(applied, [0.5]);
+
+    send(0.75);
+    connection.connected = false;
+    app.connectionUI.onDisconnect();
+    connection.connected = true;
+    app.isConnectedMode = true;
+    app.flushRobotState();
+    assert.deepEqual(applied, [0.5]);
+    send(1);
+    app.flushRobotState();
+    assert.deepEqual(applied, [0.5, 1]);
+});
+
+test('Send Position sends edits only despite feedback drift, including repeated sends', () => {
+    const sent = [];
+    const connection = new RobotConnection();
+    connection.connected = true;
+    connection.socket = { emit: (event, data) => sent.push({ event, data }) };
+    const ui = new JointControlsUI({ currentModel: {}, redraw() {}, render() {} });
+    ui.robotConnection = connection;
+    ui.isConnectedMode = true;
+    ui.applyJointToModel = () => {};
+    const names = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6', 'gripper'];
+    const sliders = names.map((name, index) => ({
+        value: '0',
+        getAttribute: key => key === 'data-joint-index' ? String(index) : name,
+        closest: () => null,
+    }));
+    const originalDocument = globalThis.document;
+    globalThis.document = { querySelectorAll: () => sliders };
+    try {
+        ui.pendingJointValues.set(0, 0.4);
+        ui.updateFromRobotState({ positions: [0, 0.7, 1.23, 0, 0, 0], gripper_position: 0.2 });
+        assert.equal(sliders[2].value, 1.23);
+        ui.sendPendingJointPositions();
+        assert.deepEqual(sent.at(-1), {
+            event: 'move_all', data: { joint_positions: { 0: 0.4 }, velocity: 1.0 },
+        });
+        assert.equal(ui.pendingJointValues.size, 0);
+
+        ui.pendingJointValues.set(1, 0.8);
+        ui.updateFromRobotState({ positions: [0.4, 0.7, 1.27, 0, 0, 0], gripper_position: 0.3 });
+        ui.sendPendingJointPositions();
+        assert.deepEqual(sent.at(-1).data.joint_positions, { 1: 0.8 });
+
+        ui.pendingJointValues.set(2, 1.1);
+        ui.pendingJointValues.set(4, -0.2);
+        ui.pendingJointValues.set(6, 0.9);
+        ui.sendPendingJointPositions();
+        assert.deepEqual(sent.at(-1).data, {
+            joint_positions: { 2: 1.1, 4: -0.2 }, velocity: 1.0, gripper: 0.9,
+        });
+
+        ui.pendingJointValues.set(6, 0.5);
+        ui.sendPendingJointPositions();
+        assert.deepEqual(sent.at(-1).data, { joint_positions: {}, velocity: 1.0, gripper: 0.5 });
+        ui.sendPendingJointPositions();
+        assert.equal(sent.length, 4);
+    } finally {
+        globalThis.document = originalDocument;
+    }
+});
+
+test('arm targets are sent to the selected WIT motors', async () => {
+    const connection = new RobotConnection();
+    connection.motors.set(2, { motor_id: 2, enabled_hint: true, control_mode: 'pos_vel' });
+    const requests = [];
+    connection.request = async (path, options) => {
+        requests.push({ path, payload: JSON.parse(options.body) });
+        return { ok: true };
+    };
+
+    await connection.moveSelected({ joint_positions: { 1: 0.5 }, velocity: 0.3 });
+
+    assert.deepEqual(requests, [{
+        path: '/api/motors/2/move',
+        payload: {
+            mode: 'pos_vel', position: 0.5, velocity_limit: 0.3,
+            velocity: 0, kp: 0, kd: 0, torque: 0, safety_confirmed: true,
+        },
+    }]);
+});
+
+test('rad/deg conversion also applies to the gripper motor value', () => {
+    const ui = new JointControlsUI({});
+    ui.setAngleUnit('deg');
+    assert.ok(Math.abs(ui.toDisplayAngle(Math.PI / 2) - 90) < 1e-9);
+    assert.ok(Math.abs(ui.fromDisplayAngle(90) - Math.PI / 2) < 1e-9);
+    assert.equal(ui.isFingerJointName('L_finger_joint'), true);
+    assert.equal(ui.isFingerJointName('R_finger_joint'), true);
+    assert.equal(ui.isFingerJointName('finger_left'), true);
+    assert.equal(ui.isFingerJointName('finger_right'), true);
+    assert.equal(ui.isGripperControlName('L_finger_joint'), true);
+});
+
+test('the canonical HT model exposes the virtual J7 gripper control while disconnected', () => {
+    const ui = new JointControlsUI({});
+    const htModel = { joints: new Map([
+        ['joint1', {}],
+        ['finger_left', { type: 'fixed' }],
+        ['finger_right', { type: 'fixed' }],
+        ['gripper_center_joint', { type: 'fixed' }],
+    ]) };
+    assert.equal(ui.hasGripperModel(htModel), true);
+    assert.deepEqual(ui.createGripperJoint({ min: 0, max: 2, currentValue: 0.75 }), {
+        name: 'gripper', type: 'prismatic', limits: { lower: 0, upper: 2 },
+        currentValue: 0.75, isVirtualGripper: true,
+    });
+});
+
+test('virtual J7 animates the canonical fixed HT fingers without accumulating offsets', () => {
+    const position = () => ({
+        x: 0.165, y: 0, z: 0,
+        set(x, y, z) { this.x = x; this.y = y; this.z = z; },
+    });
+    const left = { type: 'fixed', currentValue: 0, threeObject: { position: position(), userData: {} } };
+    const right = { type: 'fixed', currentValue: 0, threeObject: { position: position(), userData: {} } };
+    const model = {
+        joints: new Map([['finger_left', left], ['finger_right', right]]),
+        getJoint(name) { return this.joints.get(name); },
+        threeObject: { updateMatrixWorld() {} },
+    };
+    const ui = new JointControlsUI({});
+
+    ui.applyJointToModel(model, 'gripper', 2.0);
+    assert.equal(left.threeObject.position.y, 0.04);
+    assert.equal(right.threeObject.position.y, -0.04);
+    assert.equal(ui.getModelGripperAngle(model), 2.0);
+
+    ui.applyJointToModel(model, 'gripper', 1.0);
+    assert.equal(left.threeObject.position.y, 0.02);
+    assert.equal(right.threeObject.position.y, -0.02);
+    assert.equal(ui.getModelGripperAngle(model), 1.0);
+});
+
+test('offline joint editing stages the preview until Send Position', () => {
+    const model = { joints: new Map([['joint2', { currentValue: 0 }]]) };
+    const sceneManager = { currentModel: model, redraw() {}, render() {} };
+    const ui = new JointControlsUI(sceneManager);
+    ui.jointIndexMap.set('joint2', 1);
+    let applied = false;
+    ui.applyJointToModel = () => { applied = true; };
+    let executed = null;
+    ui.animateModelToTargets = (_model, targets) => {
+        executed = targets;
+    };
+
+    assert.equal(ui.canEditJointInCurrentMode('joint2'), true);
+    ui.handleJointChange('joint2', 1.2, 1, model, { markPending: true });
+    assert.equal(applied, false);
+    assert.equal(ui.pendingJointValues.get(1), 1.2);
+
+    ui.sendPendingJointPositions();
+    assert.equal(executed.get('joint2'), 1.2);
+    assert.equal(ui.pendingJointValues.size, 0);
+
+    ui.isConnectedMode = true;
+    ui.controlMode = 'position';
+    assert.equal(ui.canEditJointInCurrentMode('joint2'), true);
+
+    ui.controlMode = 'impedance';
+    assert.equal(ui.canEditJointInCurrentMode('joint2'), false);
+});
+
+test('TCP preview stages all six arm joints and execution keeps the existing ROS safety gate', () => {
+    const joints = new Map(Array.from({ length: 6 }, (_, index) => [
+        `joint${index + 1}`, { currentValue: (index + 1) / 10 },
+    ]));
+    const ui = new JointControlsUI({ currentModel: { joints } });
+    ui.isConnectedMode = true;
+    ui.controlMode = 'position';
+    ui.robotConnection = { isConnected: () => true, canSendMotion: () => false };
+    const sliders = Array.from({ length: 6 }, (_, index) => ({
+        dataset: { joint: `joint${index + 1}`, jointIndex: String(index) },
+        value: '0',
+        closest: () => null,
+    }));
+    const originalDocument = globalThis.document;
+    globalThis.document = { querySelectorAll: () => sliders };
+    try {
+        for (let index = 0; index < 6; index++) ui.jointIndexMap.set(`joint${index + 1}`, index);
+        assert.equal(ui.stageArmTargetsFromModel({ joints }), true);
+        assert.equal(ui.pendingJointValues.size, 6);
+        assert.equal(ui.pendingJointValues.get(2), 0.3);
+        assert.equal(ui.canExecutePendingArm(), false, 'authorization gate must still reject execution');
+        ui.robotConnection.canSendMotion = () => true;
+        assert.equal(ui.canExecutePendingArm(), true);
+    } finally {
+        globalThis.document = originalDocument;
+    }
+});
+
+test('language defaults to English and can switch to Chinese', async () => {
+    const storage = new Map([['language', 'zh-CN']]);
+    const translated = {
+        tagName: 'SPAN',
+        textContent: '',
+        getAttribute: () => 'robotConnection',
+    };
+    const originalStorage = globalThis.localStorage;
+    const originalDocument = globalThis.document;
+    globalThis.localStorage = {
+        getItem: key => storage.get(key) ?? null,
+        setItem: (key, value) => storage.set(key, value),
+    };
+    globalThis.document = {
+        querySelectorAll: () => [translated],
+        documentElement: { lang: '' },
+    };
+    try {
+        const source = await readFile(new URL('../src/utils/i18n.js', import.meta.url), 'utf8');
+        const module = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}#language-test`);
+        assert.equal(module.i18n.getCurrentLanguage(), 'en-US');
+        assert.equal(storage.get('language'), 'en-US');
+        module.i18n.setLanguage('zh-CN');
+        assert.equal(translated.textContent, '机械臂连接');
+        assert.equal(module.i18n.t('roll'), '横滚');
+        assert.equal(module.i18n.t('links'), '连杆');
+        assert.equal(module.i18n.t('radian'), '弧度');
+        assert.equal(module.i18n.t('degree'), '角度');
+        assert.equal(module.i18n.format('connectedMode', { mode: '实时' }), '已连接（实时）');
+        assert.equal(storage.get('language'), 'zh-CN');
+    } finally {
+        globalThis.localStorage = originalStorage;
+        globalThis.document = originalDocument;
+    }
+});

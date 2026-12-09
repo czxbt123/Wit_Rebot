@@ -44,6 +44,7 @@ from wit_graspnet.geometry import (  # noqa: E402
     transform_grasp_array,
 )
 from wit_vision.grasping.ordinary_geometry import (  # noqa: E402
+    LocalSupportEstimate,
     TargetHeightBand,
     adaptive_fingertip_insertion,
     estimate_local_support_height,
@@ -62,6 +63,15 @@ def arguments() -> argparse.Namespace:
     )
     parser.add_argument("--camera-serial", help="Require this calibrated camera for live capture")
     parser.add_argument("--target-class", default="bottle")
+    parser.add_argument(
+        "--target-role",
+        choices=("grasp", "destination"),
+        default="grasp",
+        help=(
+            "grasp requires a dense local support layer; destination permits "
+            "an already fitted support-plane fallback for open containers"
+        ),
+    )
     parser.add_argument("--yolo-class", dest="yolo_classes", action="append")
     parser.add_argument("--yolo-device", help="Override the YOLO inference device, for example cpu")
     parser.add_argument("--input", type=Path, help="Use a saved RGB-D frame instead of the camera")
@@ -393,28 +403,46 @@ def main() -> int:
         upper_quantile=upper_quantile,
         minimum_span_m=minimum_span_m,
     )
-    local_support = estimate_local_support_height(
-        environment,
-        target_cloud,
-        plane.normal,
-        plane.offset,
-        target_band,
-        planar_search_radius_m=float(
-            ordinary_cfg.get("local_support_search_radius_m", 0.025)
-        ),
-        histogram_bin_m=float(
-            ordinary_cfg.get("local_support_histogram_bin_m", 0.002)
-        ),
-        plane_tolerance_m=float(
-            ordinary_cfg.get("local_support_plane_tolerance_m", 0.003)
-        ),
-        minimum_inliers=int(
-            ordinary_cfg.get("local_support_minimum_inliers", 80)
-        ),
-        minimum_object_height_m=float(
-            ordinary_cfg.get("minimum_estimated_object_height_m", 0.006)
-        ),
-    )
+    local_support_source = "near_target_dense_height_layer"
+    local_support_fallback_reason = None
+    try:
+        local_support = estimate_local_support_height(
+            environment,
+            target_cloud,
+            plane.normal,
+            plane.offset,
+            target_band,
+            planar_search_radius_m=float(
+                ordinary_cfg.get("local_support_search_radius_m", 0.025)
+            ),
+            histogram_bin_m=float(
+                ordinary_cfg.get("local_support_histogram_bin_m", 0.002)
+            ),
+            plane_tolerance_m=float(
+                ordinary_cfg.get("local_support_plane_tolerance_m", 0.003)
+            ),
+            minimum_inliers=int(
+                ordinary_cfg.get("local_support_minimum_inliers", 80)
+            ),
+            minimum_object_height_m=float(
+                ordinary_cfg.get("minimum_estimated_object_height_m", 0.006)
+            ),
+        )
+    except RuntimeError as error:
+        if args.target_role != "destination":
+            raise
+        # An open box masks the table under its footprint, so the generic
+        # grasp rule cannot see a dense support layer immediately below the
+        # target. The already validated RANSAC support plane remains suitable
+        # for destination geometry; box rim/bottom/size gates run afterwards.
+        local_support = LocalSupportEstimate(
+            height_m=0.0,
+            inlier_count=int(plane.inlier_count),
+            rmse_m=float(plane.rmse_m),
+            nearby_point_count=int(len(environment)),
+        )
+        local_support_source = "fitted_support_plane_destination_fallback"
+        local_support_fallback_reason = str(error)
     object_band = TargetHeightBand(local_support.height_m, target_band.top_m)
     desired_final_pinch_height_m = target_pinch_height(
         object_band,
@@ -535,7 +563,8 @@ def main() -> int:
     diagnostics["estimated_object_height_m"] = object_band.span_m
     diagnostics["visible_target_bottom_height_over_support_m"] = target_band.bottom_m
     diagnostics["visible_target_height_m"] = target_band.span_m
-    diagnostics["local_support_source"] = "near_target_dense_height_layer"
+    diagnostics["local_support_source"] = local_support_source
+    diagnostics["local_support_fallback_reason"] = local_support_fallback_reason
     diagnostics["local_support_inlier_count"] = local_support.inlier_count
     diagnostics["local_support_nearby_point_count"] = local_support.nearby_point_count
     diagnostics["local_support_rmse_m"] = local_support.rmse_m
@@ -587,6 +616,7 @@ def main() -> int:
     document = {
         "schema_version": 1,
         "model": "yoloe_support_plane_obb_no_graspnet",
+        "target_role": args.target_role,
         "source": source,
         "depth_points": int(len(scene_cloud)),
         "target": target,
@@ -595,7 +625,11 @@ def main() -> int:
             "depth_optical_frame": serializable_grasps(grasps_depth),
             "color_optical_frame": serializable_grasps(grasps_color),
         },
-        "safety": "candidate generation only; no robot command was issued",
+        "safety": (
+            "destination localization only; generated candidate must not be executed"
+            if args.target_role == "destination"
+            else "candidate generation only; no robot command was issued"
+        ),
     }
     output.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     cv2.imwrite(str(output.with_suffix(".target.png")), annotated)

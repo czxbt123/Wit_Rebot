@@ -2,8 +2,9 @@
 """用 Gemini Pro Plus 在观察位识别香蕉，以指尖 TCP 软夹取。"""
 
 import argparse
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -199,12 +200,21 @@ def _append_box_placement(plan_path, box_result_path, box_frame_path, hand_eye, 
         coordinates = planar @ axis
         spans.append(float(np.quantile(coordinates, 0.95) - np.quantile(coordinates, 0.05)))
     spans.sort()
-    minimum_span = float(placement_cfg["minimum_box_span_m"])
-    if spans[0] < minimum_span:
-        raise RuntimeError(
-            f"盒子短边仅 {spans[0]*1000:.1f} mm，低于安全门限 "
-            f"{minimum_span*1000:.1f} mm"
+    if len(spans) != 2 or not np.all(np.isfinite(spans)) or spans[0] <= 0.0:
+        raise RuntimeError("盒口平面尺寸无效，无法确定放置中心")
+    # Box size is not a placement gate. A small detected box is still a valid
+    # destination: use its measured bottom/rim centre and let IK, front-finger
+    # rim clearance and the complete path checks decide whether placement is
+    # safe. Retain the former 120 mm value only as a visible diagnostic.
+    span_warning_threshold = float(
+        placement_cfg.get(
+            "box_span_warning_m",
+            placement_cfg.get("minimum_box_span_m", 0.0),
         )
+    )
+    span_warning = bool(
+        span_warning_threshold > 0.0 and spans[0] < span_warning_threshold
+    )
 
     by_name = {item["name"]: item for item in plan["waypoints"]}
     lift = _matrix(by_name["lift"]["base_from_tcp"], "lift.base_from_tcp")
@@ -380,6 +390,8 @@ def _append_box_placement(plan_path, box_result_path, box_frame_path, hand_eye, 
         "support_normal_base": normal_base.tolist(),
         "estimated_box_height_m": box_height,
         "estimated_planar_spans_m": spans,
+        "box_span_warning": span_warning,
+        "box_span_warning_threshold_m": span_warning_threshold,
         "approach_above_rim_m": approach_clearance,
         "release_above_rim_m": release_clearance,
         "orientation_variant": placement_variant,
@@ -532,9 +544,15 @@ def main():
                 hand_eye,
                 settings,
             )
+            span_note = (
+                "小盒模式（尺寸不阻塞）｜"
+                if placement.get("box_span_warning")
+                else ""
+            )
             status(
                 "盒子放置路径完成｜盒口短边 "
                 f"{placement['estimated_planar_spans_m'][0] * 1000:.0f} mm｜"
+                f"{span_note}"
                 f"盒沿高度 {placement['estimated_box_height_m'] * 1000:.0f} mm｜"
                 "放置倾角 "
                 f"{placement['orientation_adjustment']['tilt_magnitude_deg']:.1f}°｜"
@@ -606,10 +624,17 @@ def main():
     status(
         "实机模式：清空路径并托住机械臂。相机就绪后自动到示教观察位；"
         + ("红色准星稳定后自动抓取。" if args.auto_confirm
-           else "红色准星出现后，按 Enter 抓香蕉，按 Esc 取消。")
+           else "红色准星出现后，在相机窗口或当前终端按 Enter 抓香蕉，"
+                "按 Esc 或在终端输入 q 取消。")
     )
     confirmed = directory / "confirmed_rgbd.npz"
     with view_log.open("w") as camera_log, (directory / "execution.log").open("w", buffering=1) as log:
+        web_ros_session = os.environ.get("WTZN_ROS_SESSION_ID", "").strip()
+        if web_ros_session and args.control_mode != "posvel":
+            raise RuntimeError(
+                "Motion Studio 网页终端只支持复用 ROS POS_VEL；"
+                "请使用 --control-mode posvel"
+            )
         viewer_command = [
             GRASP / "Wit_Rebot_run.sh",
             VISION / "yolo/tools/Wit_Rebot_banana_preview.py",
@@ -622,14 +647,42 @@ def main():
             viewer_command.extend(
                 ["--destination-class", settings["banana_to_box_demo"]["destination_class"]]
             )
-        viewer = subprocess.Popen(
-            viewer_command, cwd=ROOT, stdout=camera_log, stderr=camera_log
-        )
+        viewer = None
+        console = None
+        control_stack = ExitStack()
         try:
+            # Reserve the existing browser ROS lease first. The backend stops
+            # its normal camera preview before this process opens RGB-D, so the
+            # two camera owners never race. A standalone terminal keeps the
+            # original camera-first safety order.
+            if web_ros_session:
+                status("已接入 Motion Studio ROS/POS_VEL，会复用常驻 witd。")
+                with redirect_stdout(log):
+                    console = control_stack.enter_context(
+                        arm.grasp_control_session(
+                            args.control_mode,
+                            payload_path,
+                            directory=directory,
+                            timing=timing,
+                        )
+                    )
+            viewer = subprocess.Popen(
+                viewer_command, cwd=ROOT, stdout=camera_log, stderr=camera_log
+            )
             if not wait_frame(viewer, directory / "camera.ready", view_log, timeout=90):
                 status("已取消。")
                 return 0
-            with redirect_stdout(log), arm.grasp_console(args.control_mode, payload_path, timing=timing) as console:
+            if console is None:
+                with redirect_stdout(log):
+                    console = control_stack.enter_context(
+                        arm.grasp_control_session(
+                            args.control_mode,
+                            payload_path,
+                            directory=directory,
+                            timing=timing,
+                        )
+                    )
+            with redirect_stdout(log):
                 current = arm._read_console_joints(console)
                 if viewer.poll() is not None:
                     status("相机已关闭，本次取消。")
@@ -660,7 +713,8 @@ def main():
                 status(
                     "已到示教观察位。"
                     + ("等待稳定识别后自动抓取。" if args.auto_confirm
-                       else "确认红色准星对准香蕉后，在画面按 Enter 抓取。")
+                       else "确认红色准星对准香蕉后，在相机窗口或当前终端"
+                            "按 Enter 抓取。")
                 )
                 if not wait_frame(viewer, confirmed, view_log):
                     status("已取消，正在受控退出。")
@@ -677,6 +731,7 @@ def main():
                             GRASP / "Wit_Rebot_run.sh",
                             VISION / "yolo/tools/Wit_Rebot_ordinary_grasp.py",
                             "--target-class", destination_class,
+                            "--target-role", "destination",
                             "--simple-dm",
                             "--surface-height-fraction", "0.5",
                             "--target-enclosure-fraction", "0.5",
@@ -732,11 +787,15 @@ def main():
             return code
         finally:
             (directory / "preview.stop").touch()
-            try:
-                viewer.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                viewer.terminate()
-                viewer.wait()
+            if viewer is not None:
+                try:
+                    viewer.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    viewer.terminate()
+                    viewer.wait()
+            # Finish/cancel the Demo only after RGB-D released the device, so
+            # the backend can restore the ordinary Web camera preview.
+            control_stack.__exit__(*sys.exc_info())
 
 
 if __name__ == "__main__":

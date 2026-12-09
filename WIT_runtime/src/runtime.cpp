@@ -375,6 +375,27 @@ void RuntimeCore::deactivateAll() {
   }
 }
 
+void RuntimeCore::stopGravityControl() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  // The control loop takes this same lock. Disable gravity generation before
+  // touching the active group so no later cycle can recreate MIT commands
+  // after the drives have been stopped.
+  gravity_control_enabled_ = false;
+  disableActiveLocked();
+  latched_commands_.clear();
+  gravity_controller_.reset();
+  last_gravity_output_.reset();
+  gravity_motor_ids_.clear();
+  gravity_started_ = Clock::time_point{};
+  last_gravity_update_ = Clock::time_point{};
+  // Keep feedback_ intact: the ready-state polling loop refreshes it as
+  // disabled feedback, so ROS/Web monitoring remains available until the
+  // operator explicitly enables POS_VEL again.
+  if (isPoweredState(state_)) {
+    state_ = RuntimeState::ready;
+  }
+}
+
 void RuntimeCore::heartbeat(Clock::time_point now) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (isCommandingState(state_)) {
@@ -519,22 +540,6 @@ void RuntimeCore::setMotorZero(std::uint8_t motor_id) {
   hardware_->setZero(motor_id);
   hardware_->flushCommands();
   feedback_.erase(motor_id);
-}
-
-void RuntimeCore::setAllMotorZeros(
-    const std::vector<std::uint8_t>& motor_ids) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (state_ != RuntimeState::ready || !active_motors_.empty()) {
-    throw std::logic_error("all motors must be disabled before setting zero");
-  }
-  if (motor_ids.empty()) {
-    throw std::invalid_argument("all-motor zero requires at least one motor");
-  }
-  hardware_->setAllZeros(motor_ids);
-  hardware_->flushCommands();
-  for (const auto motor_id : motor_ids) {
-    feedback_.erase(motor_id);
-  }
 }
 
 void RuntimeCore::storeMotorParameters(std::uint8_t motor_id) {

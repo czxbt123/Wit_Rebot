@@ -320,3 +320,49 @@ def test_simple_dm_reachability_adjustment_uses_full_sweep_policy(
     assert statistics["accepted_orientations"][0]["safety_policy"] == (
         "full_robot_collision_sweep"
     )
+
+
+def test_complete_front_mesh_disables_duplicate_oblique_tcp_lowering(monkeypatch):
+    from WIT_vision.graspnet.tools import Wit_Rebot_grasp_plan_preview as planner
+
+    monkeypatch.setattr(
+        planner, "candidate_to_camera_tcp", lambda _: np.eye(4)
+    )
+    angle = np.deg2rad(20.0)
+    rotation = np.column_stack(
+        (
+            [np.sin(angle), 0.0, -np.cos(angle)],
+            [0.0, 1.0, 0.0],
+            [np.cos(angle), 0.0, np.sin(angle)],
+        )
+    )
+    document = {
+        "statistics": {
+            "pinch_center_depth_frame_m": [0.0, 0.0, 0.042],
+            "planned_pinch_height_over_support_m": 0.042,
+            "target_bottom_height_over_support_m": 0.030,
+            "target_local_support_height_over_plane_m": 0.030,
+            "requested_fingertip_insertion_m": 0.018,
+            "minimum_fingertip_normal_clearance_m": 0.005,
+            "oblique_front_face_span_m": 0.040,
+            "oblique_additional_descent_gain": 0.70,
+            "oblique_additional_descent_maximum_m": 0.007,
+            "minimum_front_mesh_clearance_from_target_bottom_m": 0.002,
+        },
+        "target": {"support_surface": {"offset": 0.0}},
+    }
+
+    _, diagnostics = planner._camera_tcp_for_orientation(
+        {},
+        rotation,
+        document,
+        np.eye(4),
+        np.array([0.0, 0.0, 1.0]),
+        0.005,
+        np.array([[0.0, 0.0, 0.0]]),
+    )
+
+    assert diagnostics["estimated_oblique_front_face_lowering_m"] > 0.013
+    assert diagnostics["oblique_front_face_lowering_m"] == pytest.approx(0.0)
+    assert diagnostics["oblique_additional_contact_descent_m"] == pytest.approx(0.0)
+    assert diagnostics["front_mesh_minimum_height_after_lift_m"] >= 0.032

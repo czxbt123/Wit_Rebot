@@ -7,7 +7,7 @@ from importlib.machinery import SourceFileLoader
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, OpaqueFunction, TimerAction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -144,13 +144,16 @@ def _launch_setup(context, *args, **kwargs):
         package="controller_manager",
         executable="ros2_control_node",
         output="screen",
-        # Deactivation deliberately waits for witd to return home and disable.
-        # Launch's five-second default can otherwise send SIGTERM halfway
-        # through a valid safe-home transaction (Gazebo commonly needs ~7 s).
-        sigterm_timeout="15",
         parameters=[
             moveit_config.robot_description,
             controller_config,
+            {
+                # Starting ROS/Web is read-only.  The Web enable operation is
+                # the only path that transitions this component to active.
+                "hardware_components_initial_state": {
+                    "inactive": ["WitRebotHTRuntimeSystem"]
+                }
+            },
         ],
         on_exit=_check_control_exit,
     )
@@ -181,14 +184,39 @@ def _launch_setup(context, *args, **kwargs):
         ),
     ]
 
-    def start_planning(event, context):
-        if context.is_shutdown:
-            return []
-        if event.returncode != 0:
-            raise RuntimeError(f"机械臂控制器启动失败（{event.returncode}），MoveIt 未启动")
-        return planning_nodes
+    inactive_controllers = TimerAction(
+        period=2.0,
+        actions=[
+            Node(
+                package="controller_manager",
+                executable="spawner",
+                output="screen",
+                arguments=[
+                    "arm_controller", "--inactive", "--controller-manager-timeout", "10"
+                ],
+            ),
+            Node(
+                package="controller_manager",
+                executable="spawner",
+                output="screen",
+                arguments=[
+                    "gripper_controller", "--inactive", "--controller-manager-timeout", "10"
+                ],
+            ),
+        ],
+    )
 
     return [
+        Node(
+            package="wit_runtime_ros2_control",
+            executable="witd_joint_state_publisher",
+            name="witd_joint_state_publisher",
+            output="screen",
+            parameters=[{
+                "host": mappings["runtime_host"],
+                "port": int(mappings["runtime_port"]),
+            }],
+        ),
         Node(
             package="tf2_ros",
             executable="static_transform_publisher",
@@ -201,14 +229,6 @@ def _launch_setup(context, *args, **kwargs):
             parameters=[moveit_config.robot_description],
         ),
         control_node,
-        Node(
-            package="controller_manager",
-            executable="spawner",
-            output="screen",
-            arguments=[
-                "joint_state_broadcaster", "arm_controller", "gripper_controller",
-                "--controller-manager-timeout", "10",
-            ],
-            on_exit=start_planning,
-        ),
+        inactive_controllers,
+        *planning_nodes,
     ]

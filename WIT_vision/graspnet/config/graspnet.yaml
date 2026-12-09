@@ -13,9 +13,10 @@ banana_demo:
 banana_to_box_demo:
   destination_class: box
   minimum_destination_score: 0.20
-  # Reject small/ambiguous containers before any motor command.  The span is
-  # estimated from the central 90% of the segmented box point cloud.
-  minimum_box_span_m: 0.12
+  # Keep the measured short span as an operator diagnostic only. Small boxes
+  # are allowed: placement is planned from the detected box-bottom/rim centre,
+  # while reachability, rim clearance and the full path checks remain binding.
+  box_span_warning_m: 0.12
   # Carry above the detected rim, lower to a release point above the rim, then
   # retreat to the same approach clearance.  The banana falls a short distance
   # into the box instead of pushing the fingers between cardboard walls.
@@ -125,7 +126,10 @@ support_surface:
 # the fingertip mesh, support plane and local point-cloud safety checks again.
 reachability_adjustment:
   enabled: true
-  maximum_tilt_deg: 45.0
+  # Larger automatic tilts previously produced a 15--21 mm downward
+  # correction at the banana. Prefer an explicit unreachable result over a
+  # 30--45 degree pose that has not been physically commissioned.
+  maximum_tilt_deg: 20.0
   tilt_step_deg: 10.0
   maximum_accepted_orientations: 24
 
@@ -199,23 +203,18 @@ ordinary_grasp:
   # bottom/support height. A tilted approach may insert farther because its
   # downward projection is smaller.
   minimum_fingertip_clearance_above_object_bottom_m: 0.002
-  # The HT finger has a finite front face. When the approach tilts by theta,
-  # lower the point-TCP by span*sin(theta) so the useful gripping face remains
-  # centred on the target. This is 0 for vertical grasps and about 6.95 mm at
-  # the currently selected 10-degree oblique pose.
+  # Approximate fallback for environments without the complete finger STL.
+  # The current planner has both finger meshes and therefore does not apply
+  # this span*sin(theta) correction a second time.
   oblique_front_face_span_m: 0.040
-  # Extra support-normal engagement for tilted grasps. It is exactly zero for
-  # a vertical approach, grows continuously with span*sin(tilt), and is capped
-  # at the 7 mm commissioning observation. The image-space target is unchanged.
-  oblique_additional_descent_gain: 0.70
-  oblique_additional_descent_maximum_m: 0.007
-  # HT vertical-pick contact calibration. The reviewed successful real-arm
-  # trace placed tcp_link 10.23 mm below the later conservative solution while
-  # X/Y tracking remained sub-millimetre. The symmetric change from +5 mm to
-  # -5 mm restores that measured Z without altering target X/Y, hand-eye or
-  # joint control. The value refers to the selected front STL envelope and is
-  # bounded again by the complete-mesh lift check in the planner.
-  minimum_front_mesh_clearance_from_target_bottom_m: -0.005
+  # Do not add an empirical tilted-grasp descent. The exact front mesh and
+  # target-local support surface are the only vertical-clearance authorities.
+  oblique_additional_descent_gain: 0.0
+  oblique_additional_descent_maximum_m: 0.0
+  # Keep every retained front-finger mesh vertex above the target's local
+  # support (table, fixture or pedestal). This prevents an oblique pose from
+  # entering the support just to reach the nominal pinch centre.
+  minimum_front_mesh_clearance_from_target_bottom_m: 0.002
   planner_support_clearance_margin_m: 0.005
   # Keep zero unless a fixture-referenced TCP calibration establishes a
   # physical offset.  A manually demonstrated absolute base Z must not be

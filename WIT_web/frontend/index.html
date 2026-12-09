@@ -1,0 +1,2074 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark light">
+    <title>WTZN Motion Studio</title>
+    <script>
+        (function() {
+            const theme = localStorage.getItem('theme') || 'light';
+            const bgColor = theme === 'dark' ? '#3d4853' : '#e8edf2';
+            document.write('<style>html,body{margin:0;padding:0;background-color:' + bgColor + ';}</style>');
+            if (document.documentElement) {
+                document.documentElement.setAttribute('data-theme', theme);
+            }
+        })();
+    </script>
+    <style>
+        :root {
+            --bg-primary: #202934;
+            --glass-bg: rgba(27, 36, 47, .97);
+            --glass-border: rgba(184, 203, 224, .19);
+            --glass-shadow: 0 10px 28px rgba(12, 18, 27, .26);
+            --panel-surface: #26313e;
+            --panel-control: #1c2530;
+            --panel-header: #202a36;
+            --text-primary: #f3f6fa;
+            --text-secondary: #d0dce8;
+            --text-tertiary: #a9bacd;
+            --accent: #286fc1;
+            --accent-hover: #3883d5;
+            --accent-secondary: rgba(72, 147, 233, .19);
+            --spring: cubic-bezier(0.4, 0, 0.2, 1);
+            --success: #34c759;
+            --danger: #ff8078;
+            --workspace-inset: 16px;
+            --workspace-top: 78px;
+            --telemetry-width: 290px;
+        }
+
+        [data-theme="light"] {
+            --bg-primary: #e8edf2;
+            --glass-bg: rgba(248, 250, 253, .98);
+            --glass-border: rgba(55, 76, 101, .22);
+            --glass-shadow: 0 10px 26px rgba(41, 62, 88, .17);
+            --panel-surface: #f1f5f9;
+            --panel-control: #fff;
+            --panel-header: #eaf0f6;
+            --text-primary: #192739;
+            --text-secondary: #344b63;
+            --text-tertiary: #4f647d;
+            --accent-secondary: rgba(40, 111, 193, .13);
+            --danger: #af2827;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: Inter, 'Noto Sans SC', system-ui, sans-serif;
+            overflow: hidden;
+            background: var(--bg-primary);
+            color: var(--text-primary);
+            -webkit-font-smoothing: antialiased;
+        }
+
+        #container { position: relative; width: 100vw; height: 100vh; }
+
+        #canvas-container {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            z-index: 1;
+            background: var(--bg-primary);
+        }
+
+        #canvas { width: 100%; height: 100%; display: block; }
+
+        /* Top control bar */
+        #top-control-bar {
+            position: absolute;
+            top: 12px;
+            left: var(--workspace-inset);
+            right: var(--workspace-inset);
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px 14px;
+            padding: 8px 10px;
+            background: var(--glass-bg);
+            border: 1px solid var(--glass-border);
+            border-radius: 10px;
+            box-shadow: var(--glass-shadow);
+            z-index: 10000;
+        }
+
+        .control-bar-section {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .workspace-identity {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .workspace-title {
+            padding-inline: 4px;
+            color: var(--text-primary);
+            font-size: 13px;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+
+        .workspace-preferences { margin-inline-start: auto; }
+        #top-control-bar :is(.tool-button, .control-button) {
+            min-height: 32px;
+            padding: 4px 9px;
+            font-size: 12px;
+            border-radius: 6px;
+        }
+
+        #top-control-bar :is(.tool-button, .control-button).active {
+            background: var(--accent-secondary);
+            border-color: var(--accent);
+            color: var(--text-primary);
+            box-shadow: none;
+        }
+
+        :is(button, input, select, summary):focus-visible {
+            outline: 2px solid var(--accent-hover);
+            outline-offset: 2px;
+        }
+
+        #fps-display {
+            flex: 0 0 auto;
+            min-width: 6ch;
+            padding: 0 6px;
+            color: var(--text-secondary);
+            font-size: 12px;
+            font-variant-numeric: tabular-nums;
+            text-align: center;
+            white-space: nowrap;
+        }
+
+        .tool-button, .control-button {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            padding: 5px 12px;
+            background: transparent;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            cursor: pointer;
+            transition: background-color 0.2s var(--spring), color 0.2s var(--spring), border-color 0.2s var(--spring), box-shadow 0.2s var(--spring);
+            transform: none;
+            color: var(--text-secondary);
+            font-size: 11px;
+            font-weight: 500;
+            white-space: nowrap;
+        }
+
+        .tool-button:hover, .control-button:hover {
+            background: rgba(255, 255, 255, 0.1);
+            color: var(--text-primary);
+            transform: none;
+        }
+
+        .tool-button:active, .control-button:active {
+            background: rgba(255, 255, 255, 0.16);
+            transform: none;
+        }
+
+        .tool-button.active, .control-button.active {
+            background: var(--accent);
+            color: white;
+            box-shadow: 0 2px 8px rgba(10, 132, 255, 0.3);
+        }
+
+        [data-theme="light"] .tool-button, [data-theme="light"] .control-button {
+            border: 1px solid rgba(0, 0, 0, 0.1);
+        }
+
+        [data-theme="light"] .tool-button:hover, [data-theme="light"] .control-button:hover {
+            background: rgba(0, 0, 0, 0.05);
+        }
+
+        .control-button.danger {
+            color: var(--danger);
+            border-color: rgba(255, 69, 58, 0.3);
+        }
+
+        .control-button.danger:hover {
+            background: rgba(255, 69, 58, 0.15);
+        }
+
+        .control-button.warning {
+            color: #ff9500;
+            border-color: rgba(255, 149, 0, 0.3);
+        }
+
+        .control-button.warning:hover {
+            background: rgba(255, 149, 0, 0.15);
+        }
+
+        button:hover,
+        button:active,
+        button:focus {
+            transform: none;
+        }
+
+        /* Connection indicator in top bar */
+        .status-dot-small {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            transition: all 0.3s;
+        }
+
+        .status-dot-small.connected {
+            background: var(--success);
+            box-shadow: 0 0 8px var(--success);
+        }
+
+        .status-dot-small.disconnected {
+            background: var(--text-tertiary);
+        }
+
+        /* Floating panels */
+        .floating-panel {
+            position: fixed;
+            background: var(--glass-bg);
+            border: 1px solid var(--glass-border);
+            border-radius: 10px;
+            box-shadow: var(--glass-shadow);
+            z-index: 50;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            min-width: min(260px, calc(100vw - 2 * var(--workspace-inset)));
+            max-width: calc(100vw - 2 * var(--workspace-inset));
+            max-height: calc(100dvh - var(--workspace-top) - var(--workspace-inset));
+        }
+
+        .floating-panel.hidden { display: none; }
+
+        #robot-log-panel {
+            --robot-log-height: calc(min(260px, 36vh) + 58px);
+            left: 50%;
+            bottom: var(--workspace-inset);
+            transform: translateX(-50%);
+            width: min(580px, calc(100% - 24px));
+            height: var(--robot-log-height);
+            min-width: min(280px, calc(100% - 24px));
+            max-width: calc(100% - 24px);
+            max-height: calc(100dvh - var(--workspace-top) - var(--workspace-inset));
+            animation: none;
+        }
+
+        #robot-log-panel .floating-panel-header {
+            cursor: move;
+            touch-action: none;
+        }
+
+        .robot-log-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        #toggle-robot-log-recording, #plot-robot-log-recording {
+            width: auto;
+            padding: 0 8px;
+            font-size: 12px;
+            white-space: nowrap;
+        }
+
+        .robot-log-file-status {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-height: 30px;
+            padding: 5px 14px;
+            border-bottom: 1px solid var(--glass-border);
+            color: var(--text-secondary);
+            font-size: 11px;
+        }
+
+        .robot-log-file-status span { flex: 1; overflow-wrap: anywhere; }
+        .robot-log-file-status a { color: var(--accent); }
+
+        .robot-log-resize {
+            position: absolute;
+            touch-action: none;
+        }
+
+        .robot-log-resize[data-edge="top"],
+        .robot-log-resize[data-edge="bottom"] {
+            left: 12px;
+            right: 24px;
+            height: 8px;
+            cursor: ns-resize;
+        }
+
+        .robot-log-resize[data-edge="top"] { top: 0; }
+        .robot-log-resize[data-edge="bottom"] { bottom: 0; }
+
+        .robot-log-resize[data-edge="left"],
+        .robot-log-resize[data-edge="right"] {
+            top: 12px;
+            bottom: 24px;
+            width: 8px;
+            cursor: ew-resize;
+        }
+
+        .robot-log-resize[data-edge="left"] { left: 0; }
+        .robot-log-resize[data-edge="right"] { right: 0; }
+
+        #robot-log-resize {
+            bottom: 2px;
+            right: 2px;
+            width: 24px;
+            height: 24px;
+            cursor: nwse-resize;
+            color: var(--text-secondary);
+        }
+
+        #robot-log-resize::after {
+            content: '';
+            position: absolute;
+            inset: auto 5px 5px auto;
+            width: 13px;
+            height: 13px;
+            background: repeating-linear-gradient(135deg, transparent 0 3px, currentColor 3px 4px);
+            clip-path: polygon(100% 0, 100% 100%, 0 100%);
+        }
+
+        #robot-log-content {
+            margin: 0;
+            padding: 12px 16px;
+            flex: 1;
+            min-height: 0;
+            overflow: auto;
+            overflow-anchor: none;
+            color: var(--text-primary);
+            font-size: 12px;
+            line-height: 1.5;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+
+        #robot-log-content > span {
+            display: block;
+        }
+
+        .floating-panel-header {
+            flex-shrink: 0;
+            min-height: 44px;
+            padding: 8px 12px;
+            background: var(--panel-header);
+            border-bottom: 1px solid var(--glass-border);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-weight: 600;
+            font-size: 13px;
+            color: var(--text-primary);
+            user-select: none;
+            cursor: move;
+            position: relative;
+        }
+
+        .floating-panel-header button {
+            width: 24px;
+            height: 24px;
+            border-radius: 6px;
+            border: none;
+            background: rgba(255, 255, 255, 0.06);
+            color: var(--text-secondary);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 14px;
+            transition: background-color 0.2s var(--spring), color 0.2s var(--spring);
+        }
+
+        .floating-panel-header button:hover {
+            background: rgba(255, 255, 255, 0.12);
+            color: var(--text-primary);
+        }
+
+        .panel-close-btn {
+            position: absolute !important;
+            top: 50%;
+            right: 14px;
+            transform: translateY(-50%);
+        }
+
+        .panel-close-btn:hover,
+        .panel-close-btn:active,
+        .panel-close-btn:focus {
+            transform: translateY(-50%);
+        }
+
+        .panel-close-btn:hover {
+            background: rgba(255, 100, 100, 0.15) !important;
+            color: #ff6b6b !important;
+        }
+
+        /* Joints panel header controls */
+        .joints-panel-controls {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-left: auto;
+            margin-right: 32px;
+        }
+
+        #unit-toggle {
+            display: flex;
+            background: rgba(255, 255, 255, 0.06);
+            border-radius: 6px;
+            overflow: hidden;
+        }
+
+        #unit-toggle button {
+            width: auto;
+            padding: 4px 10px;
+            font-size: 11px;
+            font-weight: 500;
+            border-radius: 0;
+            background: transparent;
+            color: var(--text-tertiary);
+            border: none;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        #unit-toggle button:hover {
+            color: var(--text-secondary);
+            background: rgba(255, 255, 255, 0.04);
+        }
+
+        #unit-toggle button.active {
+            background: var(--accent);
+            color: white;
+        }
+
+        #language-toggle {
+            display: flex;
+            align-items: center;
+            overflow: hidden;
+            border: 1px solid var(--glass-border);
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.04);
+        }
+
+        #language-toggle button {
+            min-height: 28px;
+            min-width: 32px;
+            padding: 5px 8px;
+            border: 0;
+            border-radius: 0;
+            background: transparent;
+            color: var(--text-secondary);
+            cursor: pointer;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        #language-toggle button:hover {
+            color: var(--text-primary);
+            background: rgba(255, 255, 255, 0.08);
+        }
+
+        #language-toggle button.active {
+            color: #fff;
+            background: var(--accent);
+            box-shadow: 0 2px 8px rgba(10, 132, 255, 0.3);
+        }
+
+        #language-toggle .language-separator {
+            color: var(--text-tertiary);
+            font-size: 12px;
+            pointer-events: none;
+        }
+
+        #reset-joints-btn {
+            width: auto !important;
+            padding: 4px 12px !important;
+            font-size: 11px;
+            font-weight: 500;
+            background: rgba(255, 255, 255, 0.06);
+            color: var(--text-secondary);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 6px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        #reset-joints-btn:hover {
+            background: rgba(255, 255, 255, 0.12);
+            color: var(--text-primary);
+            border-color: rgba(255, 255, 255, 0.2);
+        }
+
+        .floating-panel-content {
+            flex: 1;
+            overflow-y: auto;
+            padding: 12px;
+            min-height: 0;
+        }
+
+        .floating-panel-content::-webkit-scrollbar { width: 6px; }
+        .floating-panel-content::-webkit-scrollbar-track { background: transparent; }
+        .floating-panel-content::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.15);
+            border-radius: 6px;
+        }
+
+        /* Connection panel */
+        #floating-connection-panel {
+            top: var(--workspace-top);
+            left: var(--workspace-inset);
+            width: 310px;
+        }
+
+        .connection-status-section {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 16px;
+            padding: 12px;
+            background: rgba(255, 255, 255, 0.04);
+            border-radius: 12px;
+        }
+
+        .connection-status {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .status-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            transition: all 0.3s;
+        }
+
+        .status-dot.connected {
+            background: var(--success);
+            box-shadow: 0 0 10px var(--success);
+        }
+
+        .status-dot.disconnected {
+            background: var(--text-tertiary);
+        }
+
+        .status-text {
+            font-size: 13px;
+            font-weight: 500;
+        }
+
+        .connection-form {
+            margin-bottom: 12px;
+        }
+
+        .connection-form label {
+            display: block;
+            font-size: 11px;
+            color: var(--text-tertiary);
+            margin-bottom: 6px;
+        }
+
+        .connection-form input {
+            width: 100%;
+            padding: 10px 12px;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid var(--glass-border);
+            border-radius: 8px;
+            color: var(--text-primary);
+            font-size: 13px;
+            font-family: 'SF Mono', Monaco, monospace;
+        }
+
+        .connection-form input:focus {
+            outline: none;
+            border-color: var(--accent);
+        }
+
+        .connection-buttons {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 16px;
+        }
+
+        .connection-buttons button {
+            flex: 1;
+            padding: 10px 16px;
+            border-radius: 8px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .connection-buttons button.primary {
+            background: var(--accent);
+            color: white;
+            border: none;
+        }
+
+        .connection-buttons button.primary:hover:not(:disabled) {
+            background: var(--accent-hover);
+        }
+
+        .connection-buttons button:not(.primary) {
+            background: transparent;
+            color: var(--text-secondary);
+            border: 1px solid var(--glass-border);
+        }
+
+        .connection-buttons button:not(.primary):hover:not(:disabled) {
+            background: rgba(255, 255, 255, 0.1);
+        }
+
+        .connection-buttons button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .robot-info, .robot-controls {
+            padding: 12px;
+            background: rgba(255, 255, 255, 0.04);
+            border-radius: 12px;
+            margin-bottom: 12px;
+        }
+
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 8px;
+            font-size: 12px;
+        }
+
+        .info-row:last-child { margin-bottom: 0; }
+
+        .info-label { color: var(--text-tertiary); }
+        .info-value { color: var(--text-primary); font-weight: 500; }
+        .info-value.demo { color: #ff9f0a; }
+        .info-value.live { color: var(--success); }
+
+        .control-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+
+        .control-grid button {
+            padding: 10px 12px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid var(--glass-border);
+            color: var(--text-primary);
+        }
+
+        .control-grid button:hover {
+            background: rgba(255, 255, 255, 0.12);
+        }
+
+        .control-grid button.danger {
+            color: var(--danger);
+            border-color: rgba(255, 69, 58, 0.3);
+        }
+
+        .control-grid button.danger:hover {
+            background: rgba(255, 69, 58, 0.15);
+        }
+
+        .control-grid button.warning {
+            color: #ff9500;
+            border-color: rgba(255, 149, 0, 0.3);
+        }
+
+        .control-grid button.warning:hover {
+            background: rgba(255, 149, 0, 0.15);
+        }
+
+        .velocity-control label {
+            display: block;
+            font-size: 11px;
+            color: var(--text-tertiary);
+            margin-bottom: 6px;
+        }
+
+        .velocity-control input[type="range"] {
+            width: 100%;
+            height: 4px;
+            border-radius: 2px;
+            background: rgba(255, 255, 255, 0.1);
+            -webkit-appearance: none;
+        }
+
+        .velocity-control input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: var(--accent);
+            cursor: pointer;
+        }
+
+        /* Structure panel */
+        #floating-files-panel {
+            top: var(--workspace-top);
+            left: calc(var(--joint-panel-width, 320px) + 2 * var(--workspace-inset));
+            width: 280px;
+            height: 320px;
+        }
+
+        /* Official Panthera Host model graph, adapted to the Motion Studio shell. */
+        #floating-model-tree {
+            top: var(--workspace-top);
+            left: calc(var(--joint-panel-width, 320px) + 2 * var(--workspace-inset));
+            width: 360px;
+            height: 420px;
+        }
+
+        .model-graph-content {
+            flex: 1;
+            min-height: 0;
+            overflow: hidden;
+            position: relative;
+            padding: 12px;
+        }
+
+        #model-graph-svg {
+            width: 100%;
+            height: 100%;
+            background: transparent;
+            cursor: grab;
+        }
+
+        #model-graph-svg:active { cursor: grabbing; }
+
+        #graph-empty-state {
+            position: absolute;
+            inset: 50% auto auto 50%;
+            transform: translate(-50%, -50%);
+            color: var(--text-tertiary);
+            font-size: 12px;
+            text-align: center;
+        }
+
+        #graph-empty-state.hidden { display: none; }
+
+        /* FK (End Effector) panel */
+        #floating-fk-panel {
+            top: var(--workspace-top);
+            right: var(--workspace-inset);
+            width: var(--telemetry-width);
+        }
+
+        #floating-vision-panel {
+            top: var(--workspace-top);
+            right: var(--workspace-inset);
+            width: 390px;
+            min-width: 300px;
+            min-height: 300px;
+        }
+
+        .vision-content { display: flex; flex-direction: column; gap: 10px; }
+        .vision-model-toggle {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12px;
+        }
+        .vision-model-status, .vision-camera-status {
+            color: var(--text-tertiary);
+            font-size: 11px;
+        }
+        .vision-preview {
+            position: relative;
+            width: 100%;
+            aspect-ratio: 4 / 3;
+            overflow: hidden;
+            border: 1px solid var(--glass-border);
+            border-radius: 8px;
+            background: #0d1218;
+        }
+        .vision-preview img {
+            width: 100%;
+            height: 100%;
+            display: block;
+            object-fit: contain;
+        }
+        .vision-placeholder {
+            position: absolute;
+            inset: 0;
+            display: grid;
+            place-items: center;
+            padding: 20px;
+            color: var(--text-tertiary);
+            font-size: 12px;
+            text-align: center;
+        }
+        .vision-placeholder[hidden] { display: none; }
+        .vision-device-select {
+            width: 100%;
+            padding: 7px 9px;
+            color: var(--text-primary);
+            background: var(--glass-bg);
+            border: 1px solid var(--glass-border);
+            border-radius: 6px;
+        }
+        .vision-device-select[hidden] { display: none; }
+        .vision-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .vision-actions button { width: 100%; }
+        .fk-display {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+        }
+
+        .fk-reference-summary, .fk-pose-group, #tcp-execute-target {
+            grid-column: 1 / -1;
+        }
+        .fk-follow-toggle {
+            grid-column: 1 / -1;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12px;
+        }
+
+        .fk-reference-summary {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            padding: 8px;
+            border: 1px solid var(--glass-border);
+            border-radius: 6px;
+            color: var(--text-secondary);
+            font-size: 11px;
+        }
+
+        .fk-pose-group {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+        }
+
+        .fk-pose-group[hidden] { display: none; }
+        .fk-pose-group > .fk-section-title { grid-column: 1 / -1; min-height: 0; margin: 3px 0 0; }
+
+        .fk-section {
+            background: var(--panel-surface);
+            border: 1px solid var(--glass-border);
+            border-radius: 6px;
+            padding: 8px;
+        }
+
+        .fk-section-title {
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-secondary);
+            min-height: 2.6em;
+            margin-bottom: 4px;
+        }
+
+        .fk-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 4px 0;
+        }
+
+        .fk-label {
+            font-size: 12px;
+            color: var(--text-secondary);
+            font-weight: 500;
+        }
+
+        .fk-value {
+            font-size: 12px;
+            font-family: 'SF Mono', Monaco, 'Courier New', monospace;
+            font-variant-numeric: tabular-nums;
+            color: var(--text-primary);
+            font-weight: 500;
+        }
+
+        .fk-status {
+            grid-column: 1 / -1;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 8px;
+            background: rgba(255, 255, 255, 0.02);
+            border-radius: 6px;
+        }
+
+        .fk-status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--text-tertiary);
+        }
+
+        .fk-status-dot.connected {
+            background: #34c759;
+            box-shadow: 0 0 8px rgba(52, 199, 89, 0.5);
+        }
+
+        .fk-status-text {
+            font-size: 11px;
+            color: var(--text-secondary);
+        }
+
+        .fk-value.force-low { color: #34c759; }
+        .fk-value.force-med { color: #ff9500; }
+        .fk-value.force-high { color: #ff453a; }
+        .fk-value.torque-low { color: #5ac8fa; }
+        .fk-value.torque-med { color: #af52de; }
+        .fk-value.torque-high { color: #ff453a; }
+
+        .fk-magnitude {
+            border-top: 1px solid rgba(255, 255, 255, 0.06);
+            margin-top: 4px;
+            padding-top: 4px;
+        }
+
+        .fk-magnitude .fk-value {
+            font-weight: 600;
+        }
+
+        /* Joints panel */
+        #floating-joints-panel {
+            top: var(--workspace-top);
+            left: var(--workspace-inset);
+            width: var(--joint-panel-width, 320px);
+            max-height: calc(100dvh - var(--workspace-top) - 110px);
+        }
+
+        #floating-joints-panel .floating-panel-content {
+            position: relative;
+        }
+
+        #floating-joints-panel.position-mode-locked #joint-controls {
+            opacity: 0.38;
+            filter: grayscale(1);
+            pointer-events: none;
+            user-select: none;
+        }
+
+        #floating-joints-panel.position-mode-locked .floating-panel-content::after {
+            content: attr(data-lock-message);
+            position: absolute;
+            inset: 0;
+            z-index: 5;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+            background: rgba(120, 120, 120, 0.28);
+            color: rgba(255, 255, 255, 0.82);
+            font-size: 12px;
+            font-weight: 600;
+            text-align: center;
+            backdrop-filter: grayscale(1) blur(1px);
+            -webkit-backdrop-filter: grayscale(1) blur(1px);
+            pointer-events: all;
+        }
+
+        [data-theme="light"] #floating-joints-panel.position-mode-locked .floating-panel-content::after {
+            background: rgba(180, 180, 180, 0.36);
+            color: rgba(29, 29, 31, 0.72);
+        }
+
+        #scene-joint-controls {
+            padding: 10px 12px;
+            margin-bottom: 10px;
+            background: var(--accent-secondary);
+            color: var(--text-primary);
+            border-radius: 8px;
+            font-size: 12px;
+        }
+
+        #scene-joint-readout {
+            font-variant-numeric: tabular-nums;
+            white-space: pre-line;
+            overflow-wrap: anywhere;
+        }
+
+        .scene-joint-actions { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+        #tcp-gizmo-options:not([hidden]) {
+            position: absolute; top: 9px; left: 9px; max-width: calc(100% - 18px);
+            display: flex; align-items: center; gap: 8px; padding: 5px 8px;
+            white-space: nowrap; overflow-x: auto;
+            border: 1px solid #587289; border-radius: 6px; background: #132331; color: #f3f8ff;
+        }
+        #tcp-gizmo-options [hidden] { display: none; }
+        #tcp-gizmo-options > * { flex: none; }
+        #gizmo-current-joint, #gizmo-title { font-size: 12px; font-variant-numeric: tabular-nums; }
+        :is(#gizmo-snap-label, #gizmo-all-rings-label):not([hidden]) {
+            display: inline-flex; align-items: center; gap: 4px; font-size: 12px;
+        }
+        #tcp-gizmo-options select { color-scheme: dark; color: #f3f8ff; background: #203447; }
+        #tcp-gizmo-status { font-size: 12px; }
+        #tcp-debug-readout { font-size: 12px; font-variant-numeric: tabular-nums; }
+        :is(#tcp-gizmo-status[data-status], #scene-joint-hint[data-i18n]):is(
+            [data-status="gizmoCollision"], [data-status="gizmoLimit"], [data-status="gizmoUnreachable"],
+            [data-status="tcpIkNotConverged"],
+            [data-i18n="gizmoCollision"], [data-i18n="gizmoLimit"], [data-i18n="gizmoUnreachable"]) {
+            color: #e67c5c;
+        }
+        #scene-tcp-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+        .scene-joint-readonly { display: none; margin-top: 6px; }
+        #scene-joint-controls[data-connected="true"] .scene-joint-actions { display: none; }
+        #scene-joint-controls[data-connected="true"] #scene-tcp-actions { display: none; }
+        #scene-joint-controls[data-connected="true"] .scene-joint-readonly { display: block; }
+
+        #joint-controls {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .joint-control {
+            padding: 8px;
+            background: var(--panel-surface);
+            border: 1px solid var(--glass-border);
+            border-radius: 6px;
+        }
+
+        .joint-control.connected-mode {
+            border-color: rgba(52, 199, 89, 0.3);
+        }
+
+        #floating-joints-panel.gripper-only-mode .joint-control.joint-control-locked {
+            opacity: 0.35;
+            filter: grayscale(1);
+            pointer-events: none;
+            user-select: none;
+        }
+
+        #floating-joints-panel.gripper-only-mode .joint-control.gripper-control {
+            opacity: 1;
+            filter: none;
+            pointer-events: auto;
+        }
+
+        .joint-send-control {
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            padding: 8px 10px 10px;
+            background: var(--panel-control);
+            border: 1px solid var(--glass-border);
+            border-radius: 6px;
+        }
+
+        [data-theme="light"] .joint-send-control {
+            background: rgba(255, 255, 255, 0.9);
+            border-color: rgba(0, 0, 0, 0.1);
+        }
+
+        .joint-velocity-control {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .joint-velocity-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .joint-velocity-label {
+            color: var(--text-tertiary);
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0;
+            text-transform: uppercase;
+        }
+
+        .joint-speed-readout {
+            padding: 5px 0 0;
+            border-top: 1px solid var(--glass-border);
+        }
+
+        .joint-speed-value {
+            color: var(--text-secondary);
+            font-size: 11px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
+        .joint-velocity-value {
+            width: 44px;
+            padding: 2px 6px;
+            color: var(--text-secondary);
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 4px;
+            font-size: 10px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            text-align: right;
+        }
+
+        .joint-velocity-value::-webkit-outer-spin-button,
+        .joint-velocity-value::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+
+        .joint-velocity-value[type=number] {
+            -moz-appearance: textfield;
+            appearance: textfield;
+        }
+
+        .joint-velocity-value:focus {
+            outline: none;
+            border-color: rgba(255, 255, 255, 0.32);
+            background: rgba(255, 255, 255, 0.07);
+            color: var(--text-primary);
+        }
+
+        .joint-velocity-value:hover {
+            background: rgba(255, 255, 255, 0.06);
+            border-color: rgba(255, 255, 255, 0.2);
+        }
+
+        .joint-velocity-slider {
+            width: 100%;
+            height: 16px;
+            -webkit-appearance: none;
+            appearance: none;
+            background: transparent;
+            cursor: pointer;
+        }
+
+        .joint-velocity-slider::-webkit-slider-runnable-track {
+            height: 3px;
+            background: rgba(255, 255, 255, 0.18);
+            border-radius: 0;
+        }
+
+        .joint-velocity-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 8px;
+            height: 16px;
+            margin-top: -6px;
+            background: var(--text-primary);
+            border: 1px solid rgba(255, 255, 255, 0.55);
+            border-radius: 2px;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+            cursor: ew-resize;
+        }
+
+        .joint-velocity-slider::-moz-range-track {
+            height: 3px;
+            background: rgba(255, 255, 255, 0.18);
+            border-radius: 0;
+        }
+
+        .joint-velocity-slider::-moz-range-thumb {
+            width: 8px;
+            height: 16px;
+            background: var(--text-primary);
+            border: 1px solid rgba(255, 255, 255, 0.55);
+            border-radius: 2px;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+            cursor: ew-resize;
+        }
+
+        .joint-velocity-slider:focus {
+            outline: none;
+        }
+
+        .joint-velocity-slider:focus::-webkit-slider-thumb {
+            box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.14), 0 1px 4px rgba(0, 0, 0, 0.22);
+        }
+
+        .joint-velocity-slider:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .joint-send-button {
+            width: 100%;
+            padding: 8px 10px;
+            background: transparent !important;
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 600;
+            transform: none;
+            box-shadow: none;
+        }
+
+        .joint-send-button:hover {
+            transform: none;
+            background: rgba(255, 255, 255, 0.1) !important;
+        }
+
+        .joint-send-button.active {
+            transform: none;
+            background: var(--accent) !important;
+            color: white;
+        }
+
+        .joint-send-button.active:hover {
+            transform: none;
+            background: var(--accent-hover) !important;
+        }
+
+        .joint-send-button:active {
+            transform: none;
+            background: rgba(10, 132, 255, 0.72) !important;
+        }
+
+        .joint-send-button:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+            transform: none;
+            background: transparent !important;
+        }
+
+        .joint-send-button:disabled:hover {
+            background: transparent !important;
+            border-color: rgba(255, 255, 255, 0.18);
+            color: var(--text-secondary);
+        }
+
+        .joint-drag-preview {
+            position: fixed;
+            z-index: 500;
+            width: 292px;
+            height: 248px;
+            padding: 14px 16px;
+            transform: translate(0, -50%);
+            opacity: 0;
+            pointer-events: none;
+            background: rgba(20, 20, 20, 0.72);
+            backdrop-filter: blur(18px) saturate(150%);
+            -webkit-backdrop-filter: blur(18px) saturate(150%);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 8px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+            transition: opacity 0.18s var(--spring);
+        }
+
+        .joint-drag-preview.visible {
+            opacity: 1;
+        }
+
+        .joint-drag-preview.hidden {
+            display: none;
+        }
+
+        .joint-drag-preview-canvas {
+            display: block;
+            width: 260px;
+            height: 220px;
+            border-radius: 6px;
+        }
+
+        [data-theme="light"] .joint-drag-preview {
+            background: rgba(255, 255, 255, 0.92);
+            border-color: rgba(0, 0, 0, 0.12);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+        }
+
+        .joint-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+
+        .joint-name {
+            font-weight: 600;
+            font-size: 13px;
+            color: var(--text-primary);
+        }
+
+        .joint-slider-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .joint-limit-min {
+            font-size: 10px;
+            color: var(--text-tertiary);
+            width: 38px;
+            text-align: right;
+            flex-shrink: 0;
+            font-variant-numeric: tabular-nums;
+            padding: 2px 4px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 4px;
+            transition: all 0.2s;
+            cursor: pointer;
+        }
+
+        .joint-limit-max {
+            font-size: 10px;
+            color: var(--text-tertiary);
+            width: 38px;
+            text-align: left;
+            flex-shrink: 0;
+            font-variant-numeric: tabular-nums;
+            padding: 2px 4px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 4px;
+            transition: all 0.2s;
+            cursor: pointer;
+        }
+
+        .joint-limit-min:hover, .joint-limit-max:hover {
+            background: rgba(255, 255, 255, 0.06);
+            border-color: rgba(255, 255, 255, 0.18);
+        }
+
+        .joint-limit-min:focus, .joint-limit-max:focus {
+            outline: none;
+            border-color: var(--accent);
+            background: rgba(255, 255, 255, 0.08);
+            color: var(--text-primary);
+        }
+
+        .joint-limit-min::-webkit-outer-spin-button,
+        .joint-limit-min::-webkit-inner-spin-button,
+        .joint-limit-max::-webkit-outer-spin-button,
+        .joint-limit-max::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+
+        .joint-limit-min[type=number],
+        .joint-limit-max[type=number] {
+            -moz-appearance: textfield;
+            appearance: textfield;
+        }
+
+        .joint-slider-container {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .joint-slider {
+            width: 100%;
+            height: 20px;
+            -webkit-appearance: none;
+            background: transparent;
+        }
+
+        .joint-slider::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 2px;
+        }
+
+        .joint-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: white;
+            border: 2px solid var(--accent);
+            margin-top: -6px;
+            cursor: grab;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+        }
+
+        .joint-slider:active::-webkit-slider-thumb {
+            cursor: grabbing;
+        }
+
+        .joint-value-input-container {
+            display: flex;
+            align-items: center;
+            gap: 3px;
+            flex-shrink: 0;
+            margin-left: 4px;
+        }
+
+        .joint-value-input {
+            width: 42px;
+            padding: 2px 4px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            border-radius: 6px;
+            color: var(--text-primary);
+            font-size: 10px;
+            font-variant-numeric: tabular-nums;
+            transition: all 0.2s;
+            text-align: right;
+            font-weight: 500;
+        }
+
+        .joint-value-input::-webkit-outer-spin-button,
+        .joint-value-input::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+
+        .joint-value-input[type=number] {
+            -moz-appearance: textfield;
+            appearance: textfield;
+        }
+
+        .joint-value-input:focus {
+            outline: none;
+            border-color: var(--accent);
+            background: rgba(255, 255, 255, 0.08);
+        }
+
+        .joint-value-input:hover {
+            background: rgba(255, 255, 255, 0.06);
+            border-color: rgba(255, 255, 255, 0.2);
+        }
+
+        .joint-value-unit {
+            font-size: 9px;
+            color: var(--text-tertiary);
+            min-width: 18px;
+        }
+
+        /* Drop zone */
+        #drop-zone {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            border: 2px dashed transparent;
+            background: rgba(0, 0, 0, 0);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+            pointer-events: none;
+        }
+
+        #drop-zone.drag-over {
+            display: flex;
+            border-color: var(--accent);
+            background: var(--accent-secondary);
+            backdrop-filter: blur(20px);
+            pointer-events: all;
+        }
+
+        #drop-text {
+            text-align: center;
+            color: var(--text-secondary);
+            font-size: 15px;
+        }
+
+        #drop-text strong {
+            color: var(--accent);
+            font-size: 17px;
+            display: block;
+            margin-bottom: 8px;
+        }
+
+        /* Hover info */
+        #hover-info {
+            position: fixed;
+            bottom: 70px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 12px 16px;
+            background: var(--glass-bg);
+            backdrop-filter: blur(20px);
+            border: 0.5px solid var(--glass-border);
+            border-radius: 16px;
+            font-size: 12px;
+            color: var(--text-secondary);
+            opacity: 0;
+            visibility: hidden;
+            transition: all 0.3s;
+            pointer-events: none;
+            z-index: 60;
+        }
+
+        #hover-info.visible {
+            opacity: 1;
+            visibility: visible;
+        }
+
+        #hover-link-name {
+            font-weight: 600;
+            font-size: 13px;
+            color: var(--accent);
+            margin-bottom: 4px;
+        }
+
+        /* Empty state */
+        .empty-state {
+            color: var(--text-tertiary);
+            text-align: center;
+            padding: 24px;
+            font-size: 12px;
+        }
+
+        /* Error toast */
+        .error-toast {
+            position: fixed;
+            bottom: 100px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 12px 20px;
+            background: rgba(255, 69, 58, 0.9);
+            color: white;
+            border-radius: 8px;
+            font-size: 13px;
+            z-index: 1000;
+            animation: slideUp 0.3s var(--spring);
+        }
+
+        .error-toast.fade-out {
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+
+        @keyframes slideUp {
+            from { transform: translateX(-50%) translateY(20px); opacity: 0; }
+            to { transform: translateX(-50%) translateY(0); opacity: 1; }
+        }
+
+        /* File tree styles */
+        .file-tree { font-size: 13px; }
+
+        .tree-item {
+            padding: 4px 8px;
+            cursor: pointer;
+            border-radius: 6px;
+            color: var(--text-primary);
+        }
+
+        .tree-item:hover {
+            background: rgba(255, 255, 255, 0.06);
+        }
+
+        .tree-item.selected {
+            background: rgba(0, 122, 255, 0.2);
+        }
+
+        .tree-item-header {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .tree-item .icon { font-size: 14px; }
+        .tree-item .name { flex: 1; }
+
+        /* Joint controls connected mode indicator */
+        #joint-controls.connected-mode .joint-slider::-webkit-slider-thumb {
+            border-color: var(--success);
+            box-shadow: 0 0 8px rgba(52, 199, 89, 0.4);
+        }
+
+        /* Status info display */
+        #status-info {
+            position: fixed;
+            bottom: var(--workspace-inset);
+            left: var(--workspace-inset);
+            max-width: calc(100vw - 2 * var(--workspace-inset));
+            padding: 7px 10px;
+            background: var(--glass-bg);
+            border: 1px solid var(--glass-border);
+            border-radius: 7px;
+            font-size: 11px;
+            color: var(--text-secondary);
+            z-index: 50;
+            line-height: 1.6;
+        }
+
+        #status-info strong { color: var(--text-primary); }
+
+        #floating-connection-panel :is(.connection-status, #witd-address),
+        #floating-joints-panel #scene-joint-controls {
+            background-color: var(--panel-surface);
+        }
+
+        @media (max-width: 1100px) {
+            :root {
+                --workspace-inset: 12px;
+                --joint-panel-width: 290px;
+                --telemetry-width: 266px;
+            }
+        }
+
+        @media (max-width: 700px) {
+            :root { --workspace-inset: 8px; }
+            #top-control-bar { top: 8px; padding: 6px; gap: 5px; }
+            #top-control-bar :is(.tool-button, .control-button) { padding-inline: 6px; font-size: 11px; }
+            .workspace-title { font-size: 12px; }
+            .workspace-preferences { margin-inline-start: 0; }
+            #floating-files-panel { left: var(--workspace-inset); }
+            #floating-joints-panel { max-height: calc(100dvh - var(--workspace-top) - 16px); }
+            #status-info { font-size: 10px; }
+        }
+
+        @media (max-height: 650px) {
+            #floating-joints-panel { max-height: calc(100dvh - var(--workspace-top) - var(--workspace-inset)); }
+        }
+    </style>
+    <link rel="stylesheet" href="./src/styles/workspace.css">
+</head>
+<body>
+    <div id="container">
+        <div id="canvas-container">
+            <div id="top-control-bar">
+                <div class="workspace-identity" id="workspace-connection">
+                    <span class="workspace-logo" aria-hidden="true"></span>
+                    <span class="workspace-title" data-i18n="workspaceTitle">WTZN Motion Studio</span>
+                </div>
+
+                <div class="control-bar-section">
+                    <button class="tool-button active" id="toggle-joints-panel">
+                        <span data-i18n="joints">Joints</span>
+                    </button>
+                    <button type="button" class="tool-button" id="toggle-tcp-control"
+                        aria-controls="floating-fk-panel" aria-expanded="false" aria-pressed="false" disabled>
+                        <span data-i18n="tcpControl">TCP Control</span>
+                    </button>
+                    <button type="button" class="tool-button" id="toggle-vision" aria-controls="floating-vision-panel" aria-expanded="false">
+                        <span data-i18n="visual">Visual</span>
+                    </button>
+                    <button type="button" class="tool-button" id="toggle-teaching" aria-controls="floating-teaching-panel" aria-expanded="false">
+                        <span data-i18n="teaching">Teaching</span>
+                    </button>
+                    <button type="button" class="tool-button" id="toggle-terminal" aria-controls="floating-terminal-panel" aria-expanded="false">
+                        <span>终端</span>
+                    </button>
+                </div>
+
+                <div class="control-bar-section">
+                    <!-- Visual visibility switch is intentionally hidden in Motion Studio.
+                    <button class="control-button active" id="show-visual" data-checked="true">
+                        <span data-i18n="visual">Visual</span>
+                    </button>
+                    -->
+                    <button class="control-button active" id="toggle-shadow" data-checked="true">
+                        <span data-i18n="shadow">Shadow</span>
+                    </button>
+                </div>
+
+                <div class="control-bar-section">
+                    <button class="tool-button" id="toggle-files-panel">
+                        <span data-i18n="structure">Structure</span>
+                    </button>
+                    <!-- Model Tree entry is intentionally hidden in Motion Studio.
+                    <button class="tool-button" id="toggle-model-tree">
+                        <span data-i18n="modelStructure">Model Tree</span>
+                    </button>
+                    -->
+                    <button type="button" class="tool-button" id="toggle-robot-log" aria-controls="robot-log-panel" aria-expanded="false">
+                        <span data-i18n="robotStatusLog">Status Log</span>
+                    </button>
+                </div>
+
+                <div class="control-bar-section workspace-preferences">
+                    <button class="tool-button" id="theme-toggle">
+                        <span class="tool-button-icon">🌙</span>
+                    </button>
+                    <div id="language-toggle" role="group" aria-label="Language">
+                        <button type="button" class="active" data-language="en-US" aria-pressed="true">EN</button>
+                        <span class="language-separator" aria-hidden="true">/</span>
+                        <button type="button" data-language="zh-CN" aria-pressed="false">中</button>
+                    </div>
+                </div>
+            </div>
+
+
+
+            <div id="workspace-grid" data-bottom-dock-mode="full">
+                <nav class="workspace-rail" aria-label="Workspace">
+                    <button type="button" data-open-tool="connection-indicator"><span aria-hidden="true">↔</span><span class="workspace-sr-only" data-i18n="robotConnection">Robot Connection</span></button>
+                    <button type="button" data-open-tool="toggle-joints-panel"><span aria-hidden="true">☷</span><span class="workspace-sr-only" data-i18n="joints">Joints</span></button>
+                    <button type="button" data-open-tool="toggle-tcp-control"><span aria-hidden="true">⌖</span><span class="workspace-sr-only" data-i18n="tcpControl">TCP Control</span></button>
+                    <button type="button" data-open-tool="toggle-files-panel"><span aria-hidden="true">⌘</span><span class="workspace-sr-only" data-i18n="structure">Structure</span></button>
+                    <button type="button" data-open-tool="toggle-terminal"><span aria-hidden="true">&gt;_</span><span class="workspace-sr-only">终端</span></button>
+                    <!-- Model Tree rail shortcut is hidden with the top-level entry.
+                    <button type="button" data-open-tool="toggle-model-tree"><span aria-hidden="true">◇</span><span class="workspace-sr-only" data-i18n="modelStructure">Model Tree</span></button>
+                    -->
+                    <button type="button" data-open-tool="toggle-robot-log"><span aria-hidden="true">≡</span><span class="workspace-sr-only" data-i18n="robotStatusLog">Status Log</span></button>
+                </nav>
+            <aside id="workspace-left" data-panel-dock="left">
+            <!-- Joints Panel -->
+            <div id="floating-joints-panel" class="floating-panel">
+                <div class="floating-panel-header">
+                    <span data-i18n="jointControl">Joint Controls</span>
+                    <div class="joints-panel-controls">
+                        <div id="unit-toggle">
+                            <button id="unit-rad" class="active" data-unit="rad" data-i18n="radian">rad</button>
+                            <button id="unit-deg" data-unit="deg" data-i18n="degree">deg</button>
+                        </div>
+                        <button id="reset-joints-btn" data-i18n="reset">Reset</button>
+                    </div>
+                    <button class="panel-close-btn" data-panel="floating-joints-panel">×</button>
+                </div>
+                <div class="floating-panel-content">
+                    <div id="joint-frame-dock">
+                    <div id="scene-joint-controls" hidden>
+                        <div id="scene-joint-readout"></div>
+                        <div class="scene-joint-actions">
+                            <button type="button" class="tool-button" data-joint-step="-1" aria-label="Decrease joint value / 减小关节值">−</button>
+                            <button type="button" class="tool-button" data-joint-step="1" aria-label="Increase joint value / 增大关节值">+</button>
+                            <span id="scene-joint-hint" data-i18n="sceneJointKeys">Use arrow keys or drag in the scene</span>
+                        </div>
+                        <div id="scene-tcp-actions" role="group" aria-label="TCP axis / TCP 轴向" hidden>
+                            <button type="button" class="tool-button" data-tcp-axis="X" aria-pressed="false">X</button>
+                            <button type="button" class="tool-button" data-tcp-axis="Y" aria-pressed="false">Y</button>
+                            <button type="button" class="tool-button" data-tcp-axis="Z" aria-pressed="false">Z</button>
+                        </div>
+                        <span class="scene-joint-readonly" data-i18n="sceneJointReadOnly">Live joint coordinates · read only</span>
+                    </div>
+                    </div>
+                    <section class="workspace-motion" aria-labelledby="motion-title">
+                        <h2 id="motion-title" data-i18n="motionParameters">Motion Parameters</h2>
+                        <div id="workspace-motion-controls"></div>
+                    </section>
+                    <div id="joint-controls">
+                        <div class="empty-state" data-i18n="noModel">No model loaded</div>
+                    </div>
+                </div>
+            <!-- Status info -->
+            <div id="status-info">
+                <strong data-i18n="digitalTwin">Digital Twin</strong><br>
+                <span data-i18n="dropOrConnect">Drop a URDF file or connect to a robot</span>
+            </div>
+            </div>
+
+            </aside>
+
+                <main class="workspace-center">
+                    <div class="workspace-splitter" role="separator" aria-orientation="vertical"
+                        aria-controls="workspace-left" aria-label="Resize left sidebar / 调整左侧栏宽度"
+                        tabindex="0" data-controls="workspace-left" data-panel-size="--joint-panel-size"></div>
+                    <div class="workspace-splitter" role="separator" aria-orientation="vertical"
+                        aria-controls="workspace-right" aria-label="Resize right sidebar / 调整右侧栏宽度"
+                        tabindex="0" data-controls="workspace-right" data-panel-size="--telemetry-size"></div>
+                    <div id="robot-viewport">
+                        <canvas id="canvas"></canvas>
+                    <div id="tcp-gizmo-options" role="group" aria-label="Robot interaction controls / 机械臂交互控制栏" hidden>
+                        <strong id="gizmo-title" data-i18n="gizmoJointMode">Single-joint control</strong>
+                        <select id="gizmo-tcp-frame" class="tool-button" aria-label="TCP reference frame / TCP 参考系">
+                            <option value="tcp-tool" data-i18n="gizmoTcpTool">TCP · Tool frame</option>
+                            <option value="tcp-base" data-i18n="gizmoTcpBase" selected>TCP · Base frame</option>
+                        </select>
+                        <span id="gizmo-current-joint">
+                            <span data-i18n="gizmoCurrentJoint">Current joint</span>
+                            <strong id="gizmo-current-joint-name"></strong>
+                        </span>
+                        <label id="gizmo-snap-label">
+                            <span data-i18n="gizmoSnapLabel">Angle snap</span>
+                            <select id="joint-gizmo-snap" class="tool-button">
+                                <option value="0" data-i18n="gizmoSnapOff">Off</option>
+                                <option value="1">1°</option>
+                                <option value="5">5°</option>
+                            </select>
+                        </label>
+                        <label id="gizmo-all-rings-label">
+                            <input id="gizmo-all-rings" type="checkbox">
+                            <span data-i18n="gizmoAllRings">Show all joint rings</span>
+                        </label>
+                        <span id="tcp-gizmo-status" role="status"></span>
+                        <label><input id="tcp-debug-toggle" type="checkbox" checked>
+                            <span data-i18n="tcpPoseDebug">TCP debug</span>
+                        </label>
+                        <span id="tcp-debug-readout" title="Target error: position / rotation"></span>
+                    </div>
+                        <div class="viewport-tools">
+                            <button type="button" data-view-action="fit"><span aria-hidden="true">⌂</span><span class="workspace-sr-only" data-i18n="fitModel">Fit model</span></button>
+                            <button type="button" data-view-action="in"><span aria-hidden="true">+</span><span class="workspace-sr-only" data-i18n="zoomIn">Zoom in</span></button>
+                            <button type="button" data-view-action="out"><span aria-hidden="true">−</span><span class="workspace-sr-only" data-i18n="zoomOut">Zoom out</span></button>
+                            <button type="button" data-view-action="fullscreen"><span aria-hidden="true">⛶</span><span class="workspace-sr-only" data-i18n="fullscreen">Fullscreen</span></button>
+                        </div>
+                    </div>
+                </main>
+            <aside id="workspace-right" data-panel-dock="right">
+            <section id="floating-teaching-panel" class="floating-panel hidden" aria-labelledby="teaching-panel-title">
+                <div class="floating-panel-header">
+                    <span id="teaching-panel-title" data-i18n="teachingPlayback">Teaching playback</span>
+                    <button type="button" class="panel-close-btn" aria-label="Close teaching / 关闭示教">×</button>
+                </div>
+                <div class="floating-panel-content teaching-content">
+                    <p class="teaching-safety" data-i18n="teachingSafety">Record measured ROS joint feedback. Playback uses the current Web control lease and MoveIt safety checks.</p>
+                    <div class="teaching-actions">
+                        <button type="button" id="teaching-record" class="control-button" data-i18n="teachingRecord">Record current pose</button>
+                        <button type="button" id="teaching-clear" class="control-button" data-i18n="teachingClear">Clear</button>
+                    </div>
+                    <div id="teaching-empty" class="teaching-empty" data-i18n="teachingEmpty">No teaching points</div>
+                    <ol id="teaching-waypoints" class="teaching-waypoints" hidden></ol>
+                    <div class="teaching-options">
+                        <label><span data-i18n="teachingSpeed">Speed scaling</span>
+                            <input id="teaching-speed" type="number" min="0.01" max="1" step="0.05" value="0.2">
+                        </label>
+                        <label><span data-i18n="teachingRepeats">Repeats</span>
+                            <input id="teaching-repeats" type="number" min="1" max="100" step="1" value="1">
+                        </label>
+                    </div>
+                    <div class="teaching-actions">
+                        <button type="button" id="teaching-play" class="control-button" data-i18n="teachingPlay">Start playback</button>
+                        <button type="button" id="teaching-stop" class="control-button danger" data-i18n="teachingStop" disabled>Stop</button>
+                    </div>
+                    <progress id="teaching-progress" min="0" max="1" value="0" hidden></progress>
+                    <div id="teaching-status" class="teaching-status" data-i18n="teachingIdle">Idle</div>
+                </div>
+            </section>
+            <section id="floating-vision-panel" class="floating-panel hidden" aria-labelledby="vision-panel-title">
+                <div class="floating-panel-header">
+                    <span id="vision-panel-title" data-i18n="visionPanel">Vision</span>
+                    <button type="button" class="panel-close-btn" aria-label="Close Vision / 关闭视觉">×</button>
+                </div>
+                <div class="floating-panel-content vision-content">
+                    <label class="vision-model-toggle">
+                        <input type="checkbox" id="vision-model-toggle">
+                        <span data-i18n="visionModelToggle">Load 3D camera model</span>
+                    </label>
+                    <div id="vision-model-status" class="vision-model-status" data-i18n="visionModelOff">3D camera model is off</div>
+                    <div class="vision-preview">
+                        <img id="vision-camera-image" alt="Gemini live color preview" hidden>
+                        <div id="vision-camera-placeholder" class="vision-placeholder" aria-hidden="true"></div>
+                    </div>
+                    <div id="vision-camera-status" class="vision-camera-status" data-i18n="visionDisconnected">Camera disconnected</div>
+                    <select id="vision-device-select" class="vision-device-select" hidden aria-label="Camera device"></select>
+                    <div class="vision-actions">
+                        <button type="button" id="vision-rescan" class="control-button" data-i18n="visionRescan">Rescan</button>
+                        <button type="button" id="vision-disconnect" class="control-button" data-i18n="visionDisconnect" disabled>Disconnect camera</button>
+                    </div>
+                </div>
+            </section>
+            <div id="floating-fk-panel" class="floating-panel hidden" aria-labelledby="tcp-data-title">
+                <div class="floating-panel-header">
+                    <span id="tcp-data-title" data-i18n="tcpControl">TCP Control</span>
+                    <button type="button" class="panel-close-btn" aria-label="Close TCP / 关闭 TCP">×</button>
+                </div>
+                <div class="floating-panel-content">
+                    <div id="tcp-controls-dock"></div>
+                    <div class="fk-display">
+                        <div class="fk-reference-summary">
+                            <span data-i18n="tcpDataReference">Data reference: robot base</span>
+                            <span id="tcp-drag-reference" data-i18n="tcpDragReferenceBase">Drag reference: base frame</span>
+                        </div>
+                        <div id="tcp-actual-pose" class="fk-pose-group" hidden>
+                            <div class="fk-section-title" data-i18n="tcpActualPose">Actual TCP</div>
+                            <div class="fk-section">
+                            <div class="fk-section-title" data-i18n="positionMeters">Position (m)</div>
+                            <div class="fk-row">
+                                <span class="fk-label">X</span>
+                                <span class="fk-value" id="fk-actual-pos-x">—</span>
+                            </div>
+                            <div class="fk-row">
+                                <span class="fk-label">Y</span>
+                                <span class="fk-value" id="fk-actual-pos-y">—</span>
+                            </div>
+                            <div class="fk-row">
+                                <span class="fk-label">Z</span>
+                                <span class="fk-value" id="fk-actual-pos-z">—</span>
+                            </div>
+                        </div>
+                        <div class="fk-section">
+                            <div class="fk-section-title" data-i18n="orientationDegrees">Orientation (deg)</div>
+                            <div class="fk-row">
+                                <span class="fk-label" data-i18n="roll">Roll</span>
+                                <span class="fk-value" id="fk-actual-roll">—</span>
+                            </div>
+                            <div class="fk-row">
+                                <span class="fk-label" data-i18n="pitch">Pitch</span>
+                                <span class="fk-value" id="fk-actual-pitch">—</span>
+                            </div>
+                            <div class="fk-row">
+                                <span class="fk-label" data-i18n="yaw">Yaw</span>
+                                <span class="fk-value" id="fk-actual-yaw">—</span>
+                            </div>
+                        </div>
+                        </div>
+                        <div id="tcp-target-pose" class="fk-pose-group">
+                            <div class="fk-section-title" data-i18n="tcpModelPose">Model TCP</div>
+                            <div class="fk-section">
+                                <div class="fk-section-title" data-i18n="positionMeters">Position (m)</div>
+                                <div class="fk-row"><span class="fk-label">X</span><span class="fk-value" id="fk-target-pos-x">—</span></div>
+                                <div class="fk-row"><span class="fk-label">Y</span><span class="fk-value" id="fk-target-pos-y">—</span></div>
+                                <div class="fk-row"><span class="fk-label">Z</span><span class="fk-value" id="fk-target-pos-z">—</span></div>
+                            </div>
+                            <div class="fk-section">
+                                <div class="fk-section-title" data-i18n="orientationDegrees">Orientation (deg)</div>
+                                <div class="fk-row"><span class="fk-label" data-i18n="roll">Roll</span><span class="fk-value" id="fk-target-roll">—</span></div>
+                                <div class="fk-row"><span class="fk-label" data-i18n="pitch">Pitch</span><span class="fk-value" id="fk-target-pitch">—</span></div>
+                                <div class="fk-row"><span class="fk-label" data-i18n="yaw">Yaw</span><span class="fk-value" id="fk-target-yaw">—</span></div>
+                            </div>
+                        </div>
+                        <label class="fk-follow-toggle" id="tcp-live-follow-label">
+                            <input type="checkbox" id="tcp-live-follow" checked>
+                            <span data-i18n="tcpLiveFollow">低延迟连续 TCP 跟随</span>
+                        </label>
+                        <div id="tcp-live-follow-status" class="fk-reference-summary" data-i18n="tcpLiveFollowOff">跟随关闭：拖拽仅预览，点击执行后才运动</div>
+                        <button type="button" id="tcp-execute-target" class="control-button" data-i18n="executeTcpTarget" hidden disabled>Execute</button>
+                        <div class="fk-section">
+                            <div class="fk-section-title" data-i18n="externalForce">External Force (N)</div>
+                            <div class="fk-row">
+                                <span class="fk-label">Fx</span>
+                                <span class="fk-value" id="fk-force-x">—</span>
+                            </div>
+                            <div class="fk-row">
+                                <span class="fk-label">Fy</span>
+                                <span class="fk-value" id="fk-force-y">—</span>
+                            </div>
+                            <div class="fk-row">
+                                <span class="fk-label">Fz</span>
+                                <span class="fk-value" id="fk-force-z">—</span>
+                            </div>
+                            <div class="fk-row fk-magnitude">
+                                <span class="fk-label">|F|</span>
+                                <span class="fk-value" id="fk-force-mag">—</span>
+                            </div>
+                        </div>
+                        <div class="fk-section">
+                            <div class="fk-section-title" data-i18n="externalTorque">External Torque (Nm)</div>
+                            <div class="fk-row">
+                                <span class="fk-label">Mx</span>
+                                <span class="fk-value" id="fk-torque-x">—</span>
+                            </div>
+                            <div class="fk-row">
+                                <span class="fk-label">My</span>
+                                <span class="fk-value" id="fk-torque-y">—</span>
+                            </div>
+                            <div class="fk-row">
+                                <span class="fk-label">Mz</span>
+                                <span class="fk-value" id="fk-torque-z">—</span>
+                            </div>
+                            <div class="fk-row fk-magnitude">
+                                <span class="fk-label">|M|</span>
+                                <span class="fk-value" id="fk-torque-mag">—</span>
+                            </div>
+                        </div>
+                        <div class="fk-status">
+                            <span class="fk-status-dot"></span>
+                            <span class="fk-status-text" data-i18n="tcpOfflinePose">Offline model · relative to base</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            </aside>
+            <section id="workspace-bottom" data-panel-dock="bottom" aria-label="Bottom dock / 底部停靠区">
+                <div class="workspace-bottom-splitter" role="separator" aria-orientation="horizontal"
+                    aria-controls="workspace-bottom" aria-label="Resize bottom dock / 调整底部终端高度"
+                    tabindex="0"></div>
+            </section>
+            <div class="workspace-dock-preview" data-dock-preview="left" aria-hidden="true"></div>
+            <div class="workspace-dock-preview" data-dock-preview="right" aria-hidden="true"></div>
+            <div class="workspace-dock-preview" data-dock-preview="bottom" aria-hidden="true"></div>
+
+            </div>
+            <section id="floating-terminal-panel" class="floating-panel hidden" aria-labelledby="terminal-panel-title">
+                <div class="floating-panel-header">
+                    <div class="terminal-header-info">
+                        <span id="terminal-panel-title">交互式终端</span>
+                        <span id="terminal-status" title="未启动">未启动</span>
+                    </div>
+                    <div class="terminal-header-controls">
+                        <div class="terminal-layout-actions" role="group" aria-label="终端布局">
+                            <button type="button" id="terminal-dock-center" aria-label="停靠到画布底部" title="停靠到画布底部">画布底部</button>
+                            <button type="button" id="terminal-dock-full" aria-label="全宽停靠到底部" title="全宽停靠到底部">全宽底部</button>
+                            <button type="button" id="terminal-undock" aria-label="恢复浮动终端" title="恢复浮动终端">浮动</button>
+                        </div>
+                        <button type="button" class="panel-close-btn" aria-label="关闭终端">×</button>
+                    </div>
+                </div>
+                <div id="terminal-container" aria-label="Bash 终端"></div>
+            </section>
+            <footer class="workspace-footer">
+                <span class="workspace-hint" data-i18n="workspaceHint">Drag to orbit. Scroll to zoom. Right-drag to pan.</span>
+                <span id="workspace-connection-state"><span class="status-dot-small disconnected" aria-hidden="true"></span><span data-i18n="disconnected">Disconnected</span></span>
+                <span id="fps-display"><span id="fps-value">—</span> FPS</span>
+            </footer>
+
+            <section id="robot-log-panel" class="floating-panel hidden" aria-labelledby="robot-log-title">
+                <div class="floating-panel-header">
+                    <span id="robot-log-title" data-i18n="robotStatusLog">Status Log</span>
+                    <div class="robot-log-actions">
+                        <button type="button" id="toggle-robot-log-recording" data-i18n="robotCsvStart">开始记录</button>
+                        <button type="button" id="plot-robot-log-recording" data-i18n="robotCsvPlot" disabled>CSV 转图片</button>
+                        <button type="button" id="close-robot-log" aria-label="Close / 关闭">×</button>
+                    </div>
+                </div>
+                <div class="robot-log-file-status">
+                    <span id="robot-log-file-status" data-i18n="robotCsvIdle">尚未开始 CSV 记录</span>
+                    <a id="robot-log-csv-link" hidden data-i18n="robotCsvDownload">下载 CSV</a>
+                    <a id="robot-log-png-link" hidden target="_blank" rel="noopener" data-i18n="robotCsvViewPlot">查看分析图</a>
+                </div>
+                <pre id="robot-log-content" tabindex="0"></pre>
+                <div class="robot-log-resize" data-edge="top" aria-hidden="true"></div>
+                <div class="robot-log-resize" data-edge="bottom" aria-hidden="true"></div>
+                <div class="robot-log-resize" data-edge="left" aria-hidden="true"></div>
+                <div class="robot-log-resize" data-edge="right" aria-hidden="true"></div>
+                <div id="robot-log-resize" class="robot-log-resize" data-edge="corner" aria-hidden="true"></div>
+            </section>
+
+            <!-- Structure Panel -->
+            <div id="floating-files-panel" class="floating-panel" style="display: none;">
+                <div class="floating-panel-header">
+                    <span data-i18n="structure">Structure</span>
+                    <button class="panel-close-btn" data-panel="floating-files-panel">×</button>
+                </div>
+                <div id="model-file-hint" data-i18n="modelFileActions" aria-live="polite">Click to highlight. Double-click to open.</div>
+                <div class="floating-panel-content" id="model-list">
+                    <div class="empty-state" data-i18n="noFolder">Drop URDF files here to load</div>
+                </div>
+            </div>
+
+            <!-- Official Panthera Host model structure and measurement panel. -->
+            <div id="floating-model-tree" class="floating-panel" style="display: none;">
+                <div class="floating-panel-header">
+                    <span data-i18n="modelStructure">Model Tree</span>
+                    <button class="panel-close-btn" data-panel="floating-model-tree">×</button>
+                </div>
+                <div class="model-graph-content">
+                    <svg id="model-graph-svg">
+                        <defs>
+                            <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+                                <polygon points="0 0, 10 3.5, 0 7" fill="var(--glass-border)"/>
+                            </marker>
+                        </defs>
+                    </svg>
+                    <div id="graph-empty-state" data-i18n="graphEmpty">Load a model to see its structure</div>
+                </div>
+            </div>
+
+            <!-- Drop zone -->
+            <div id="drop-zone">
+                <div id="drop-text">
+                    <strong data-i18n="dropFilesHere">Drop files here</strong>
+                    <span data-i18n="supportedFormats">Supported: URDF, MJCF (XML), STL, DAE, OBJ</span>
+                </div>
+            </div>
+
+            <!-- Hover info -->
+            <div id="hover-info">
+                <div id="hover-link-name"></div>
+                <div id="hover-joint-name"></div>
+                <div id="hover-link-mass"></div>
+                <div id="hover-link-pose"></div>
+            </div>
+
+        </div>
+    </div>
+
+    <script type="module" src="./src/main.js"></script>
+</body>
+</html>

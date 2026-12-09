@@ -1,0 +1,58 @@
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+import yaml
+
+from backend.services.active_robot_model import active_urdf
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE_URDF = ROOT / "WIT_description/urdf"
+
+
+def _model(tmp_path, camera, rings, handle):
+    urdf = tmp_path / "urdf"
+    urdf.mkdir()
+    (urdf / "Wit_Rebot_HT.xacro").write_text(
+        (SOURCE_URDF / "Wit_Rebot_HT.xacro").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    config = yaml.safe_load(
+        (SOURCE_URDF / "Wit_Rebot_HT_accessories.yaml").read_text(encoding="utf-8")
+    )
+    config["camera"] = camera
+    config["finger_rings"]["enabled"] = rings
+    config["handle"]["enabled"] = handle
+    (urdf / "Wit_Rebot_HT_accessories.yaml").write_text(
+        yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    return ET.fromstring(active_urdf(tmp_path))
+
+
+def _links(root):
+    return {link.get("name") for link in root.findall("link")}
+
+
+def test_web_xacro_can_disable_all_accessories(tmp_path):
+    root = _model(
+        tmp_path,
+        {"enabled": 0, "model": "gemini_pro_plus"},
+        rings=0,
+        handle=0,
+    )
+    assert "camera_link" not in _links(root)
+    assert "left_finger_ring" not in _links(root)
+    assert "right_finger_ring" not in _links(root)
+    assert "handle" not in _links(root)
+
+
+def test_web_xacro_uses_d405_rings_and_handle(tmp_path):
+    root = _model(
+        tmp_path,
+        {"enabled": 1, "model": "realsense_d405"},
+        rings=1,
+        handle=1,
+    )
+    assert {"camera_link", "left_finger_ring", "right_finger_ring", "handle"} <= _links(root)
+    meshes = {mesh.get("filename") for mesh in root.iter("mesh")}
+    assert any("realsense_d405" in mesh for mesh in meshes)

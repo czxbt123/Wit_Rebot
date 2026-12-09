@@ -265,10 +265,20 @@ def _camera_tcp_for_orientation(
         + color_from_depth[:3, 3]
     )
     result[:3, 3] = pinch_color + approach_color * insertion.applied_m
-    front_face_lowering_m, approach_tilt_deg = oblique_leading_edge_lowering(
+    estimated_front_face_lowering_m, approach_tilt_deg = oblique_leading_edge_lowering(
         approach_depth,
         np.asarray(normal_depth, dtype=np.float64),
         float(statistics.get("oblique_front_face_span_m", 0.0)),
+    )
+    # The complete front-finger STL already captures the leading edge for the
+    # selected orientation. Applying the old span*sin(tilt) point-TCP
+    # approximation as well double-counts that geometry and can drive a
+    # 20--30 degree adjusted grasp 15--21 mm too low. Keep the approximation
+    # only as a fallback when no front mesh is available.
+    front_face_lowering_m = (
+        estimated_front_face_lowering_m
+        if front_mesh_vertices is None
+        else 0.0
     )
     normal_color = color_from_depth[:3, :3] @ np.asarray(
         normal_depth, dtype=np.float64
@@ -284,7 +294,15 @@ def _camera_tcp_for_orientation(
         ),
         "minimum_normal_clearance_m": minimum_clearance_m,
         "approach_tilt_deg": approach_tilt_deg,
+        "estimated_oblique_front_face_lowering_m": (
+            estimated_front_face_lowering_m
+        ),
         "oblique_front_face_lowering_m": front_face_lowering_m,
+        "oblique_front_face_lowering_source": (
+            "span_fallback_without_mesh"
+            if front_mesh_vertices is None
+            else "disabled_complete_front_mesh_authoritative"
+        ),
     }
     if front_mesh_vertices is not None:
         support = document.get("target", {}).get("support_surface", {})
@@ -891,6 +909,8 @@ def main() -> int:
         else input_path.with_name(input_path.stem + ".plan.json")
     )
     document = json.loads(input_path.read_text(encoding="utf-8"))
+    if document.get("target_role", "grasp") != "grasp":
+        raise ValueError("destination localization result cannot be used as a grasp plan")
     candidates = (
         safe_color_candidates(document)
         if args.rank == 0
