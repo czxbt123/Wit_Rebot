@@ -885,6 +885,10 @@ int main() {
   assert(service_runtime.state() == runtime::RuntimeState::ready);
   assert(service.handle(2, "DEMO STATUS").find("\"kind\":\"idle\"") !=
          std::string::npos);
+  const auto gripper_status = service.handle(2, "GRIPPER GRASP STATUS");
+  assert(gripper_status.find("\"ok\":true") != std::string::npos);
+  assert(gripper_status.find("\"grasp_result\":\"idle\"") !=
+         std::string::npos);
   assert(service.handle(2, "DEMO STOP disable").find("\"ok\":true") !=
          std::string::npos);
 

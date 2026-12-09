@@ -585,6 +585,11 @@ def _hold_ready_then_safe_home(console: pexpect.spawn) -> None:
         flush=True,
     )
     input()
+    # Motion Studio owns the POS_VEL controller lifecycle. Its context exits
+    # through /api/demos/banana/finish after this function returns; aborting it
+    # here would incorrectly turn a successful cycle into a controlled hold.
+    if isinstance(console, MotionStudioGraspConsole):
+        return
     _safe_stop(console)
 
 
@@ -897,6 +902,54 @@ def grasp_console(control_mode, payload_path, *, timing=None, simulator=None):
         yield console
     finally:
         _safe_stop(console)
+
+
+@contextmanager
+def grasp_control_session(
+    control_mode,
+    payload_path,
+    *,
+    directory: Path,
+    timing=None,
+    simulator=None,
+):
+    """Select the browser-owned ROS path or the standalone hardware console.
+
+    A Motion Studio terminal receives ``WTZN_ROS_SESSION_ID`` from the Web
+    backend. Once that marker exists, failures must be reported instead of
+    silently falling back to a second witd/direct serial owner.
+    """
+
+    session_id = os.environ.get("WTZN_ROS_SESSION_ID", "").strip()
+    if session_id:
+        if simulator is not None:
+            raise RuntimeError("Motion Studio ROS 会话不能同时使用独立模拟器")
+        if control_mode != "posvel":
+            raise RuntimeError(
+                "Motion Studio 网页终端当前只支持复用 ROS POS_VEL；"
+                "请使用 --control-mode posvel"
+            )
+        endpoint = os.environ.get(
+            "WTZN_WEB_ENDPOINT", "http://127.0.0.1:8088"
+        ).strip()
+        if not endpoint:
+            raise RuntimeError("网页终端缺少 WTZN_WEB_ENDPOINT")
+        print(
+            "Motion Studio ROS session detected; reusing the existing "
+            "POS_VEL controller and resident witd.",
+            flush=True,
+        )
+        with motion_studio_grasp_session(session_id, endpoint, directory) as console:
+            yield console
+        return
+
+    with grasp_console(
+        control_mode,
+        payload_path,
+        timing=timing,
+        simulator=simulator,
+    ) as console:
+        yield console
 
 
 def _moveit_routes(paths, waypoint, collision, tcp_frame):
@@ -1390,6 +1443,8 @@ def run_plan(args: argparse.Namespace, console=None, *, moveit_paths=None, progr
                     flush=True,
                 )
                 _hold_ready_then_safe_home(console)
+            if isinstance(console, MotionStudioGraspConsole):
+                console.mark_completed()
             completed = True
             print(
                 "REAL PLACE TEST COMPLETED; banana released in destination "
@@ -1592,6 +1647,8 @@ def run_plan(args: argparse.Namespace, console=None, *, moveit_paths=None, progr
                 flush=True,
             )
             _hold_ready_then_safe_home(console)
+        if isinstance(console, MotionStudioGraspConsole):
+            console.mark_completed()
         completed = True
         if finish_at_observation:
             print("REAL GRASP TEST COMPLETED; safe-home and disable completed.")

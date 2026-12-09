@@ -19,6 +19,7 @@ export class TerminalUI {
         this.terminal = null;
         this.fitAddon = null;
         this.resizeObserver = null;
+        this.boundRosSessionId = null;
 
         this.toggle?.addEventListener('click', () => this.togglePanel());
         this.panel?.querySelector('.panel-close-btn')?.addEventListener('click', event => {
@@ -110,13 +111,22 @@ export class TerminalUI {
 
         const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
         const session = this.connection?.rosSessionId;
+        this.boundRosSessionId = session || null;
         const query = session ? `?ros_session_id=${encodeURIComponent(session)}` : '';
-        this.socket = new WebSocket(`${protocol}//${location.host}/ws/terminal${query}`);
+        const socket = new WebSocket(`${protocol}//${location.host}/ws/terminal${query}`);
+        this.socket = socket;
         this.setStatus('正在启动 Bash…');
-        this.socket.addEventListener('open', () => this.fit());
-        this.socket.addEventListener('message', event => this.handleMessage(event));
-        this.socket.addEventListener('error', () => this.setStatus('终端连接失败'));
-        this.socket.addEventListener('close', () => {
+        socket.addEventListener('open', () => {
+            if (this.socket === socket) this.fit();
+        });
+        socket.addEventListener('message', event => {
+            if (this.socket === socket) this.handleMessage(event);
+        });
+        socket.addEventListener('error', () => {
+            if (this.socket === socket) this.setStatus('终端连接失败');
+        });
+        socket.addEventListener('close', () => {
+            if (this.socket !== socket) return;
             this.setStatus('终端会话已关闭');
             this.socket = null;
         });
@@ -168,6 +178,16 @@ export class TerminalUI {
         }
     }
 
+    syncRosSession() {
+        const session = this.connection?.rosSessionId || null;
+        if (!this.socket || session === this.boundRosSessionId) return;
+        // PTY environment variables cannot be changed safely after Bash has
+        // started. Recreate an open terminal when ROS ownership changes so
+        // Demo commands receive the current browser session lease.
+        this.disconnect();
+        this.open();
+    }
+
     disconnect() {
         const socket = this.socket;
         this.socket = null;
@@ -177,6 +197,7 @@ export class TerminalUI {
         this.terminal?.dispose();
         this.terminal = null;
         this.fitAddon = null;
+        this.boundRosSessionId = null;
     }
 
     close() {

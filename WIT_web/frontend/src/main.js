@@ -289,6 +289,7 @@ class DigitalTwinApp {
             this.isConnectedMode = true;
             this.requestFrame();
             this.endEffectorOffset = config.end_effector_offset || 0;
+            this.terminalUI?.syncRosSession();
 
             // Enable connected mode in joint controls
             this.jointControlsUI.setConnectedMode(true);
@@ -313,6 +314,7 @@ class DigitalTwinApp {
             this.tcpFeedbackProbes?.clear();
             this.stopTcpLiveFollow(true);
             this.teachingUI?.updateConnection();
+            this.terminalUI?.syncRosSession();
 
             // Disable connected mode
             this.jointControlsUI.setConnectedMode(false);

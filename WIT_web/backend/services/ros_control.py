@@ -25,6 +25,7 @@ LOGGER = logging.getLogger(__name__)
 
 FEEDBACK_TIMEOUT = 1.0
 HEARTBEAT_TIMEOUT = 10.0
+DEMO_SAFE_HOME_VELOCITY_SCALING = 1.0
 CONNECT_TIMEOUT = 7.0
 OPERATION_TIMEOUT = 45.0
 SAFE_HOME_TIMEOUT = 150.0
@@ -487,7 +488,21 @@ class RosControlSession:
                 home = self._status.get("safe_home_positions")
                 if not isinstance(home, list) or len(home) != 6:
                     raise RosConflictError("未配置 SRDF arm/home 安全零位")
-                await self.demo_move(session_id, list(map(float, home)), 0.1)
+                # Keep this as one controller-owned trajectory.  The previous
+                # 0.1 scaling limited the real arm to roughly 0.05 rad/s; a
+                # typical observation-to-home move then took about 31 s and
+                # spent most of that time in the motor's low-speed
+                # friction/encoder-quantisation region, which looked like
+                # repeated start/stop motion.  Scaling 1.0 is still bounded by
+                # the ROS hardware limit (0.5 rad/s) and the trajectory timing
+                # helper accounts for the cubic peak.  It also matches the
+                # already-reviewed speed used by the Demo's normal free-space
+                # segments.
+                await self.demo_move(
+                    session_id,
+                    list(map(float, home)),
+                    DEMO_SAFE_HOME_VELOCITY_SCALING,
+                )
                 return await self.disable(session_id)
             # Cancel/failure/session shutdown can happen with the arm above the
             # table.  Keep the active ROS controllers holding the latest

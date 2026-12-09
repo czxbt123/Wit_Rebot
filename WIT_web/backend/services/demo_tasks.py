@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+import math
 from pathlib import Path
 import time
 from typing import Any
@@ -50,6 +51,7 @@ class DemoTaskService:
         self._banana_directory: Path | None = None
         self._banana_session_id: str | None = None
         self._banana_stage = ""
+        self._native_gripper_active = False
         self._resume_camera_device: str | None = None
 
     async def watch_session(self, session_id: str) -> None:
@@ -222,6 +224,17 @@ class DemoTaskService:
                 raise DemoSafetyError("网页运动尚未授权或控制租约已失效")
             if not ros.get("motors_enabled") or not ros.get("control_ready"):
                 raise DemoSafetyError("ROS POS_VEL 控制器未使能或尚未就绪")
+            if not self._controller.connected:
+                raise DemoSafetyError("Web 尚未连接当前 ROS 会话的常驻 witd")
+            try:
+                await asyncio.to_thread(
+                    self._controller.rpc, "GRIPPER GRASP STATUS"
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise DemoSafetyError(
+                    "当前常驻 witd 不支持原生 J7 接触夹持；"
+                    "请先切换到包含 GRIPPER GRASP RPC 的新 witd"
+                ) from exc
             root = (
                 self._camera.repository / "WIT_vision/graspnet/records"
                 if self._camera is not None else Path.cwd()
@@ -276,17 +289,114 @@ class DemoTaskService:
         self, session_id: str, grip: str, minimum_travel_rad: float
     ) -> dict[str, Any]:
         self._require_banana(session_id)
+        if grip not in {"soft", "standard"}:
+            raise ValueError("夹爪模式必须为 soft 或 standard")
+        if not math.isfinite(minimum_travel_rad) or minimum_travel_rad < 0.0:
+            raise ValueError("夹爪最小闭合行程无效")
+        if self._native_gripper_active:
+            raise DemoConflictError("原生 J7 接触夹持已在运行")
+        if not self._controller.connected:
+            raise RosUnavailableError("Web 尚未连接当前 ROS 会话的常驻 witd")
         try:
-            return await self._ros.demo_gripper_grasp(
-                session_id, grip, minimum_travel_rad
+            # Use the resident runtime's native J7 contact task.  It is the
+            # same incremental POS_VEL loop used by the successful standalone
+            # commissioning console, including the soft 0.25 N·m drive cap.
+            # Re-publishing tiny JointTrajectory points from Web repeatedly
+            # restarted interpolation and left J7 almost stationary.
+            try:
+                await asyncio.to_thread(
+                    self._controller.rpc, "GRIPPER GRASP STATUS"
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise RosUnavailableError(
+                    "当前常驻 witd 不支持原生 J7 接触夹持；"
+                    "请切换到包含 GRIPPER GRASP RPC 的新 witd",
+                    details={"grasp_result": "UNSUPPORTED"},
+                ) from exc
+
+            response = await asyncio.to_thread(
+                self._controller.rpc,
+                f"GRIPPER GRASP START {grip} {float(minimum_travel_rad):.12g}",
             )
+            self._native_gripper_active = True
+            deadline = time.monotonic() + 27.0
+            gripper = self._native_gripper_payload(response)
+            while gripper.get("active"):
+                if not self.banana_active or not self._ros.owns(session_id):
+                    raise RosUnavailableError(
+                        "ROS 或 14 号 Demo 会话已结束，原生 J7 夹持已停止"
+                    )
+                if time.monotonic() >= deadline:
+                    raise RosUnavailableError(
+                        "等待常驻 witd 的 J7 接触夹持结果超时",
+                        details=gripper,
+                    )
+                await asyncio.sleep(0.05)
+                response = await asyncio.to_thread(
+                    self._controller.rpc, "GRIPPER GRASP STATUS"
+                )
+                gripper = self._native_gripper_payload(response)
+            self._native_gripper_active = False
+            gripper["gripper_motor_position_rad"] = gripper.get(
+                "grasp_measured_position_rad"
+            )
+            gripper["gripper_torque_nm"] = gripper.get("grasp_torque_nm")
+            if (gripper.get("grasp_result") == "STOPPED" and
+                    not self.banana_active):
+                raise RosUnavailableError(
+                    "ROS 或 14 号 Demo 会话已结束，原生 J7 夹持已停止",
+                    details=gripper,
+                )
+            if gripper.get("grasp_result") != "HELD":
+                unmet = gripper.get("grasp_unmet_criteria") or []
+                suffix = (
+                    f"；未满足: {', '.join(map(str, unmet))}" if unmet else ""
+                )
+                detail = str(gripper.get("error") or "").strip()
+                if detail:
+                    suffix += f"；{detail}"
+                raise RosUnavailableError(
+                    "J7 未确认夹持，状态为 "
+                    f"{gripper.get('grasp_result', 'UNKNOWN')}{suffix}",
+                    details=gripper,
+                )
+            return {**self._ros.status(session_id), **gripper}
+        except asyncio.CancelledError:
+            await asyncio.shield(self._stop_native_gripper())
+            raise
         except RosUnavailableError as exc:
+            await self._stop_native_gripper()
             # Preserve the first motion/holding failure. Camera recovery is a
             # separate cleanup outcome and must never replace this cause.
-            if not self._local.primary_error:
+            if self.banana_active and not self._local.primary_error:
                 self._local.primary_error = str(exc)
                 self._local.error = str(exc)
             raise
+        except Exception as exc:  # noqa: BLE001
+            await self._stop_native_gripper()
+            error = RosUnavailableError(f"原生 J7 接触夹持失败: {exc}")
+            if self.banana_active and not self._local.primary_error:
+                self._local.primary_error = str(error)
+                self._local.error = str(error)
+            raise error from exc
+
+    @staticmethod
+    def _native_gripper_payload(response: dict[str, Any]) -> dict[str, Any]:
+        gripper = response.get("gripper")
+        if not isinstance(gripper, dict):
+            raise RosUnavailableError("常驻 witd 返回了无效的 J7 夹持状态")
+        return dict(gripper)
+
+    async def _stop_native_gripper(self) -> None:
+        if not self._native_gripper_active:
+            return
+        try:
+            if self._controller.connected:
+                await asyncio.to_thread(
+                    self._controller.rpc, "GRIPPER GRASP STOP"
+                )
+        finally:
+            self._native_gripper_active = False
 
     async def _resume_camera(self) -> None:
         device = self._resume_camera_device
@@ -301,6 +411,7 @@ class DemoTaskService:
         self, session_id: str, *, safe_home: bool, reason: str = ""
     ) -> dict[str, Any]:
         try:
+            await self._stop_native_gripper()
             if self._ros.owns(session_id):
                 await self._ros.finish_demo(session_id, safe_home=safe_home)
         finally:

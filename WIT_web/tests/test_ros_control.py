@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 import app
 from backend.services.ros_control import (
+    DEMO_SAFE_HOME_VELOCITY_SCALING,
     FEEDBACK_TIMEOUT,
     HEARTBEAT_TIMEOUT,
     RosConflictError,
@@ -237,6 +238,44 @@ def test_terminal_demo_abort_stops_and_holds_without_disabling():
     asyncio.run(exercise())
     assert commands == [{"command": "stop"}, {"command": "stop"}]
     assert operations == []
+
+
+def test_terminal_demo_success_uses_one_normal_speed_home_then_disables():
+    session = owned_session(control_allowed=True, motion_blocked=False)
+    commands = []
+    operations = []
+
+    async def send(command):
+        commands.append(command)
+        if command["command"] == "demo_move":
+            session._status.update(executing=False, error=None)
+
+    async def operation(name, timeout=0, **_fields):
+        operations.append(name)
+        return {
+            "motors_enabled": False,
+            "control_ready": False,
+            "hardware_ready": True,
+        }
+
+    session._send = send
+    session._run_operation = operation
+
+    async def exercise():
+        await session.reserve_demo(session.session_id)
+        result = await session.finish_demo(session.session_id, safe_home=True)
+        assert not result["motors_enabled"]
+        assert result["motion_blocked"]
+
+    asyncio.run(exercise())
+    assert DEMO_SAFE_HOME_VELOCITY_SCALING == 1.0
+    assert commands == [{
+        "command": "demo_move",
+        "positions": [0.0] * 6,
+        "velocity_scaling": 1.0,
+        "gripper_position": None,
+    }]
+    assert operations == ["disable"]
 
 
 def test_live_follow_coalesces_to_latest_target_and_stop_preserves_authorization():

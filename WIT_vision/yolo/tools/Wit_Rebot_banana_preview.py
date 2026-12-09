@@ -5,6 +5,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import time
@@ -104,6 +105,26 @@ def fullscreen_size(window):
     return None
 
 
+def poll_terminal_action(stream=None):
+    """Read one ready terminal line without blocking the camera loop."""
+    stream = sys.stdin if stream is None else stream
+    try:
+        readable, _, _ = select.select([stream], [], [], 0)
+    except (OSError, TypeError, ValueError):
+        return None
+    if not readable:
+        return None
+    line = stream.readline()
+    if line == "":
+        return "eof"
+    value = line.strip().lower()
+    if not value:
+        return "confirm"
+    if value in {"q", "esc"}:
+        return "cancel"
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -131,9 +152,12 @@ def main():
     chosen_frame = None
     chosen_target = None
     chosen_destination = None
+    terminal_confirmation_requested = False
+    terminal_input_open = True
     source = GeminiProPlusCamera(resolve(cfg["camera"]["config"]))
     source.settings["color_controls"]["exposure"] = cfg["banana_demo"]["color_exposure"]
     camera_ready = False
+    last_web_preview = 0.0
     observation_at = None
     with source as camera, ThreadPoolExecutor(1) as pool:
         serial = camera.pipeline.get_device().get_device_info().get_serial_number()
@@ -254,6 +278,18 @@ def main():
                     rates += f"   YOLO {yolo_rate} Hz ({loading.result().device})"
                 draw_label(live, rates, (20, 44))
                 draw_label(live, label + " | F: fullscreen", (20, live.shape[0] - 24))
+                # Motion Studio streams this annotated frame while the Demo
+                # owns the camera. Replace atomically so its MJPEG reader never
+                # observes a partially written JPEG.
+                if now - last_web_preview >= 0.10:
+                    encoded_ok, encoded = cv2.imencode(
+                        ".jpg", live, [cv2.IMWRITE_JPEG_QUALITY, 88]
+                    )
+                    if encoded_ok:
+                        temporary = directory / "preview.jpg.tmp"
+                        temporary.write_bytes(encoded.tobytes())
+                        temporary.replace(directory / "preview.jpg")
+                        last_web_preview = now
                 if fullscreen and screen:
                     height, width = live.shape[:2]
                     scale = min(screen[0] / width, screen[1] / height)
@@ -265,13 +301,29 @@ def main():
             key = cv2.waitKey(1) & 0xff
             if key in (27, ord("q")) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                 return 0
+            if not confirmed and terminal_input_open:
+                terminal_action = poll_terminal_action()
+                if terminal_action == "confirm":
+                    terminal_confirmation_requested = True
+                    print(
+                        "收到终端 Enter；等待香蕉框、红色准星和当前 RGB-D 帧有效。",
+                        flush=True,
+                    )
+                elif terminal_action == "cancel":
+                    return 0
+                elif terminal_action == "eof":
+                    terminal_input_open = False
             if key in (ord("f"), ord("F")):
                 if not fullscreen:
                     screen = fullscreen_size(window)
                 fullscreen = not fullscreen
                 cv2.setWindowProperty(window, cv2.WND_PROP_FULLSCREEN,
                                       cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL)
-            if valid and (key in (10, 13) or args.auto_confirm) and selectable:
+            if valid and (
+                key in (10, 13)
+                or args.auto_confirm
+                or terminal_confirmation_requested
+            ) and selectable:
                 save_frame(
                     directory / "confirmed_rgbd.npz",
                     chosen_frame,
@@ -282,6 +334,7 @@ def main():
                     chosen_destination,
                 )
                 confirmed = True
+                terminal_confirmation_requested = False
     return 0
 
 
