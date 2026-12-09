@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set one Wit_Rebot_HT arm motor's zero through the configured witd."""
+"""Set one or all Wit_Rebot_HT motor zeros through the configured witd."""
 
 from __future__ import annotations
 
@@ -13,21 +13,29 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="设置 Wit_Rebot_HT 单轴电机零位")
-    parser.add_argument("--joint", type=int, choices=range(1, 7), help="关节编号 J1～J6")
+    parser = argparse.ArgumentParser(description="设置 Wit_Rebot_HT 单轴或七轴电机零位")
+    parser.add_argument(
+        "--joint",
+        choices=(*map(str, range(1, 8)), "all"),
+        help="电机编号 J1～J7；all 表示将七个电机的当前姿态一次设为零位",
+    )
     parser.add_argument("--preview", action="store_true", help="只读取失能反馈和软件零偏")
     args = parser.parse_args()
     joint = args.joint
     if joint is None:
         try:
-            choice = input("选择设零关节（1～6，回车或 q 退出）> ").strip().lower()
+            choice = input(
+                "选择设零电机（1～7 单轴，8 全部七轴，回车或 q 退出）> "
+            ).strip().lower()
         except (EOFError, KeyboardInterrupt):
             return 0
         if not choice or choice == "q":
             return 0
-        if choice not in {"1", "2", "3", "4", "5", "6"}:
-            parser.error("请选择 J1～J6 中的一个关节编号")
-        joint = int(choice)
+        if choice == "8":
+            choice = "all"
+        if choice not in {*map(str, range(1, 8)), "all"}:
+            parser.error("请选择 J1～J7，或输入 8 一次设置全部七轴")
+        joint = choice
 
     sys.path.insert(0, str(PROJECT_ROOT))
     try:
@@ -41,8 +49,9 @@ def main() -> int:
         transport = runtime["transport"]
         if transport["type"] != "high_torque_sdk_serial":
             raise RuntimeError("请在 configs/active.yaml 选用 Wit_Rebot_HT 配置")
-        # YAML 与 C++ 构建中的标定都须允许设零，避免重置后叠加旧的软件零偏。
-        if not args.preview:
+        # 单轴写入仍阻止软件零偏叠加。批量操作是明确的整机重新建立硬件零位，
+        # 允许继续，但底层会醒目提示 YAML 软件零偏不会被自动清除。
+        if not args.preview and joint != "all":
             calibration = active_file("calibration")[1]
             offset = float(calibration["joints"][f"joint{joint}"]["zero_offset_rad"])
             if offset != 0.0:
@@ -60,7 +69,14 @@ def main() -> int:
         ]
         if args.preview:
             command.append("--zero-preview")
-        print("请在整机失能并固定到机械零位参考姿态后操作。", flush=True)
+        if joint == "all":
+            print(
+                "七轴批量设零：请确保 J1～J7 均处于各自机械零位参考姿态，"
+                "并固定整机。该操作不会修改 YAML 软件零偏。",
+                flush=True,
+            )
+        else:
+            print("请在整机失能并固定到机械零位参考姿态后操作。", flush=True)
         os.chdir(PROJECT_ROOT)
         os.execve(executable, command, witd_environment(executable))
     except ModuleNotFoundError as error:

@@ -21,6 +21,7 @@ import pinocchio as pin
 from pinocchio.visualize import MeshcatVisualizer
 
 from wit_pinocchio.kinematics import _resolve_urdf
+from wit_pinocchio.kinematics.robot_model import load_robot_geometry
 
 
 class Visualizer:
@@ -47,14 +48,12 @@ class Visualizer:
             open_browser: 是否在终端打印 MeshCat 访问地址。
             urdf_path:    URDF 文件路径，留空则读取统一机器人配置。
         """
-        urdf_path, package_dirs = _resolve_urdf(urdf_path)
+        urdf_path, _ = _resolve_urdf(urdf_path)
 
         self._model = pin.buildModelFromUrdf(urdf_path)
         self._data = self._model.createData()
 
-        self._visual_model = pin.buildGeomFromUrdf(
-            self._model, urdf_path, pin.GeometryType.VISUAL, package_dirs=package_dirs
-        )
+        self._visual_model = load_robot_geometry(self._model, urdf_path, pin.GeometryType.VISUAL)
         self._visual_data = self._visual_model.createData()
 
         # zmq_url=None 时启动新服务器；传入 zmq_url 字符串则连接到已有服务器

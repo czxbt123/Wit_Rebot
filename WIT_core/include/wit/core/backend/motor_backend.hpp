@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace wit::core {
 
@@ -46,6 +47,15 @@ class IMotorBackend
   virtual void disable(std::uint8_t motor_id) = 0;
   virtual void clearError(std::uint8_t motor_id) = 0;
   virtual void setZero(std::uint8_t motor_id) = 0;
+  // Backends with a vendor-provided atomic/broadcast zero operation should
+  // override this method. The default keeps existing backends compatible.
+  virtual void setAllZeros(const std::vector<std::uint8_t>& motor_ids)
+  {
+    for (const auto motor_id : motor_ids)
+    {
+      setZero(motor_id);
+    }
+  }
   virtual void storeParameters(std::uint8_t motor_id) = 0;
 
   virtual void sendMit(

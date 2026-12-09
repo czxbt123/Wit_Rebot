@@ -3,9 +3,10 @@
 Each file describes one rigid load attached to a named URDF frame. Mass is in
 kg, center of mass in m and inertia in kg*m^2 about the payload center of mass.
 
-These values are model inputs, not controller gains. Select one file with the
-`payload` field in `configs/active.yaml`; the Python commissioning launchers
-pass it to `witd`, which augments the Pinocchio gravity model in memory.
+The Python commissioning launchers pass the selected profile to `witd`,
+which augments the Pinocchio gravity model in memory. For HT, select the
+camera in `WIT_description/urdf/Wit_Rebot_HT_accessories.yaml`.
+Other products use the `payload` field in `configs/active.yaml`.
 Changing a file does not write motor Flash. Measure a new tool or grasped
 object before using its profile for gravity or inverse-dynamics feedforward.
 

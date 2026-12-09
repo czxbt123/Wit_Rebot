@@ -71,6 +71,7 @@ enum class Mode {
   status,
   self_test,
   probe_disabled,
+  hardware_info,
   motor_zero,
   gravity_test,
   fk_preview,
@@ -116,6 +117,7 @@ struct Options {
   double duration_s{10.0};
   int probe_timeout_ms{500};
   std::uint8_t zero_motor_id{0};
+  bool zero_all_motors{false};
   bool zero_preview{false};
   std::vector<std::uint8_t> motors{4};
   std::string urdf_path{WIT_DEFAULT_URDF_PATH};
@@ -303,7 +305,8 @@ void usage(std::ostream& output) {
       << "       [--shadow-simulator mujoco@127.0.0.1:9765 "
          "--shadow-log logs/witd/simulator_shadow.csv]\n"
       << "  witd --probe-disabled [--device /dev/ttyACM0] [--baud 921600]\n"
-      << "  witd --set-motor-zero <1..6> [--zero-preview] (Wit_Rebot_HT/Linux)\n"
+      << "  witd --hardware-info (Wit_Rebot_HT/Linux; read-only)\n"
+      << "  witd --set-motor-zero <1..7|all> [--zero-preview] (Wit_Rebot_HT/Linux)\n"
       << "  witd --monitor-disabled [--rpc-port 8765] (Wit_Rebot_HT/Linux)\n"
       << "  witd --gravity-test --confirm-supported --motors 4 "
          "[--rate-hz 25] [--duration-s 10] [--csv]\n"
@@ -490,13 +493,21 @@ Options parseOptions(int argc, char** argv) {
       options.mode = Mode::self_test;
     } else if (argument == "--probe-disabled") {
       options.mode = Mode::probe_disabled;
+    } else if (argument == "--hardware-info") {
+      options.mode = Mode::hardware_info;
     } else if (argument == "--set-motor-zero") {
       const auto joint = requireValue(argc, argv, index);
-      if (joint.size() != 1 || joint.front() < '1' || joint.front() > '6') {
-        throw std::invalid_argument("set-motor-zero requires one joint in J1..J6");
+      if (joint == "all") {
+        options.zero_all_motors = true;
+      } else if (joint.size() == 1 && joint.front() >= '1' &&
+                 joint.front() <= '7') {
+        options.zero_motor_id =
+            static_cast<std::uint8_t>(joint.front() - '0');
+      } else {
+        throw std::invalid_argument(
+            "set-motor-zero requires J1..J7 or all");
       }
       options.mode = Mode::motor_zero;
-      options.zero_motor_id = static_cast<std::uint8_t>(joint.front() - '0');
     } else if (argument == "--zero-preview") {
       options.zero_preview = true;
     } else if (argument == "--monitor-disabled") {
@@ -1903,6 +1914,19 @@ class HardwareSessionLock final {
   int fd_{-1};
 };
 
+bool sameFilesystemPath(
+    const std::string& first, const std::string& second) {
+  std::error_code first_error;
+  std::error_code second_error;
+  const auto first_path = std::filesystem::weakly_canonical(
+      std::filesystem::path(first), first_error);
+  const auto second_path = std::filesystem::weakly_canonical(
+      std::filesystem::path(second), second_error);
+  if (!first_error && !second_error) return first_path == second_path;
+  return std::filesystem::absolute(first).lexically_normal() ==
+      std::filesystem::absolute(second).lexically_normal();
+}
+
 // The HT SDK scans the entire ACM prefix on startup and initializes the
 // board. Check visible owners before the SDK opens any of these ports.
 void checkHighTorqueSerialAvailability(const std::string& device_prefix) {
@@ -2089,24 +2113,56 @@ int runDisabledProbe(const Options& options) {
 
 int runMotorZero(const Options& options)
 {
-  const auto motor_id = options.zero_motor_id;
-  const auto label = "J" + std::to_string(motor_id);
-  const auto arm_profiles = wit::runtime::witArmJointProfiles();
-  const auto joint = std::find_if(arm_profiles.begin(), arm_profiles.end(),
-      [motor_id](const auto& profile) { return profile.motor_id == motor_id; });
-  if (joint == arm_profiles.end()) {
-    throw std::invalid_argument(label + " 不在当前机械臂配置中");
+  const auto& all_profiles = wit::runtime::witAllJointProfiles();
+  std::vector<const wit::runtime::WitJointProfile*> selected_profiles;
+  if (options.zero_all_motors) {
+    for (const auto& profile : all_profiles) {
+      if (profile.motor_id >= 1 && profile.motor_id <= 7) {
+        selected_profiles.push_back(&profile);
+      }
+    }
+    std::sort(selected_profiles.begin(), selected_profiles.end(),
+        [](const auto* first, const auto* second) {
+          return first->motor_id < second->motor_id;
+        });
+    if (selected_profiles.size() != 7) {
+      throw std::logic_error(
+          "当前配置没有完整的 J1～J7，不能执行七轴批量设零");
+    }
+    for (std::size_t index = 0; index < selected_profiles.size(); ++index) {
+      if (selected_profiles[index]->motor_id != index + 1) {
+        throw std::logic_error(
+            "当前配置的 J1～J7 编号不连续，不能执行七轴批量设零");
+      }
+    }
+  } else {
+    const auto joint = std::find_if(all_profiles.begin(), all_profiles.end(),
+        [&options](const auto& profile) {
+          return profile.motor_id == options.zero_motor_id;
+        });
+    if (joint == all_profiles.end()) {
+      throw std::invalid_argument(
+          "J" + std::to_string(options.zero_motor_id) +
+          " 不在当前机械臂配置中");
+    }
+    selected_profiles.push_back(&*joint);
   }
-  if (!options.zero_preview && joint->zero_offset_rad != 0.0) {
-    throw std::logic_error(label + " 使用软件零偏 " +
-        std::to_string(joint->zero_offset_rad) + " rad，须先核对零位标定");
+
+  if (!options.zero_preview && !options.zero_all_motors &&
+      selected_profiles.front()->zero_offset_rad != 0.0) {
+    throw std::logic_error(
+        "J" + std::to_string(selected_profiles.front()->motor_id) +
+        " 使用软件零偏 " +
+        std::to_string(selected_profiles.front()->zero_offset_rad) +
+        " rad，须先核对零位标定");
   }
 
   std::vector<std::uint8_t> motor_ids;
-  for (const auto& profile : wit::runtime::witAllJointProfiles()) {
+  for (const auto& profile : all_profiles) {
     motor_ids.push_back(profile.motor_id);
   }
-  // 设零前检查整机失能和所选轴静止，反馈来自现有 RuntimeCore 探测。
+  // 写入永久零点前检查整机失能和所有轴静止。批量模式还在用户确认后
+  // 复查每个电机，防止扶持机械臂时任一轴发生漂移。
   constexpr double kStationarySpeedRadS = 0.05;
   constexpr double kMaximumDriftRad = 0.01;
   constexpr double kZeroToleranceRad = 0.005;
@@ -2116,53 +2172,133 @@ int runMotorZero(const Options& options)
       openHardware(options));
   configureProfiles(runtime, true);
   runtime.start();
-  const auto stationary_sample = [&runtime, motor_id, timeout, &label](
+  const auto stationary_samples = [&runtime, timeout](
       const std::vector<std::uint8_t>& ids) {
-    const auto sample = runtime.probeDisabledFeedback(ids, timeout).at(motor_id);
-    if (!std::isfinite(sample.motor_position_rad) ||
-        !std::isfinite(sample.safety_speed_rad_s)) {
-      throw std::runtime_error(label + " 反馈角度或速度无效");
+    const auto samples = runtime.probeDisabledFeedback(ids, timeout);
+    for (const auto motor_id : ids) {
+      const auto& sample = samples.at(motor_id);
+      const auto label = "J" + std::to_string(motor_id);
+      if (!std::isfinite(sample.motor_position_rad) ||
+          !std::isfinite(sample.safety_speed_rad_s)) {
+        throw std::runtime_error(label + " 反馈角度或速度无效");
+      }
+      if (sample.safety_speed_rad_s > kStationarySpeedRadS) {
+        throw std::runtime_error(label + " 仍在运动，请固定机械臂再试");
+      }
     }
-    if (sample.safety_speed_rad_s > kStationarySpeedRadS) {
-      throw std::runtime_error(label + " 仍在运动，请固定机械臂再试");
-    }
-    return sample;
+    return samples;
   };
 
-  const auto before = stationary_sample(motor_ids);
-  std::cout << std::fixed << std::setprecision(6)
-            << label << " 电机角 " << before.motor_position_rad
-            << " rad，关节角 " << before.motion.position << " rad，软件零偏 "
-            << joint->zero_offset_rad << " rad\n";
-  if (options.zero_preview) return 0;
-
-  const auto confirmation = "ZERO " + label;
-  std::cout << "请保持机械臂固定在参考姿态。确认设零请输入 "
-            << confirmation << "，直接回车取消 > " << std::flush;
-  std::string answer;
-  if (!std::getline(std::cin, answer) || answer != confirmation) {
-    std::cout << "已取消设零。\n";
+  const auto before = stationary_samples(motor_ids);
+  std::cout << std::fixed << std::setprecision(6);
+  bool has_software_offset = false;
+  for (const auto* joint : selected_profiles) {
+    const auto& sample = before.at(joint->motor_id);
+    std::cout << "J" << static_cast<int>(joint->motor_id) << " 电机角 "
+              << sample.motor_position_rad << " rad，关节角 "
+              << sample.motion.position << " rad，软件零偏 "
+              << joint->zero_offset_rad << " rad\n";
+    has_software_offset = has_software_offset || joint->zero_offset_rad != 0.0;
+  }
+  if (options.zero_all_motors && has_software_offset) {
+    std::cout
+        << "警告：批量操作只写入电机硬件零位，不会修改 YAML 软件零偏；"
+           "完成后须重新核对软件标定。\n";
+  }
+  if (options.zero_preview) {
+    runtime.shutdown();
     return 0;
   }
-  const auto confirmed = stationary_sample(motor_ids);
-  if (std::abs(confirmed.motor_position_rad - before.motor_position_rad) >
-      kMaximumDriftRad) {
-    throw std::runtime_error(label + " 在确认期间发生位移，请重新对齐参考姿态");
+
+  const auto confirmation =
+      "ZERO J" + std::to_string(selected_profiles.front()->motor_id);
+  if (options.zero_all_motors) {
+    std::cout
+        << "将通过高擎官方整机接口把 J1～J7 当前姿态写为硬件零位并保存。"
+           "按 Enter 确认，输入 q 取消 > "
+        << std::flush;
+  } else {
+    std::cout << "请保持机械臂固定在参考姿态。确认设零请输入 "
+              << confirmation << "，直接回车取消 > " << std::flush;
+  }
+  std::string answer;
+  const bool confirmed_by_user = std::getline(std::cin, answer) &&
+      (options.zero_all_motors ? answer.empty() : answer == confirmation);
+  if (!confirmed_by_user) {
+    std::cout << "已取消设零。\n";
+    runtime.shutdown();
+    return 0;
+  }
+  const auto confirmed = stationary_samples(motor_ids);
+  for (const auto motor_id : motor_ids) {
+    if (std::abs(confirmed.at(motor_id).motor_position_rad -
+                 before.at(motor_id).motor_position_rad) >
+        kMaximumDriftRad) {
+      throw std::runtime_error(
+          "J" + std::to_string(motor_id) +
+          " 在确认期间发生位移，请重新对齐参考姿态");
+    }
   }
 
-  std::cout << "正在设置 " << label << " 的电机零位……\n" << std::flush;
-  try {
-    runtime.setMotorZero(motor_id);
-    const auto after = stationary_sample({motor_id}).motor_position_rad;
-    if (std::abs(after) > kZeroToleranceRad) {
-      throw std::runtime_error("回读角度为 " + std::to_string(after) + " rad");
+  if (options.zero_all_motors) {
+    std::cout << "正在通过高擎官方整机接口设置 J1～J7 零位并保存参数……\n"
+              << std::flush;
+    try {
+      runtime.setAllMotorZeros(motor_ids);
+      const auto after = stationary_samples(motor_ids);
+      std::vector<std::uint8_t> failed;
+      for (const auto motor_id : motor_ids) {
+        const auto position = after.at(motor_id).motor_position_rad;
+        std::cout << "J" << static_cast<int>(motor_id)
+                  << " 回读角度 " << position << " rad\n";
+        if (std::abs(position) > kZeroToleranceRad) {
+          failed.push_back(motor_id);
+        }
+      }
+      if (!failed.empty()) {
+        std::ostringstream message;
+        message << "以下电机回读超出 " << kZeroToleranceRad << " rad：";
+        for (std::size_t index = 0; index < failed.size(); ++index) {
+          if (index != 0) message << "、";
+          message << "J" << static_cast<int>(failed[index]);
+        }
+        throw std::runtime_error(message.str());
+      }
+      std::cout << "J1～J7 批量设零完成，七轴回读均在 "
+                << kZeroToleranceRad << " rad 以内。\n";
+    } catch (const std::exception& error) {
+      std::cerr
+          << "七轴设零结果未能全部确认。请保持机械臂失能，不要运动，"
+             "先使用 --joint all --preview 重新回读。"
+          << error.what() << '\n';
+      runtime.shutdown();
+      return 1;
     }
-    std::cout << label << " 设零完成，回读角度 " << after << " rad\n";
-  } catch (const std::exception& error) {
-    std::cerr << label << " 设零结果未能确认，请保持失能并回读角度。"
-              << error.what() << '\n';
-    return 1;
+    runtime.shutdown();
+    return 0;
   }
+
+  for (const auto* joint : selected_profiles) {
+    const auto motor_id = joint->motor_id;
+    const auto label = "J" + std::to_string(motor_id);
+    std::cout << "正在设置 " << label << " 的电机零位……\n" << std::flush;
+    try {
+      runtime.setMotorZero(motor_id);
+      const auto after =
+          stationary_samples({motor_id}).at(motor_id).motor_position_rad;
+      if (std::abs(after) > kZeroToleranceRad) {
+        throw std::runtime_error(
+            "回读角度为 " + std::to_string(after) + " rad");
+      }
+      std::cout << label << " 设零完成，回读角度 " << after << " rad\n";
+    } catch (const std::exception& error) {
+      std::cerr << label << " 设零结果未能确认，请保持失能并回读角度。"
+                << error.what() << '\n';
+      runtime.shutdown();
+      return 1;
+    }
+  }
+  runtime.shutdown();
   return 0;
 }
 
@@ -6343,7 +6479,8 @@ int main(int argc, char** argv) {
       }
       const auto deployment = wit::runtime::witDeploymentProfile();
       if (options.device != deployment.device ||
-          options.vendor_config != deployment.vendor_config) {
+          !sameFilesystemPath(
+              options.vendor_config, deployment.vendor_config)) {
         throw std::runtime_error("失能监测须使用当前构建的 HT 通信配置");
       }
       const auto control_pending = [&priority] {
@@ -6364,13 +6501,17 @@ int main(int argc, char** argv) {
     const auto handoff_deadline = std::chrono::steady_clock::now() +
                                   std::chrono::seconds(8);
     // 设零确认期间独占仓库内的硬件会话，防止另一控制器同时启动。
-    const bool setting_zero = options.mode == Mode::motor_zero;
-    const auto hardware_lock = setting_zero ? LOCK_EX : LOCK_SH;
+    const bool exclusive_hardware =
+        options.mode == Mode::motor_zero || options.mode == Mode::hardware_info;
+    const auto hardware_lock = exclusive_hardware ? LOCK_EX : LOCK_SH;
     while (true) {
       if (priority.tryLock(LOCK_SH) && hardware.tryLock(hardware_lock)) break;
       if (std::chrono::steady_clock::now() >= handoff_deadline) {
-        if (setting_zero) {
-          throw std::runtime_error("设零需要独占硬件，请先正常退出实机控制会话");
+        if (exclusive_hardware) {
+          throw std::runtime_error(
+              options.mode == Mode::motor_zero
+                  ? "设零需要独占硬件，请先正常退出实机控制会话"
+                  : "版本查询需要独占通信板，请先正常退出实机控制会话和厂家上位机");
         }
         throw std::runtime_error("等待失能监测释放串口超时");
       }
@@ -6390,6 +6531,22 @@ int main(int argc, char** argv) {
 #endif
     if (options.mode == Mode::probe_disabled) {
       return runDisabledProbe(options);
+    }
+    if (options.mode == Mode::hardware_info) {
+      if (options.backend != "high_torque" ||
+          options.transport_type != "high_torque_sdk_serial") {
+        throw std::runtime_error("版本查询仅支持当前 Wit_Rebot_HT 高擎后端");
+      }
+      const auto deployment = wit::runtime::witDeploymentProfile();
+      if (options.device != deployment.device ||
+          !sameFilesystemPath(
+              options.vendor_config, deployment.vendor_config)) {
+        throw std::runtime_error("版本查询须使用当前构建的 HT 通信配置");
+      }
+      auto hardware_backend = openHardware(options);
+      hardware_backend->close();
+      std::cout << "WIT hardware version query completed; no motor was enabled.\n";
+      return 0;
     }
     if (options.mode == Mode::motor_zero) {
       return runMotorZero(options);

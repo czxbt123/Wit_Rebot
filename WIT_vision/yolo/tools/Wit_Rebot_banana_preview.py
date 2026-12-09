@@ -159,11 +159,15 @@ def main():
                 if not depth_ready:
                     draw_label(
                         live,
-                        "Depth unavailable - waiting, grasp disabled",
+                        (
+                            "Depth unavailable - confirmed path continues"
+                            if confirmed
+                            else "Depth unavailable - waiting, grasp disabled"
+                        ),
                         (20, 88),
                     )
                     cv2.imshow(window, live)
-                    if time.monotonic() - waiting_for_frame > 8:
+                    if not confirmed and time.monotonic() - waiting_for_frame > 8:
                         raise RuntimeError(
                             "深度连续 8 秒无有效数据；请检查激光/LDP和相机连接"
                         )
@@ -256,7 +260,7 @@ def main():
                     if scale != 1:
                         live = cv2.resize(live, (round(width * scale), round(height * scale)))
                 cv2.imshow(window, live)
-            elif time.monotonic() - waiting_for_frame > 8:
+            elif not confirmed and time.monotonic() - waiting_for_frame > 8:
                 raise RuntimeError("相机连续 8 秒没有返回完整 RGB-D 帧")
             key = cv2.waitKey(1) & 0xff
             if key in (27, ord("q")) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:

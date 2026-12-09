@@ -1,0 +1,184 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1120" viewBox="0 0 1600 1120">
+  <defs>
+    <linearGradient id="pageBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f8fbff"/>
+      <stop offset="1" stop-color="#eef5ff"/>
+    </linearGradient>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1769c2"/>
+      <stop offset="1" stop-color="#3d8ee8"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#17385f" flood-opacity="0.12"/>
+    </filter>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L8,3 z" fill="#50708f"/>
+    </marker>
+    <style>
+      .zh { font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+      .title { font-size: 38px; font-weight: 700; fill: #16324f; }
+      .subtitle { font-size: 17px; fill: #66809b; }
+      .layer { font-size: 21px; font-weight: 700; fill: #ffffff; letter-spacing: 1px; }
+      .layerSub { font-size: 14px; fill: #ffffff; opacity: 0.88; }
+      .cardTitle { font-size: 19px; font-weight: 700; fill: #1c3958; }
+      .cardSub { font-size: 14px; fill: #67809a; }
+      .groupTitle { font-size: 22px; font-weight: 700; fill: #183754; }
+      .note { font-size: 15px; fill: #52708d; }
+      .flow { font-size: 15px; font-weight: 700; fill: #375a78; }
+      .footer { font-size: 15px; font-weight: 600; fill: #ffffff; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1120" fill="url(#pageBg)"/>
+  <circle cx="1510" cy="65" r="165" fill="#d9eaff" opacity="0.55"/>
+  <circle cx="90" cy="1050" r="190" fill="#dcecff" opacity="0.55"/>
+
+  <text x="800" y="62" text-anchor="middle" class="zh title">Wit_Rebot_HT 统一控制架构</text>
+  <text x="800" y="94" text-anchor="middle" class="zh subtitle">统一入口 · 单一硬件所有者 · 实机与仿真接口一致</text>
+
+  <!-- application layer -->
+  <g filter="url(#shadow)">
+    <rect x="105" y="125" width="1240" height="145" rx="24" fill="#ffffff" stroke="#d5e4f3"/>
+    <rect x="105" y="125" width="145" height="145" rx="24" fill="#8866d7"/>
+    <rect x="226" y="125" width="24" height="145" fill="#8866d7"/>
+  </g>
+  <text x="177" y="190" text-anchor="middle" class="zh layer">应用层</text>
+  <text x="177" y="219" text-anchor="middle" class="zh layerSub">面向任务</text>
+
+  <g>
+    <rect x="282" y="157" width="175" height="80" rx="14" fill="#f4f0ff" stroke="#c9b9ef"/>
+    <text x="369" y="190" text-anchor="middle" class="zh cardTitle">MoveIt 2</text>
+    <text x="369" y="215" text-anchor="middle" class="zh cardSub">规划与碰撞检查</text>
+
+    <rect x="477" y="157" width="175" height="80" rx="14" fill="#f4f0ff" stroke="#c9b9ef"/>
+    <text x="564" y="190" text-anchor="middle" class="zh cardTitle">Demo</text>
+    <text x="564" y="215" text-anchor="middle" class="zh cardSub">标定 · 绘图 · 抓取</text>
+
+    <rect x="672" y="157" width="175" height="80" rx="14" fill="#f4f0ff" stroke="#c9b9ef"/>
+    <text x="759" y="190" text-anchor="middle" class="zh cardTitle">Web</text>
+    <text x="759" y="215" text-anchor="middle" class="zh cardSub">状态与参数中心</text>
+
+    <rect x="867" y="157" width="175" height="80" rx="14" fill="#f4f0ff" stroke="#c9b9ef"/>
+    <text x="954" y="190" text-anchor="middle" class="zh cardTitle">Vision</text>
+    <text x="954" y="215" text-anchor="middle" class="zh cardSub">识别与视觉抓取</text>
+
+    <rect x="1062" y="157" width="250" height="80" rx="14" fill="#f4f0ff" stroke="#c9b9ef"/>
+    <text x="1187" y="190" text-anchor="middle" class="zh cardTitle">ROS 2 / AI / VLA</text>
+    <text x="1187" y="215" text-anchor="middle" class="zh cardSub">标准接口与上层策略</text>
+  </g>
+
+  <!-- interface layer -->
+  <line x1="725" y1="270" x2="725" y2="306" stroke="#50708f" stroke-width="3" marker-end="url(#arrow)"/>
+  <g filter="url(#shadow)">
+    <rect x="105" y="310" width="1240" height="130" rx="24" fill="#ffffff" stroke="#cde3db"/>
+    <rect x="105" y="310" width="145" height="130" rx="24" fill="#35a878"/>
+    <rect x="226" y="310" width="24" height="130" fill="#35a878"/>
+  </g>
+  <text x="177" y="366" text-anchor="middle" class="zh layer">接口层</text>
+  <text x="177" y="395" text-anchor="middle" class="zh layerSub">统一协议</text>
+
+  <rect x="290" y="338" width="300" height="74" rx="14" fill="#edfbf5" stroke="#9fd8bf"/>
+  <text x="440" y="368" text-anchor="middle" class="zh cardTitle">ROS 2 标准接口</text>
+  <text x="440" y="392" text-anchor="middle" class="zh cardSub">Topic · Action · MoveIt move_group</text>
+
+  <rect x="615" y="338" width="300" height="74" rx="14" fill="#edfbf5" stroke="#9fd8bf"/>
+  <text x="765" y="368" text-anchor="middle" class="zh cardTitle">WIT_RPC/1</text>
+  <text x="765" y="392" text-anchor="middle" class="zh cardSub">命令、状态、诊断与生命周期</text>
+
+  <rect x="940" y="338" width="365" height="74" rx="14" fill="#edfbf5" stroke="#9fd8bf"/>
+  <text x="1122" y="368" text-anchor="middle" class="zh cardTitle">统一启动入口</text>
+  <text x="1122" y="392" text-anchor="middle" class="zh cardSub">WIT_ros2/run.py · 产品配置自动选择</text>
+
+  <!-- runtime layer -->
+  <line x1="725" y1="440" x2="725" y2="476" stroke="#50708f" stroke-width="3" marker-end="url(#arrow)"/>
+  <g filter="url(#shadow)">
+    <rect x="105" y="480" width="1240" height="195" rx="24" fill="#ffffff" stroke="#f0d49d"/>
+    <rect x="105" y="480" width="145" height="195" rx="24" fill="#e99b2e"/>
+    <rect x="226" y="480" width="24" height="195" fill="#e99b2e"/>
+  </g>
+  <text x="177" y="557" text-anchor="middle" class="zh layer">运行时层</text>
+  <text x="177" y="586" text-anchor="middle" class="zh layerSub">唯一硬件所有者</text>
+
+  <text x="790" y="520" text-anchor="middle" class="zh groupTitle">witd 实时控制与安全运行时</text>
+  <rect x="284" y="545" width="225" height="91" rx="14" fill="#fff7e8" stroke="#ecc879"/>
+  <text x="396" y="578" text-anchor="middle" class="zh cardTitle">200 Hz 控制循环</text>
+  <text x="396" y="604" text-anchor="middle" class="zh cardSub">命令调度 · 状态同步</text>
+
+  <rect x="529" y="545" width="225" height="91" rx="14" fill="#fff7e8" stroke="#ecc879"/>
+  <text x="641" y="578" text-anchor="middle" class="zh cardTitle">控制器</text>
+  <text x="641" y="604" text-anchor="middle" class="zh cardSub">MIT · POS_VEL · 重力</text>
+
+  <rect x="774" y="545" width="225" height="91" rx="14" fill="#fff7e8" stroke="#ecc879"/>
+  <text x="886" y="578" text-anchor="middle" class="zh cardTitle">安全与生命周期</text>
+  <text x="886" y="604" text-anchor="middle" class="zh cardSub">限位 · 看门狗 · 回零失能</text>
+
+  <rect x="1019" y="545" width="286" height="91" rx="14" fill="#fff7e8" stroke="#ecc879"/>
+  <text x="1162" y="578" text-anchor="middle" class="zh cardTitle">日志与诊断</text>
+  <text x="1162" y="604" text-anchor="middle" class="zh cardSub">CSV · 错误状态 · 运行记录</text>
+
+  <!-- model/algorithm layer -->
+  <line x1="725" y1="675" x2="725" y2="711" stroke="#50708f" stroke-width="3" marker-end="url(#arrow)"/>
+  <g filter="url(#shadow)">
+    <rect x="105" y="715" width="1240" height="142" rx="24" fill="#ffffff" stroke="#bad6ed"/>
+    <rect x="105" y="715" width="145" height="142" rx="24" fill="#438ac7"/>
+    <rect x="226" y="715" width="24" height="142" fill="#438ac7"/>
+  </g>
+  <text x="177" y="774" text-anchor="middle" class="zh layer">算法模型层</text>
+  <text x="177" y="803" text-anchor="middle" class="zh layerSub">共享能力</text>
+
+  <rect x="286" y="747" width="230" height="78" rx="14" fill="#edf7ff" stroke="#a9cae6"/>
+  <text x="401" y="779" text-anchor="middle" class="zh cardTitle">WIT_control</text>
+  <text x="401" y="804" text-anchor="middle" class="zh cardSub">轨迹与控制算法</text>
+
+  <rect x="536" y="747" width="230" height="78" rx="14" fill="#edf7ff" stroke="#a9cae6"/>
+  <text x="651" y="779" text-anchor="middle" class="zh cardTitle">WIT_pinocchio</text>
+  <text x="651" y="804" text-anchor="middle" class="zh cardSub">FK · IK · 动力学</text>
+
+  <rect x="786" y="747" width="230" height="78" rx="14" fill="#edf7ff" stroke="#a9cae6"/>
+  <text x="901" y="779" text-anchor="middle" class="zh cardTitle">WIT_description</text>
+  <text x="901" y="804" text-anchor="middle" class="zh cardSub">URDF · Mesh · 坐标系</text>
+
+  <rect x="1036" y="747" width="269" height="78" rx="14" fill="#edf7ff" stroke="#a9cae6"/>
+  <text x="1170" y="779" text-anchor="middle" class="zh cardTitle">WIT_core</text>
+  <text x="1170" y="804" text-anchor="middle" class="zh cardSub">协议 · 驱动 · 公共类型</text>
+
+  <!-- backend layer -->
+  <line x1="725" y1="857" x2="725" y2="893" stroke="#50708f" stroke-width="3" marker-end="url(#arrow)"/>
+  <g filter="url(#shadow)">
+    <rect x="105" y="897" width="1240" height="152" rx="24" fill="#ffffff" stroke="#efc4c4"/>
+    <rect x="105" y="897" width="145" height="152" rx="24" fill="#d85b5b"/>
+    <rect x="226" y="897" width="24" height="152" fill="#d85b5b"/>
+  </g>
+  <text x="177" y="958" text-anchor="middle" class="zh layer">执行后端</text>
+  <text x="177" y="987" text-anchor="middle" class="zh layerSub">实机 / 仿真</text>
+
+  <rect x="286" y="929" width="344" height="88" rx="16" fill="#fff1f1" stroke="#e6aaaa"/>
+  <text x="458" y="962" text-anchor="middle" class="zh cardTitle">真实机械臂</text>
+  <text x="458" y="988" text-anchor="middle" class="zh cardSub">USB → CAN-FD → Panthera-HT J1～J7</text>
+
+  <rect x="660" y="929" width="645" height="88" rx="16" fill="#fff1f1" stroke="#e6aaaa"/>
+  <text x="982" y="960" text-anchor="middle" class="zh cardTitle">WIT_SIMULATOR/1</text>
+  <text x="982" y="989" text-anchor="middle" class="zh cardSub">MuJoCo　·　Gazebo　·　Isaac Sim</text>
+
+  <!-- right-side flow -->
+  <g>
+    <rect x="1382" y="180" width="150" height="730" rx="26" fill="#ffffff" stroke="#ccdeee" filter="url(#shadow)"/>
+    <text x="1457" y="225" text-anchor="middle" class="zh groupTitle">闭环数据流</text>
+    <line x1="1457" y1="270" x2="1457" y2="808" stroke="#50708f" stroke-width="3" marker-end="url(#arrow)"/>
+    <rect x="1401" y="292" width="112" height="58" rx="13" fill="#f4f0ff" stroke="#c9b9ef"/>
+    <text x="1457" y="327" text-anchor="middle" class="zh flow">任务目标</text>
+    <rect x="1401" y="400" width="112" height="58" rx="13" fill="#edfbf5" stroke="#9fd8bf"/>
+    <text x="1457" y="435" text-anchor="middle" class="zh flow">轨迹命令</text>
+    <rect x="1401" y="508" width="112" height="58" rx="13" fill="#fff7e8" stroke="#ecc879"/>
+    <text x="1457" y="543" text-anchor="middle" class="zh flow">安全校验</text>
+    <rect x="1401" y="616" width="112" height="58" rx="13" fill="#edf7ff" stroke="#a9cae6"/>
+    <text x="1457" y="651" text-anchor="middle" class="zh flow">控制输出</text>
+    <rect x="1401" y="724" width="112" height="58" rx="13" fill="#fff1f1" stroke="#e6aaaa"/>
+    <text x="1457" y="759" text-anchor="middle" class="zh flow">执行反馈</text>
+    <path d="M1426 821 C1360 870 1360 280 1426 252" fill="none" stroke="#35a878" stroke-width="3" stroke-dasharray="8 7" marker-end="url(#arrow)"/>
+    <text x="1390" y="548" text-anchor="middle" transform="rotate(-90 1390 548)" class="zh note">状态与诊断持续回传</text>
+  </g>
+
+  <rect x="305" y="1073" width="990" height="31" rx="15" fill="url(#brand)" opacity="0.96"/>
+  <text x="800" y="1095" text-anchor="middle" class="zh footer">安全边界：只有 witd 可以直接拥有串口和电机；上层应用统一通过 ROS 2 或 WIT_RPC/1 访问</text>
+</svg>

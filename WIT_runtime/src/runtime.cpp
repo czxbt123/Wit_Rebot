@@ -521,6 +521,22 @@ void RuntimeCore::setMotorZero(std::uint8_t motor_id) {
   feedback_.erase(motor_id);
 }
 
+void RuntimeCore::setAllMotorZeros(
+    const std::vector<std::uint8_t>& motor_ids) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ != RuntimeState::ready || !active_motors_.empty()) {
+    throw std::logic_error("all motors must be disabled before setting zero");
+  }
+  if (motor_ids.empty()) {
+    throw std::invalid_argument("all-motor zero requires at least one motor");
+  }
+  hardware_->setAllZeros(motor_ids);
+  hardware_->flushCommands();
+  for (const auto motor_id : motor_ids) {
+    feedback_.erase(motor_id);
+  }
+}
+
 void RuntimeCore::storeMotorParameters(std::uint8_t motor_id) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (state_ != RuntimeState::ready || !active_motors_.empty()) {

@@ -8,6 +8,7 @@ miniforge3/
 **/*.pyc
 **/build/
 **/install/
+/symlink_install_manifest.txt
 **/log/
 /CMakeFiles/
 **/dist/

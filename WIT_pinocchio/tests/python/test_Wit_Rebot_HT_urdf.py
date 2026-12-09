@@ -62,10 +62,10 @@ def test_panthera_visual_meshes_are_local_and_loadable():
     assert len(visual.geometryObjects) == len(meshes)
     mesh_by_name = {Path(obj.meshPath).name: obj for obj in visual.geometryObjects}
     black = [0.066667, 0.074510, 0.070588, 1.0]
-    silver = [0.796078432, 0.823529412, 0.937254902, 1.0]
+    silver = [0.80, 0.80, 0.80, 1.0]
     jaw = [0.988235295, 0.988235295, 0.988235295, 1.0]
-    blue = [0.250980, 0.560784, 0.721569, 1.0]
-    expected = {"silver": silver, "blue": blue, "black": black, "white": jaw}
+    # The CAD mesh names keep the original "blue" suffix for the arm inserts.
+    expected = {"silver": silver, "blue": black, "black": black, "white": jaw}
     for name, obj in mesh_by_name.items():
         material = next(color for color in expected if color in Path(name).stem.split("_"))
         np.testing.assert_allclose(obj.meshColor, expected[material])

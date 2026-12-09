@@ -29,7 +29,7 @@ python WIT_ros2/run.py demo 10_Wit_rebot_cartesian_sine
 
 各项功能见 [编号程序说明](demos/README.md)，完整编号和工作区启动方式见
 [MoveIt 应用 Demo](../WIT_ros2/docs/EXAMPLES_ZH.md)。
-Panthera-HT 单轴电机设零使用 [03_Wit_rebot_set_motor_zero.py](demos/03_Wit_rebot_set_motor_zero.py)。
+Panthera-HT 单轴或七轴批量电机设零使用 [03_Wit_rebot_set_motor_zero.py](demos/03_Wit_rebot_set_motor_zero.py)。
 
 将运动学或重力补偿CSV转换为PNG图表：
 

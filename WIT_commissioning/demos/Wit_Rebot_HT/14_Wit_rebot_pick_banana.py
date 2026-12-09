@@ -114,6 +114,11 @@ def _append_box_placement(plan_path, box_result_path, box_frame_path, hand_eye, 
         pos_rot_to_se3,
         solve_ik,
     )
+    from wit_vision.grasping import (
+        fingertip_mesh,
+        load_stl_vertices,
+        orientation_perturbations,
+    )
 
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     box = json.loads(box_result_path.read_text(encoding="utf-8"))
@@ -209,28 +214,17 @@ def _append_box_placement(plan_path, box_result_path, box_frame_path, hand_eye, 
     if not 0.01 <= release_clearance < approach_clearance <= 0.25:
         raise ValueError("盒子放置高度参数不合法")
 
-    approach = lift.copy()
-    approach[:3, :3] = _box_release_rotation(lift[:3, :3], normal_base)
-    approach[:3, 3] = rim_center + normal_base * approach_clearance
-    release = approach.copy()
-    release[:3, 3] = rim_center + normal_base * release_clearance
+    release_rotation = _box_release_rotation(lift[:3, :3], normal_base)
+    approach_position = rim_center + normal_base * approach_clearance
+    release_position = rim_center + normal_base * release_clearance
     # The reviewed lift already clears the tabletop by 60 mm.  Raising again
     # at the banana XY can cross J4's limit in this compact workspace; retain
     # the verified lift pose as the transport start and then move directly to
     # the high box approach pose.
-    transport = lift.copy()
-    transforms = (
-        ("place_transport", transport),
-        ("place_approach", approach),
-        ("place_release", release),
-        ("place_retreat", approach),
-    )
-
     data = model.createData()
     frame_id = get_end_effector_frame_id(model)
-    seed = lift_joints
-    placement_waypoints = []
-    for name, transform in transforms:
+
+    def solve_waypoint(name, transform, seed):
         result = solve_ik(
             model,
             data,
@@ -241,7 +235,7 @@ def _append_box_placement(plan_path, box_result_path, box_frame_path, hand_eye, 
             position_only=False,
         )
         if not result.success:
-            raise RuntimeError(f"{name} 逆运动学不可达，误差 {result.error:.6f}")
+            return None
         _, actual_rotation, actual_transform = compute_fk(
             model,
             pad_q_for_model(model, result.q, controlled_joints=6),
@@ -258,22 +252,124 @@ def _append_box_placement(plan_path, box_result_path, box_frame_path, hand_eye, 
         )
         rotation_error_deg = float(np.degrees(np.arccos(cosine)))
         if position_error > 0.002 or rotation_error_deg > 0.5:
-            raise RuntimeError(
-                f"{name} IK 精度不足：{position_error*1000:.2f} mm / "
-                f"{rotation_error_deg:.3f}°"
-            )
-        placement_waypoints.append(
-            {
-                "name": name,
-                "base_from_tcp": transform.tolist(),
-                "arm_joints_rad": result.q.tolist(),
-                "ik_success": True,
-                "ik_combined_error": float(result.error),
-                "fk_position_error_m": position_error,
-                "fk_rotation_error_deg": rotation_error_deg,
-            }
+            return None
+        return result, {
+            "name": name,
+            "base_from_tcp": transform.tolist(),
+            "arm_joints_rad": result.q.tolist(),
+            "ik_success": True,
+            "ik_combined_error": float(result.error),
+            "fk_position_error_m": position_error,
+            "fk_rotation_error_deg": rotation_error_deg,
+        }
+
+    mesh_cfg = settings["support_surface"]["tcp_mesh"]
+    mesh_translation = np.asarray(
+        mesh_cfg.get("mesh_to_tcp_translation_m", [0.0, 0.0, 0.0]),
+        dtype=np.float64,
+    )
+    left_mesh = load_stl_vertices((GRASP / mesh_cfg["left_finger"]).resolve())
+    right_mesh = load_stl_vertices((GRASP / mesh_cfg["right_finger"]).resolve())
+    front_mesh = fingertip_mesh(
+        left_mesh + mesh_translation,
+        right_mesh + mesh_translation,
+        float(plan["gripper_width_visualization_m"]),
+        float(mesh_cfg["support_tip_length_m"]),
+    )
+    minimum_rim_clearance = float(
+        placement_cfg.get("minimum_finger_clearance_above_rim_m", 0.005)
+    )
+    maximum_tilt = float(placement_cfg.get("placement_maximum_tilt_deg", 45.0))
+    tilt_step = float(placement_cfg.get("placement_tilt_step_deg", 5.0))
+    if not 0.0 <= minimum_rim_clearance <= release_clearance:
+        raise ValueError("盒沿上方的最小指爪间隙参数不合法")
+
+    orientation_candidates = [
+        (
+            "vertical",
+            np.eye(3),
+            {"tilt_y_deg": 0.0, "tilt_z_deg": 0.0, "roll_deg": 0.0,
+             "tilt_magnitude_deg": 0.0},
         )
-        seed = result.q
+    ]
+    orientation_candidates.extend(
+        (name, delta, metadata)
+        for name, delta, metadata in orientation_perturbations(
+            maximum_tilt, tilt_step
+        )
+        if abs(float(metadata["roll_deg"])) < 1e-9
+    )
+
+    accepted = []
+    selected_tilt = None
+    for variant_name, delta, metadata in orientation_candidates:
+        tilt = float(metadata["tilt_magnitude_deg"])
+        if selected_tilt is not None and tilt > selected_tilt + 1e-9:
+            break
+        rotation = release_rotation @ delta
+        minimum_release_height = float(
+            np.min((front_mesh @ rotation.T) @ normal_base) + release_clearance
+        )
+        if minimum_release_height < minimum_rim_clearance:
+            continue
+        approach = lift.copy()
+        approach[:3, :3] = rotation
+        approach[:3, 3] = approach_position
+        release = approach.copy()
+        release[:3, 3] = release_position
+        approach_solution = solve_waypoint(
+            "place_approach", approach, lift_joints
+        )
+        if approach_solution is None:
+            continue
+        release_solution = solve_waypoint(
+            "place_release", release, approach_solution[0].q
+        )
+        if release_solution is None:
+            continue
+        retreat_solution = solve_waypoint(
+            "place_retreat", approach, release_solution[0].q
+        )
+        if retreat_solution is None:
+            continue
+        cost = float(
+            np.linalg.norm(approach_solution[0].q - lift_joints)
+            + np.linalg.norm(release_solution[0].q - approach_solution[0].q)
+            + np.linalg.norm(retreat_solution[0].q - release_solution[0].q)
+        )
+        selected_tilt = tilt
+        accepted.append(
+            (
+                cost,
+                variant_name,
+                metadata,
+                minimum_release_height,
+                approach_solution[1],
+                release_solution[1],
+                retreat_solution[1],
+            )
+        )
+
+    if not accepted:
+        raise RuntimeError(
+            "盒口位置可达，但在允许的放置倾角和指爪盒沿间隙内没有完整姿态"
+        )
+    placement_choice = min(accepted, key=lambda item: item[0])
+    _, placement_variant, placement_adjustment, finger_rim_clearance, *solved = (
+        placement_choice
+    )
+    placement_waypoints = [
+        {
+            "name": "place_transport",
+            "base_from_tcp": lift.tolist(),
+            "arm_joints_rad": lift_joints.tolist(),
+            "ik_success": True,
+            "ik_combined_error": float(by_name["lift"]["ik_combined_error"]),
+            "fk_position_error_m": float(by_name["lift"]["fk_position_error_m"]),
+            "fk_rotation_error_deg": float(by_name["lift"]["fk_rotation_error_deg"]),
+        },
+        *solved,
+    ]
 
     plan["waypoints"].extend(placement_waypoints)
     plan["placement"] = {
@@ -286,6 +382,9 @@ def _append_box_placement(plan_path, box_result_path, box_frame_path, hand_eye, 
         "estimated_planar_spans_m": spans,
         "approach_above_rim_m": approach_clearance,
         "release_above_rim_m": release_clearance,
+        "orientation_variant": placement_variant,
+        "orientation_adjustment": placement_adjustment,
+        "minimum_front_finger_height_above_rim_m": finger_rim_clearance,
         "source_result": str(box_result_path),
     }
     plan_path.write_text(
@@ -364,6 +463,10 @@ def main():
     box_frame = directory / "box_rgbd.npz"
     box_result = directory / "box.json"
     print(f"本次记录 {directory}", flush=True)
+    terminal = sys.stdout
+
+    def status(message):
+        print(message, file=terminal, flush=True)
 
     def detect(camera_args, output, log):
         # 现场和回放使用同一模型和设备选择规则。
@@ -405,6 +508,22 @@ def main():
                 reason = "路径碰撞检查未通过" if failure.get("collision_rejections") else "当前夹点没有完整可达的抓取路径"
                 raise RuntimeError(f"{reason}，详见 {plan}")
             raise RuntimeError(f"抓取规划进程退出（{result.returncode}），请查看本轮终端或 execution.log")
+        planned = json.loads(plan.read_text())
+        insertion = planned.get("adaptive_fingertip_insertion")
+        if insertion:
+            status(
+                "夹爪几何修正｜实际内缩 "
+                f"{insertion['applied_m'] * 1000:.1f}/"
+                f"{insertion['requested_m'] * 1000:.1f} mm｜"
+                "斜抓下降 "
+                f"{insertion.get('oblique_front_face_lowering_m', 0.0) * 1000:.1f} mm｜"
+                "倾角额外下探 "
+                f"{insertion.get('oblique_additional_contact_descent_m', 0.0) * 1000:.1f} mm｜"
+                "贴近下降 "
+                f"{insertion.get('front_mesh_contact_lowering_m', 0.0) * 1000:.1f} mm｜"
+                "前端宽度/倾角抬高 "
+                f"{insertion.get('front_mesh_normal_lift_m', 0.0) * 1000:.1f} mm"
+            )
         if args.place_in_box:
             placement = _append_box_placement(
                 plan,
@@ -416,7 +535,11 @@ def main():
             status(
                 "盒子放置路径完成｜盒口短边 "
                 f"{placement['estimated_planar_spans_m'][0] * 1000:.0f} mm｜"
-                f"盒沿高度 {placement['estimated_box_height_m'] * 1000:.0f} mm"
+                f"盒沿高度 {placement['estimated_box_height_m'] * 1000:.0f} mm｜"
+                "放置倾角 "
+                f"{placement['orientation_adjustment']['tilt_magnitude_deg']:.1f}°｜"
+                "指爪高于盒沿 "
+                f"{placement['minimum_front_finger_height_above_rim_m'] * 1000:.1f} mm"
             )
         options = argparse.Namespace(plan=plan, control_mode=args.control_mode, grip="soft",
                                      matched_timing=False, payload=payload_path, dry_run=args.replay,
@@ -439,11 +562,6 @@ def main():
         detect(["--input", REFERENCE.with_suffix(".npz")], detection, None)
         return plan_and_execute(joints)
 
-    terminal = sys.stdout
-
-    def status(message):
-        print(message, file=terminal, flush=True)
-
     stages = {
         "pregrasp": "前往香蕉上方", "grasp": "沿接近方向下降",
         "gripper": "J7 软夹，检查是否夹住", "lift": "已检测到接触，抬起",
@@ -465,8 +583,6 @@ def main():
         "observation": "恢复拍摄姿态",
     }
     def show_stage(label):
-        if viewer.poll() is not None:
-            raise RuntimeError(f"实时相机已关闭，抓取中止。详情见 {view_log}")
         status(stages[label])
 
     # Timing belongs to the shared commissioning console.  Keep it identical
@@ -578,8 +694,6 @@ def main():
                         raise RuntimeError(
                             f"盒子三维定位失败，请查看 {directory / 'execution.log'}"
                         )
-                if viewer.poll() is not None:
-                    raise RuntimeError("相机预览已关闭，本次取消")
                 # The preview only enables Enter after the arm is settled and
                 # saves the exact unannotated frame shown to the operator.  A
                 # second camera capture and a second complete YOLO process used
@@ -594,10 +708,18 @@ def main():
                     directory / "confirmed.npz",
                     detection.with_suffix(".npz"),
                 )
-                if viewer.poll() is not None:
-                    raise RuntimeError("相机预览已关闭，本次取消")
+                # All camera-derived inputs are now immutable files.  Stop
+                # the live stream before planning and motion; execution uses
+                # only the reviewed plan and robot feedback from this point.
+                (directory / "preview.stop").touch()
                 status(
-                    f"三维夹点完成｜夹取高度 "
+                    f"三维夹点完成｜香蕉估计高度 "
+                    f"{first['statistics'].get('estimated_object_height_m', first['statistics']['measured_target_height_m'])*1000:.1f} mm｜"
+                    f"可见表面起伏 "
+                    f"{first['statistics'].get('visible_target_height_m', first['statistics']['measured_target_height_m'])*1000:.1f} mm｜"
+                    f"夹持中心 "
+                    f"{first['statistics']['planned_pinch_height_over_support_m']*1000:.1f} mm｜"
+                    f"指尖 TCP "
                     f"{first['statistics']['planned_tcp_height_over_support_m']*1000:.1f} mm｜"
                     "正在检查路径"
                 )

@@ -4,7 +4,8 @@ robot_profile: configs/robots/Wit_Rebot_HT_v1.yaml
 calibration: configs/calibrations/Wit_Rebot_HT_arm.yaml
 deployment: configs/deployments/Wit_Rebot_HT_linux.yaml
 commissioning: WIT_commissioning/config/Wit_Rebot_commissioning.yaml
-payload: configs/payloads/Wit_Rebot_HT_camera_cad.yaml
+# HT 使用 WIT_description/urdf/Wit_Rebot_HT_accessories.yaml 选择相机。
+payload: configs/payloads/empty_tool.yaml
 controllers:
   gravity: configs/controllers/Wit_Rebot_HT/gravity.yaml
   gravity_lock: configs/controllers/Wit_Rebot_HT/gravity_lock.yaml

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 from pathlib import Path
 import subprocess
+from tempfile import NamedTemporaryFile
 
 import yaml
 
@@ -61,11 +63,42 @@ def active_controller(name: str) -> tuple[Path, dict]:
 
 def active_payload(override: Path | None = None) -> tuple[Path, dict]:
     """Load the selected fixed payload, with an optional per-session override."""
-    if override is None:
-        path, payload = active_file("payload")
-    else:
+    profile = active_profile()
+    accessories = None
+    camera_model = None
+    accessories_path = PROJECT_ROOT / "WIT_description/urdf/Wit_Rebot_HT_accessories.yaml"
+    if profile.get("product") == "WIT_REBOT_HT_V1":
+        accessories = load_yaml(accessories_path)
+        for name in ("camera", "finger_rings", "handle"):
+            if accessories[name]["enabled"] not in (0, 1):
+                raise RuntimeError(f"{accessories_path}: {name}.enabled 必须为 0 或 1")
+        if override is None and accessories["camera"]["enabled"]:
+            camera_model = accessories["camera"].get("model")
+            if not isinstance(camera_model, str) or not camera_model:
+                raise RuntimeError(f"{accessories_path}: camera.model 必须指定相机型号")
+        elif override is not None:
+            # Keep explicit --payload paths from the earlier split configuration usable.
+            legacy_profiles = {
+                PROJECT_ROOT / "configs/payloads/Wit_Rebot_HT_camera_cad.yaml": "gemini_pro_plus",
+                accessories_path.with_name("Wit_Rebot_HT_Gemini_Pro_Plus.yaml"): "gemini_pro_plus",
+                accessories_path.with_name("Wit_Rebot_HT_RealSense_D405.yaml"): "realsense_d405",
+            }
+            override_path = override.expanduser().resolve()
+            if not override_path.is_file():
+                camera_model = legacy_profiles.get(override_path)
+    if camera_model is not None:
+        path = accessories_path
+        payload = accessories["camera_profiles"].get(camera_model)
+        if payload is None:
+            raise RuntimeError(f"{path}: 未配置相机型号 {camera_model}")
+    elif override is not None:
         path = override.expanduser().resolve()
         payload = load_yaml(path)
+    elif accessories is not None:
+        path = PROJECT_ROOT / "configs/payloads/empty_tool.yaml"
+        payload = load_yaml(path)
+    else:
+        path, payload = active_file("payload")
     frame = payload.get("frame")
     mass = payload.get("mass_kg")
     center = payload.get("center_of_mass_m")
@@ -96,7 +129,60 @@ def active_payload(override: Path | None = None) -> tuple[Path, dict]:
     result["mass_kg"] = mass_value
     result["center_of_mass_m"] = center_values
     result["inertia_kg_m2"] = inertia_rows
+    if accessories is not None and "ht_accessory_parts" not in result:
+        selected = ["left_ring", "right_ring"] if accessories["finger_rings"]["enabled"] else []
+        if accessories["handle"]["enabled"]:
+            selected.append("handle")
+        if selected:
+            parts = accessories["parts"]
+            model_path = PROJECT_ROOT / load_yaml(PROJECT_ROOT / profile["robot_profile"])["description"]["urdf"]
+            return _combined_payload(result, model_path, {name: parts[name] for name in selected})
+    if camera_model is not None:
+        path = _payload_snapshot(result)
     return path, result
+
+
+def _combined_payload(payload: dict, model_path: Path, parts: dict) -> tuple[Path, dict]:
+    """Combine wrist accessories in the payload frame of the six-axis runtime."""
+    import numpy as np
+    import pinocchio as pin
+
+    model = pin.buildModelFromUrdf(str(model_path))
+    names = {payload["frame"], *(part["frame"] for part in parts.values())}
+    if any(not model.existFrame(name) for name in names):
+        raise RuntimeError(f"负载或配件坐标系不在模型中：{', '.join(sorted(names))}")
+    target = model.frames[model.getFrameId(payload["frame"])]
+    if any(model.frames[model.getFrameId(name)].parentJoint != target.parentJoint for name in names):
+        raise RuntimeError("指环、长握把与负载必须安装在同一末端关节下")
+
+    def inertia(part: dict) -> pin.Inertia:
+        return pin.Inertia(part["mass_kg"], np.asarray(part["center_of_mass_m"]), np.asarray(part["inertia_kg_m2"]))
+    combined = inertia(payload)
+    for part in parts.values():
+        frame = model.frames[model.getFrameId(part["frame"])]
+        combined += (target.placement.inverse() * frame.placement).act(inertia(part))
+    result = dict(
+        payload,
+        payload="+".join([str(payload.get("payload", "custom")), *parts]),
+        mass_kg=float(combined.mass),
+        center_of_mass_m=combined.lever.tolist(),
+        inertia_kg_m2=combined.inertia.tolist(),
+        ht_accessory_parts={name: part["mass_kg"] for name, part in parts.items()},
+    )
+    return _payload_snapshot(result), result
+
+
+def _payload_snapshot(payload: dict) -> Path:
+    """Keep a standalone payload for subprocesses that accept a YAML path."""
+    content = yaml.safe_dump(payload, allow_unicode=True)
+    cache = Path.home() / ".cache/wit_rebot/payloads"
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / (hashlib.sha256(content.encode()).hexdigest() + ".yaml")
+    if not path.is_file():
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=cache, delete=False) as temporary:
+            temporary.write(content)
+        Path(temporary.name).replace(path)
+    return path
 
 
 def payload_arguments(payload: dict) -> list[str]:

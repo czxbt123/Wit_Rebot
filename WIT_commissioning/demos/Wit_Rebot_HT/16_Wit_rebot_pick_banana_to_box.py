@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""识别香蕉和开放纸盒，抓取香蕉放入盒中并返回准备抓取点。"""
+"""识别香蕉和开放纸盒，以 HT 自适应夹爪几何抓取并放入盒中。"""
 
 import argparse
 from pathlib import Path
@@ -35,6 +35,10 @@ def main() -> int:
     args = parser.parse_args()
 
     control_mode = args.control_mode or choose_control_mode()
+    print(
+        "HT 自适应抓取已启用：垂直抓不增加 Z 偏移；斜抓按指爪前端跨度"
+        "自动下降，并用真实指爪 STL 校验最低点。"
+    )
     command = [
         sys.executable,
         str(DEMO14),

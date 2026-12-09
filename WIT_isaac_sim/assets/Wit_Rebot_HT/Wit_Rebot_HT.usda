@@ -217,6 +217,7 @@ def Xform "Wit_Rebot_HT" (
             prepend references = @./cad_meshes.usdc@</link2_blue>
         )
         {
+            color3f[] primvars:displayColor = [(0.066667, 0.074510, 0.070588)]
             uniform token physics:approximation = "convexHull"
         }
 
@@ -267,6 +268,7 @@ def Xform "Wit_Rebot_HT" (
             prepend references = @./cad_meshes.usdc@</link3_blue>
         )
         {
+            color3f[] primvars:displayColor = [(0.066667, 0.074510, 0.070588)]
             uniform token physics:approximation = "convexHull"
         }
 
@@ -449,7 +451,7 @@ def Xform "Wit_Rebot_HT" (
     {
         point3f physics:centerOfMass = (-0.02441731, -0.00024735974, -0.024359072)
         float3 physics:diagonalInertia = (0.000009788417, 0.00003668398, 0.000043428277)
-        float physics:mass = 0.07233
+        float physics:mass = 0.063
         quatf physics:principalAxes = (0.82939285, 0.0036784525, -0.5586478, -0.0025525962)
         double3 xformOp:translate = (0.157839, -0.00163014, 0.261949)
         uniform token[] xformOpOrder = ["xformOp:translate"]

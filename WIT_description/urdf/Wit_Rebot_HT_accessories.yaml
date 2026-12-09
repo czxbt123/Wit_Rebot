@@ -1,0 +1,89 @@
+# 0 拆除，1 安装。修改后重新启动模型和重力补偿程序。
+camera:
+  enabled: 1
+  model: gemini_pro_plus  # gemini_pro_plus 或 realsense_d405
+finger_rings:
+  enabled: 0  # 1 同时安装左右两只，共 25.5 g
+handle:
+  enabled: 0  # 1 安装腕部下方的长握把，60 g
+
+# 相机负载、网格和碰撞尺寸。
+camera_profiles:
+  gemini_pro_plus:
+    schema_version: 1
+    payload: wit_rebot_ht_gemini_pro_plus
+    mass_source: measured
+    center_of_mass_source: cad
+    inertia_source: cad
+    frame: camera_link
+    # 相机总成实测质量。质心和惯量沿用 CAD 估计，以 camera_link 表达。
+    mass_kg: 0.063
+    center_of_mass_m: [-0.0244173085613352, -0.000247359734812031, -0.0243590715941752]
+    inertia_kg_m2:
+      - [3.86771593893844e-05, 1.04650501319172e-07, -1.17150709566836e-05]
+      - [1.04650501319172e-07, 3.66821807008179e-05, 1.99724226250926e-07]
+      - [-1.17150709566836e-05, 1.99724226250926e-07, 1.45413364558256e-05]
+    mesh: Wit_Rebot_HT/cad2/camera_link_black.stl
+    collision_box:
+      center_m: [-0.0306881703436, -0.000521654263139, -0.0262001864612]
+      size_m: [0.0780028775334, 0.0685427635908, 0.0939555093646]
+  realsense_d405:
+    schema_version: 1
+    payload: wit_rebot_ht_realsense_d405
+    mass_source: manufacturer_reference
+    frame: camera_link
+    # HT Python SDK V1.1.0 D405 and bracket, expressed in WIT camera_link.
+    # The STL has the same rigid transform applied, relative to link6.
+    mass_kg: 0.08
+    center_of_mass_m: [-0.019527765782231, 0.00030792788744445, -0.038386615442118]
+    inertia_kg_m2:
+      - [3.6904514693174e-05, 1.4194641660158e-08, -6.8056352104347e-06]
+      - [1.4194641660158e-08, 3.1722838132363e-05, -4.7327919894007e-09]
+      - [-6.8056352104347e-06, -4.7327919894007e-09, 1.6016600070533e-05]
+    mesh: Wit_Rebot_HT/accessories/realsense_d405.stl
+    visual_black_mesh: Wit_Rebot_HT/accessories/realsense_d405_black.stl
+    visual_silver_mesh: Wit_Rebot_HT/accessories/realsense_d405_silver.stl
+    collision_box:
+      center_m: [-0.029780092649162, 0.00035446137189865, -0.046827758604195]
+      size_m: [0.083079809322953, 0.064999997615814, 0.090964490664192]
+
+# 指环和握把的参数使用各自父连杆的局部坐标。
+parts:
+  # HT assembly CAD, local coordinates of each parent frame.
+  # Mass from measured ring pair or vendor handle reference. CAD assumes uniform density.
+  left_ring:
+    frame: finger_left_link
+    ros_frame: L_finger
+    mesh: Wit_Rebot_HT/accessories/left_ring.stl
+    mass_kg: 0.01275
+    center_of_mass_m: [-0.0880828038292, 0.0206772127979, -0.0444716627103]
+    inertia_kg_m2:
+    - [4.152981533812e-06, -3.196969465989e-08, 1.327745353152e-06]
+    - [-3.196969465989e-08, 4.235945250651e-06, -4.369467190438e-08]
+    - [1.327745353152e-06, -4.369467190438e-08, 2.200296473518e-06]
+    box_center_m: [-0.09250000119209, 0.018500000122, -0.04600000008941]
+    box_size_m: [0.03900000452995, 0.03300000005402, 0.04800000041723]
+  right_ring:
+    frame: finger_right_link
+    ros_frame: R_finger
+    mesh: Wit_Rebot_HT/accessories/right_ring.stl
+    mass_kg: 0.01275
+    center_of_mass_m: [-0.08808310941931, -0.0206788862759, -0.0444749357791]
+    inertia_kg_m2:
+    - [4.152790788037e-06, 3.194670561299e-08, 1.327397006252e-06]
+    - [3.194670561299e-08, 4.235555466708e-06, 4.343752145772e-08]
+    - [1.327397006252e-06, 4.343752145772e-08, 2.199948823771e-06]
+    box_center_m: [-0.09250000119209, -0.018500000122, -0.04600000008941]
+    box_size_m: [0.03900000452995, 0.03300000005402, 0.04800000041723]
+  handle:
+    frame: link6
+    ros_frame: link6
+    mesh: Wit_Rebot_HT/accessories/handle.stl
+    mass_kg: 0.06
+    center_of_mass_m: [0.031654503846, -5.70619899996e-07, -0.06923929681325]
+    inertia_kg_m2:
+    - [7.77418949861e-05, 8.480821245539e-11, -1.786244559719e-07]
+    - [8.480821245539e-11, 7.655123940613e-05, -1.665423826123e-11]
+    - [-1.786244559719e-07, -1.665423826123e-11, 8.896042700761e-06]
+    box_center_m: [0.03116979077458, 0.0, -0.06628022507357]
+    box_size_m: [0.03454174846411, 0.06499999761581, 0.132060450007]

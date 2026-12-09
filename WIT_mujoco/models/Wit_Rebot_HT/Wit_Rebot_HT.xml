@@ -50,7 +50,7 @@
                     <body name="gripper_L_link" pos="0 0.04 0">
                       <joint name="L_finger_joint" type="slide" axis="0 -1 0" range="0 0.04" damping="2" />
                       <inertial pos="-0.0672225536104 0.017608732603 6.55379612457e-05" mass="0.05808105985627025" fullinertia="1.31572316283e-05 3.62546652629e-05 3.30471529722e-05 3.75501441013e-06 -8.13002689026e-07 9.80870187887e-08" />
-                      <geom type="mesh" mesh="finger_left_link_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+                      <geom type="mesh" mesh="finger_left_link_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
                       <geom type="mesh" mesh="finger_left_link_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
                       <geom type="mesh" mesh="finger_left_link_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
                       <geom type="mesh" mesh="finger_left_link_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
@@ -60,7 +60,7 @@
                     <body name="gripper_R_link" pos="0 -0.04 0">
                       <joint name="R_finger_joint" type="slide" axis="0 1 0" range="0 0.04" damping="2" />
                       <inertial pos="-0.0672225530226 -0.0176108057452 0.000165600812674" mass="0.05808105986138521" fullinertia="1.31417696924e-05 3.62393132719e-05 3.30470445916e-05 -3.75680533192e-06 1.01226752941e-06 9.19535091239e-08" />
-                      <geom type="mesh" mesh="finger_right_link_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+                      <geom type="mesh" mesh="finger_right_link_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
                       <geom type="mesh" mesh="finger_right_link_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
                       <geom type="mesh" mesh="finger_right_link_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
                       <geom type="mesh" mesh="finger_right_link_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
@@ -69,54 +69,54 @@
                     </body>
                     <geom type="mesh" mesh="gripper_center_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
                     <geom type="mesh" mesh="gripper_center_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
-                    <geom type="mesh" mesh="gripper_center_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+                    <geom type="mesh" mesh="gripper_center_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
                     <geom type="mesh" mesh="gripper_center_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
                   </body>
                   <body name="camera_link" pos="0.07632 -0.00035446 0.09256">
-                    <inertial pos="-0.0244173085613 -0.000247359734812 -0.0243590715942" mass="0.07233" fullinertia="3.86771593894e-05 3.66821807008e-05 1.45413364558e-05 1.04650501319e-07 -1.17150709567e-05 1.99724226251e-07" />
+                    <inertial pos="-0.0244173085613 -0.000247359734812 -0.0243590715942" mass="0.063" fullinertia="3.86771593894e-05 3.66821807008e-05 1.45413364558e-05 1.04650501319e-07 -1.17150709567e-05 1.99724226251e-07" />
                     <geom type="mesh" mesh="camera_link_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
                     <geom type="mesh" mesh="camera_link_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
                   </body>
                   <inertial pos="0.0751987253573 -3.79687880324e-05 7.93607614273e-05" mass="0.3203678802823445" fullinertia="0.000649477908011 0.000574024781777 0.00116754227716 -1.24271217999e-05 1.7043163151e-07 2.46399289257e-05" />
-                  <geom type="mesh" mesh="link6_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+                  <geom type="mesh" mesh="link6_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
                   <geom type="mesh" mesh="link6_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
                 </body>
                 <inertial pos="0.0054121 -3.4528e-05 -0.031051" mass="0.2371" fullinertia="4.815e-05 5.773e-05 3.35e-05 -3e-08 -1.5e-07 -1e-08" />
-                <geom type="mesh" mesh="link5_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+                <geom type="mesh" mesh="link5_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
                 <geom type="mesh" mesh="link5_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
-                <geom type="mesh" mesh="link5_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+                <geom type="mesh" mesh="link5_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
               </body>
               <inertial pos="0.031985 -0.0011918 0.025111" mass="0.3078" fullinertia="0.00025787 0.00039454 0.00035 -1.011e-05 -0.00017337 -8.09e-06" />
-              <geom type="mesh" mesh="link4_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+              <geom type="mesh" mesh="link4_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
               <geom type="mesh" mesh="link4_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
-              <geom type="mesh" mesh="link4_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+              <geom type="mesh" mesh="link4_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
             </body>
             <inertial pos="0.16343103 -0.00164646 0.05337427" mass="0.66917784" fullinertia="0.00061339 0.00538615 0.00532976 -0.00001439 -0.00070321 -0.00001404" />
-            <geom type="mesh" mesh="link3_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+            <geom type="mesh" mesh="link3_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
             <geom type="mesh" mesh="link3_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
             <geom type="mesh" mesh="link3_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
             <geom type="mesh" mesh="link3_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
-            <geom type="mesh" mesh="link3_blue" contype="0" conaffinity="0" group="1" density="0" rgba="0.250980 0.560784 0.721569 1" />
+            <geom type="mesh" mesh="link3_blue" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
             <geom type="mesh" mesh="link3_blue" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
-            <geom type="mesh" mesh="link3_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+            <geom type="mesh" mesh="link3_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
           </body>
           <inertial pos="-0.12736 0.00042917 0.00041684" mass="1.5165" fullinertia="0.00044711 0.02261049 0.022721 3.071e-05 -5.119e-05 3.01e-06" />
-          <geom type="mesh" mesh="link2_silver_elbow" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
-          <geom type="mesh" mesh="link2_silver_shoulder" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+          <geom type="mesh" mesh="link2_silver_elbow" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
+          <geom type="mesh" mesh="link2_silver_shoulder" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
           <geom type="mesh" mesh="link2_silver_elbow" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
           <geom type="mesh" mesh="link2_silver_shoulder" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
-          <geom type="mesh" mesh="link2_blue" contype="0" conaffinity="0" group="1" density="0" rgba="0.250980 0.560784 0.721569 1" />
+          <geom type="mesh" mesh="link2_blue" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
           <geom type="mesh" mesh="link2_blue" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
           <geom type="mesh" mesh="link2_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
           <geom type="mesh" mesh="link2_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
-          <geom type="mesh" mesh="link2_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+          <geom type="mesh" mesh="link2_fasteners_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
         </body>
         <inertial pos="0.0038622 -0.00099672 0.027308" mass="0.29409" fullinertia="0.00039386 0.0002136 0.00037 3.75e-06 -3.733e-05 7.17e-06" />
-        <geom type="mesh" mesh="link1_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+        <geom type="mesh" mesh="link1_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
         <geom type="mesh" mesh="link1_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
       </body>
       <inertial pos="0.00005789 -0.00015938 0.02298649" mass="0.62922454" fullinertia="0.00061305 0.00063876 0.00075650 -0.00000132 0.00000169 -0.00000021" />
-      <geom type="mesh" mesh="base_link_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.796078432 0.823529412 0.937254902 1" />
+      <geom type="mesh" mesh="base_link_silver" contype="0" conaffinity="0" group="1" density="0" rgba="0.80 0.80 0.80 1" />
       <geom type="mesh" mesh="base_link_silver" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />
       <geom type="mesh" mesh="base_cover_black" contype="0" conaffinity="0" group="1" density="0" rgba="0.066667 0.074510 0.070588 1" />
       <geom type="mesh" mesh="base_cover_black" group="3" contype="2" conaffinity="1" density="0" condim="4" friction="2 0.05 0.01" />

@@ -43,6 +43,14 @@ from wit_graspnet.geometry import (  # noqa: E402
     split_target_environment,
     transform_grasp_array,
 )
+from wit_vision.grasping.ordinary_geometry import (  # noqa: E402
+    TargetHeightBand,
+    adaptive_fingertip_insertion,
+    estimate_local_support_height,
+    fingertip_tcp_from_pinch,
+    robust_target_height_band,
+    target_pinch_height,
+)
 
 
 def arguments() -> argparse.Namespace:
@@ -336,25 +344,6 @@ def main() -> int:
         float(support_cfg["depth_preference_scale_m"]),
         seed=args.seed,
     )
-    selected = target["selected"]
-    color_k, color_d, _ = load_color_intrinsics(
-        resolve(cfg["camera"]["color_intrinsics"])
-    )
-    mask_center_key = (
-        "mask_obb_center_px"
-        if args.simple_dm
-        else ("pinch_center_px" if "pinch_center_px" in target else "mask_obb_center_px")
-    )
-    mask_center = np.asarray(target[mask_center_key], dtype=np.float64)
-    tcp_center = mask_center_on_support_midplane(
-        mask_center,
-        color_k,
-        color_d,
-        color_from_depth,
-        plane.normal,
-        plane.offset,
-        args.surface_height_fraction * float(plane.target_height_m),
-    )
     ordinary_cfg = cfg.get("ordinary_grasp", {})
     local_orientation_radius_m = None
     if not args.simple_dm:
@@ -392,33 +381,98 @@ def main() -> int:
     )
     if not 0.0 <= planner_clearance_m <= 0.020:
         raise ValueError("support clearance margin must be within [0, 0.020]")
-    desired_final_pinch_height_m = (
-        1.0 - target_enclosure_fraction
-    ) * float(plane.target_height_m) + tcp_height_bias_m
-    desired_final_tcp_height_m = (
-        desired_final_pinch_height_m - fingertip_to_pinch_center_m
+
+    lower_quantile = float(ordinary_cfg.get("object_lower_height_quantile", 0.05))
+    upper_quantile = float(ordinary_cfg.get("object_upper_height_quantile", 0.95))
+    minimum_span_m = float(ordinary_cfg.get("minimum_visible_object_height_m", 0.003))
+    target_band = robust_target_height_band(
+        target_cloud,
+        plane.normal,
+        plane.offset,
+        lower_quantile=lower_quantile,
+        upper_quantile=upper_quantile,
+        minimum_span_m=minimum_span_m,
     )
-    # The candidate starts on the selected depth section (normally object
-    # half-height).  Lower it only far enough that, after the planner restores
-    # its support clearance, the effective pinch centre remains at the
-    # requested un-enclosed fraction of the measured object height.  The sharp
-    # fingertip TCP is farther along the approach direction by the physical
-    # tip-to-pinch distance.  link6 -> tcp_link is already represented by URDF.
-    tcp_down_offset_m = (
-        args.surface_height_fraction * float(plane.target_height_m)
-        - desired_final_tcp_height_m
-        + planner_clearance_m
+    local_support = estimate_local_support_height(
+        environment,
+        target_cloud,
+        plane.normal,
+        plane.offset,
+        target_band,
+        planar_search_radius_m=float(
+            ordinary_cfg.get("local_support_search_radius_m", 0.025)
+        ),
+        histogram_bin_m=float(
+            ordinary_cfg.get("local_support_histogram_bin_m", 0.002)
+        ),
+        plane_tolerance_m=float(
+            ordinary_cfg.get("local_support_plane_tolerance_m", 0.003)
+        ),
+        minimum_inliers=int(
+            ordinary_cfg.get("local_support_minimum_inliers", 80)
+        ),
+        minimum_object_height_m=float(
+            ordinary_cfg.get("minimum_estimated_object_height_m", 0.006)
+        ),
     )
+    object_band = TargetHeightBand(local_support.height_m, target_band.top_m)
+    desired_final_pinch_height_m = target_pinch_height(
+        object_band,
+        target_enclosure_fraction,
+        bias_m=tcp_height_bias_m,
+    )
+    selected = target["selected"]
+    color_k, color_d, _ = load_color_intrinsics(
+        resolve(cfg["camera"]["color_intrinsics"])
+    )
+    mask_center_key = (
+        "mask_obb_center_px"
+        if args.simple_dm
+        else ("pinch_center_px" if "pinch_center_px" in target else "mask_obb_center_px")
+    )
+    mask_center = np.asarray(target[mask_center_key], dtype=np.float64)
+    pinch_center = mask_center_on_support_midplane(
+        mask_center,
+        color_k,
+        color_d,
+        color_from_depth,
+        plane.normal,
+        plane.offset,
+        desired_final_pinch_height_m,
+    )
+    approach_depth = -np.asarray(plane.normal, dtype=np.float64)
+    minimum_bottom_clearance_m = max(
+        planner_clearance_m,
+        float(
+            ordinary_cfg.get(
+                "minimum_fingertip_clearance_above_object_bottom_m", 0.002
+            )
+        ),
+    )
+    insertion = adaptive_fingertip_insertion(
+        pinch_height_m=desired_final_pinch_height_m,
+        target_bottom_height_m=object_band.bottom_m,
+        approach=approach_depth,
+        support_normal=plane.normal,
+        requested_insertion_m=fingertip_to_pinch_center_m,
+        minimum_normal_clearance_m=minimum_bottom_clearance_m,
+    )
+    tcp_center = fingertip_tcp_from_pinch(
+        pinch_center,
+        approach_depth,
+        insertion,
+    )
+    # Retain the explicit override for controlled commissioning experiments.
+    # In normal operation insertion is target-local and angle-aware.
+    tcp_down_offset_m = insertion.applied_m
     if args.tcp_down_offset_m is not None:
         tcp_down_offset_m = args.tcp_down_offset_m
+        tcp_center = pinch_center + approach_depth * tcp_down_offset_m
     if not 0.0 <= tcp_down_offset_m <= 0.040:
         raise ValueError("ordinary_grasp.tcp_down_offset_m must be within [0, 0.040]")
     planned_tcp_height_over_support_m = (
-        args.surface_height_fraction * float(plane.target_height_m)
-        - tcp_down_offset_m
-        + planner_clearance_m
+        float(tcp_center @ plane.normal + plane.offset)
     )
-    tcp_center -= plane.normal * tcp_down_offset_m
     closing_axis_override = None
     if args.simple_dm:
         short_axis_px = np.asarray(
@@ -432,7 +486,7 @@ def main() -> int:
             color_from_depth,
             plane.normal,
             plane.offset,
-            args.surface_height_fraction * float(plane.target_height_m),
+            desired_final_pinch_height_m,
         )
         second_axis_point = mask_center_on_support_midplane(
             mask_center + axis_pixels * short_axis_px,
@@ -441,14 +495,14 @@ def main() -> int:
             color_from_depth,
             plane.normal,
             plane.offset,
-            args.surface_height_fraction * float(plane.target_height_m),
+            desired_final_pinch_height_m,
         )
         closing_axis_override = second_axis_point - first_axis_point
     grasps_depth, diagnostics = ordinary_candidate(
         target_cloud,
         plane.normal,
         plane.offset,
-        plane.target_height_m,
+        object_band.span_m,
         float(selected["score"]),
         args.minimum_width,
         args.maximum_width,
@@ -474,6 +528,44 @@ def main() -> int:
     diagnostics["planner_support_clearance_margin_m"] = planner_clearance_m
     diagnostics["planned_tcp_height_over_support_m"] = (
         planned_tcp_height_over_support_m
+    )
+    diagnostics["target_bottom_height_over_support_m"] = object_band.bottom_m
+    diagnostics["target_local_support_height_over_plane_m"] = object_band.bottom_m
+    diagnostics["target_top_height_over_support_m"] = object_band.top_m
+    diagnostics["estimated_object_height_m"] = object_band.span_m
+    diagnostics["visible_target_bottom_height_over_support_m"] = target_band.bottom_m
+    diagnostics["visible_target_height_m"] = target_band.span_m
+    diagnostics["local_support_source"] = "near_target_dense_height_layer"
+    diagnostics["local_support_inlier_count"] = local_support.inlier_count
+    diagnostics["local_support_nearby_point_count"] = local_support.nearby_point_count
+    diagnostics["local_support_rmse_m"] = local_support.rmse_m
+    diagnostics["target_height_lower_quantile"] = lower_quantile
+    diagnostics["target_height_upper_quantile"] = upper_quantile
+    diagnostics["pinch_center_depth_frame_m"] = pinch_center.tolist()
+    diagnostics["requested_fingertip_insertion_m"] = (
+        fingertip_to_pinch_center_m
+    )
+    diagnostics["applied_fingertip_insertion_m"] = tcp_down_offset_m
+    diagnostics["inward_support_normal_cosine"] = (
+        insertion.inward_normal_cosine
+    )
+    diagnostics["minimum_fingertip_normal_clearance_m"] = (
+        minimum_bottom_clearance_m
+    )
+    diagnostics["oblique_front_face_span_m"] = float(
+        ordinary_cfg.get("oblique_front_face_span_m", 0.0)
+    )
+    diagnostics["oblique_additional_descent_gain"] = float(
+        ordinary_cfg.get("oblique_additional_descent_gain", 0.0)
+    )
+    diagnostics["oblique_additional_descent_maximum_m"] = float(
+        ordinary_cfg.get("oblique_additional_descent_maximum_m", 0.0)
+    )
+    diagnostics["minimum_front_mesh_clearance_from_target_bottom_m"] = float(
+        ordinary_cfg.get(
+            "minimum_front_mesh_clearance_from_target_bottom_m",
+            support_cfg.get("minimum_gripper_clearance_m", 0.0),
+        )
     )
     grasps_color = transform_grasp_array(grasps_depth, color_from_depth)
     target["support_surface"] = {
@@ -520,10 +612,16 @@ def main() -> int:
     )
     print(f"detected={selected['class_name']} score={selected['score']:.3f}")
     print(
-        f"object_height={plane.target_height_m*1000:.1f} mm "
+        f"object_bottom={object_band.bottom_m*1000:.1f} mm "
+        f"object_top={object_band.top_m*1000:.1f} mm "
+        f"object_height={object_band.span_m*1000:.1f} mm "
+        f"visible_surface_span={target_band.span_m*1000:.1f} mm "
+        f"pinch_height={desired_final_pinch_height_m*1000:.1f} mm "
         f"measured_width={diagnostics['measured_width_m']*1000:.1f} mm "
         f"jaw={diagnostics['requested_width_m']*1000:.1f} mm "
-        f"tcp_down={tcp_down_offset_m*1000:.1f} mm"
+        f"insertion={tcp_down_offset_m*1000:.1f}/"
+        f"{fingertip_to_pinch_center_m*1000:.1f} mm "
+        f"tcp_height={planned_tcp_height_over_support_m*1000:.1f} mm"
     )
     print(f"saved: {output}")
     if args.preview:

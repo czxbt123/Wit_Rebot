@@ -68,8 +68,9 @@ struct HighTorqueMotorClient::Impl
   explicit Impl(std::string config_path)
       : robot(openRobot(config_path))
   {
-    for (auto* item : robot->Motors)
+    for (std::size_t index = 0; index < robot->Motors.size(); ++index)
     {
+      auto* item = robot->Motors[index];
       if (item == nullptr)
       {
         continue;
@@ -85,6 +86,7 @@ struct HighTorqueMotorClient::Impl
         throw std::runtime_error(
             "HighTorque SDK config contains a duplicate motor id");
       }
+      motor_indices.emplace(motor_id, static_cast<int>(index));
     }
     if (motors.empty())
     {
@@ -103,6 +105,18 @@ struct HighTorqueMotorClient::Impl
           std::to_string(static_cast<int>(motor_id)));
     }
     return *found->second;
+  }
+
+  int requireMotorIndex(std::uint8_t motor_id) const
+  {
+    const auto found = motor_indices.find(motor_id);
+    if (found == motor_indices.end())
+    {
+      throw std::out_of_range(
+          "HighTorque SDK config has no motor index for J" +
+          std::to_string(static_cast<int>(motor_id)));
+    }
+    return found->second;
   }
 
   canport& requireCanPort(motor& item) const
@@ -201,6 +215,7 @@ struct HighTorqueMotorClient::Impl
 
   std::unique_ptr<hightorque_robot::robot> robot;
   std::map<std::uint8_t, motor*> motors;
+  std::map<std::uint8_t, int> motor_indices;
   std::map<std::uint8_t, MotionLimits> limits;
   std::map<std::uint8_t, PendingCommand> latest_commands;
   std::map<std::uint8_t, std::pair<int, double>> last_feedback_token;
@@ -284,11 +299,35 @@ void HighTorqueMotorClient::clearError(std::uint8_t motor_id)
 
 void HighTorqueMotorClient::setZero(std::uint8_t motor_id)
 {
-  auto& item = impl_->requireMotor(motor_id);
-  auto& port = impl_->requireCanPort(item);
-  if (port.set_reset_zero(item.get_motor_id()) != 0)
+  (void)impl_->requireMotor(motor_id);
+  // The official single-motor API takes a zero-based Motors[] index, not a
+  // CAN motor id. It also performs the required reset and parameter save.
+  impl_->robot->set_reset_zero({impl_->requireMotorIndex(motor_id)});
+  impl_->last_feedback_token.erase(motor_id);
+}
+
+void HighTorqueMotorClient::setAllZeros(
+    const std::vector<std::uint8_t>& motor_ids)
+{
+  std::set<std::uint8_t> requested(motor_ids.begin(), motor_ids.end());
+  std::set<std::uint8_t> configured;
+  for (const auto& [motor_id, item] : impl_->motors)
   {
-    throw std::runtime_error("HighTorque motor zero command was not acknowledged");
+    (void)item;
+    configured.insert(motor_id);
+  }
+  if (requested != configured)
+  {
+    throw std::invalid_argument(
+        "HighTorque all-motor zero requires every configured motor exactly once");
+  }
+
+  // Use the SDK's broadcast workflow: reset the CAN-port state, zero every
+  // motor, persist the settings, reset once more, and wait for recovery.
+  impl_->robot->set_reset_zero();
+  for (const auto motor_id : motor_ids)
+  {
+    impl_->last_feedback_token.erase(motor_id);
   }
 }
 

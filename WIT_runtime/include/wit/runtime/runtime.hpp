@@ -124,6 +124,7 @@ class RuntimeCore final {
   void sendVelocity(std::uint8_t motor_id, double velocity);
   void clearMotorError(std::uint8_t motor_id);
   void setMotorZero(std::uint8_t motor_id);
+  void setAllMotorZeros(const std::vector<std::uint8_t>& motor_ids);
   void storeMotorParameters(std::uint8_t motor_id);
   void recoverFromFault();
   void tick(Clock::time_point now = Clock::now());

@@ -167,17 +167,20 @@ def test_wit_rebot_ht_ros_adapter_matches_runtime_arm_and_camera_payload() -> No
         assert [(e.tag, e.attrib) for e in runtime.find(path)] == [
             (e.tag, default_attributes(e)) for e in ros.find(path)
         ]
-    payload = yaml.safe_load((REPOSITORY_ROOT / "configs/payloads/Wit_Rebot_HT_camera_cad.yaml").read_text())
-    path = f".//link[@name='{payload['frame']}']/inertial"
-    assert runtime.find(path) is None
-    camera = ros.find(path)
-    assert float(camera.find("mass").get("value")) == payload["mass_kg"]
-    assert list(map(float, camera.find("origin").get("xyz").split())) == payload["center_of_mass_m"]
-    tensor = camera.find("inertia")
-    for i, axis_i in enumerate("xyz"):
-        for j, axis_j in enumerate("xyz"):
-            key = "i" + "".join(sorted((axis_i, axis_j)))
-            assert float(tensor.get(key)) == payload["inertia_kg_m2"][i][j]
+    accessories = yaml.safe_load((models / "Wit_Rebot_HT_accessories.yaml").read_text())
+    for payload in accessories["camera_profiles"].values():
+        path = f".//link[@name='{payload['frame']}']/inertial"
+        assert runtime.find(path) is None
+        camera = ros.find(path)
+        assert camera.find("mass").get("value") == "${camera.mass_kg}"
+        assert camera.find("origin").get("xyz") == " ".join(
+            "${camera.center_of_mass_m[%d]}" % i for i in range(3)
+        )
+        tensor = camera.find("inertia")
+        for i, axis in enumerate("xyz"):
+            for j in range(i, 3):
+                key = "i" + axis + "xyz"[j]
+                assert tensor.get(key) == "${camera_inertia[%d][%d]}" % (i, j)
 
 
 def test_ros_description_references_common_canonical_mesh_package() -> None:

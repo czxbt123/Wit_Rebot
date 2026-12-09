@@ -3,7 +3,22 @@
 按 `00` 电机状态、`01` 重力补偿、`02` 正逆运动学的顺序调试。
 实时控制、硬件通信和安全状态机由 C++ `witd` 执行。
 这三个程序共用于 DM 和 Panthera-HT，并通过 `configs/active.yaml` 选用机器人配置。
-Panthera-HT 可用 `03` 设置单轴电机零位。MoveIt 应用示例保留 `10`、`12` 和 `13`，见 [完整程序表](../../WIT_ros2/docs/EXAMPLES_ZH.md)。
+Panthera-HT 可用 `03` 设置单轴或全部七轴电机零位、用 `04` 只读查看固件版本。MoveIt 应用示例保留 `10`、`12` 和 `13`，见 [完整程序表](../../WIT_ros2/docs/EXAMPLES_ZH.md)。
+
+## 查看 Panthera-HT 固件版本
+
+先正常退出实机控制、状态监测和高擎官方上位机，保持通信板及电机供电，然后运行：
+
+```bash
+python WIT_commissioning/demos/04_Wit_rebot_get_version.py
+```
+
+程序依次显示项目使用的高擎 SDK、CANboard 和 J1～J7 电机固件版本，查询结束后自动退出。
+该过程只读取版本，不使能电机，也不发送运动命令。需要保存或交给其他程序处理时可输出 JSON：
+
+```bash
+python WIT_commissioning/demos/04_Wit_rebot_get_version.py --json
+```
 
 ## 实时电机监测
 
@@ -120,9 +135,22 @@ MoveL仍受六轴关节速度限制；连续IK发现某个关节需要更高速�
 conda activate wit-rebot
 python WIT_commissioning/demos/03_Wit_rebot_set_motor_zero.py --joint 4 --preview
 python WIT_commissioning/demos/03_Wit_rebot_set_motor_zero.py --joint 4
+
+# 预览或一次设置 J1～J7
+python WIT_commissioning/demos/03_Wit_rebot_set_motor_zero.py --joint all --preview
+python WIT_commissioning/demos/03_Wit_rebot_set_motor_zero.py --joint all
 ```
 
-省略 `--joint` 时可交互选择 J1～J6。`--preview` 读取角度和软件零偏。
+省略 `--joint` 时可交互选择 J1～J7；输入 `8` 一次设置全部七轴。
+`--preview` 只读取角度和软件零偏，不写电机。
 以 J4 为例，正式设零时输入 `ZERO J4`，程序重新检查失能反馈和关节位置，随后将当前姿态设为该电机的零位并回读确认。直接回车取消。
+
+七轴模式须先把 J1～J7 全部放到各自机械零位并固定，正式写入时按一次 `Enter`
+确认，输入 `q` 取消。程序会检查所有轴均失能且静止，调用高擎官方整机接口完成
+“复位通信状态、七轴设零、保存参数、恢复查询”，随后逐轴回读。若结果未能全部确认，
+不要运动机械臂，应先使用 `--joint all --preview` 读取七轴状态。
+
+电机设零只改变硬件永久零位，不会自动修改 `configs/calibrations/Wit_Rebot_HT_arm.yaml`
+中的软件 `zero_offset_rad`。批量设零完成后应重新预览并核对软件零偏，避免重复补偿。
 
 J7 夹爪有独立标定。J3 目前使用 `0.0188495559 rad` 软件零偏，可预览反馈。写入前需要先核对电机零位与软件标定的对应关系。

@@ -45,10 +45,15 @@ from wit_vision.geometry.transforms import rotation_error_deg  # noqa: E402
 from wit_vision.grasping.collision import CollisionSweep  # noqa: E402
 from WIT_commissioning.common.witd_launcher import active_payload  # noqa: E402
 from wit_vision.grasping import (  # noqa: E402
+    adaptive_fingertip_insertion,
+    bounded_oblique_contact_descent,
     candidate_to_camera_tcp,
     evaluate_grasp_safety,
     fingertip_mesh,
+    lift_tcp_for_front_mesh_clearance,
+    lower_tcp_to_front_mesh_clearance,
     load_stl_vertices,
+    oblique_leading_edge_lowering,
     make_grasp_waypoints,
     orientation_perturbations,
     raised_environment_cloud,
@@ -193,6 +198,171 @@ def _orientation_variants(color_camera_from_tcp: np.ndarray):
     yield "jaw_symmetric_180deg", flipped
 
 
+def _camera_tcp_for_orientation(
+    candidate: dict,
+    rotation_color: np.ndarray,
+    document: dict,
+    color_from_depth: np.ndarray,
+    normal_depth: np.ndarray,
+    support_clearance_margin_m: float,
+    front_mesh_vertices: np.ndarray | None = None,
+) -> tuple[np.ndarray, dict | None]:
+    """Recompute ordinary-grasp insertion after an orientation change.
+
+    Legacy and GraspNet records retain their historical fixed translation.
+    New ordinary-grasp records carry a target-local pinch point, bottom height
+    and requested insertion.  Recomputing the TCP here makes the downward
+    insertion depend on the selected approach tilt rather than assuming every
+    reachable orientation is vertical.
+    """
+
+    result = candidate_to_camera_tcp(candidate)
+    result[:3, :3] = np.asarray(rotation_color, dtype=np.float64)
+    statistics = document.get("statistics", {})
+    required = (
+        "pinch_center_depth_frame_m",
+        "planned_pinch_height_over_support_m",
+        "target_bottom_height_over_support_m",
+        "requested_fingertip_insertion_m",
+    )
+    if not isinstance(statistics, dict) or any(
+        key not in statistics for key in required
+    ):
+        result[:3, 3] += (
+            color_from_depth[:3, :3]
+            @ np.asarray(normal_depth, dtype=np.float64)
+            * support_clearance_margin_m
+        )
+        return result, None
+
+    pinch_depth = np.asarray(
+        statistics["pinch_center_depth_frame_m"], dtype=np.float64
+    )
+    if pinch_depth.shape != (3,) or not np.all(np.isfinite(pinch_depth)):
+        raise ValueError("ordinary grasp pinch centre must contain three finite values")
+    approach_color = result[:3, 0]
+    approach_depth = color_from_depth[:3, :3].T @ approach_color
+    minimum_clearance_m = max(
+        float(support_clearance_margin_m),
+        float(statistics.get("minimum_fingertip_normal_clearance_m", 0.0)),
+    )
+    insertion = adaptive_fingertip_insertion(
+        pinch_height_m=float(
+            statistics["planned_pinch_height_over_support_m"]
+        ),
+        target_bottom_height_m=float(
+            statistics["target_bottom_height_over_support_m"]
+        ),
+        approach=approach_depth,
+        support_normal=np.asarray(normal_depth, dtype=np.float64),
+        requested_insertion_m=float(
+            statistics["requested_fingertip_insertion_m"]
+        ),
+        minimum_normal_clearance_m=minimum_clearance_m,
+    )
+    pinch_color = (
+        color_from_depth[:3, :3] @ pinch_depth
+        + color_from_depth[:3, 3]
+    )
+    result[:3, 3] = pinch_color + approach_color * insertion.applied_m
+    front_face_lowering_m, approach_tilt_deg = oblique_leading_edge_lowering(
+        approach_depth,
+        np.asarray(normal_depth, dtype=np.float64),
+        float(statistics.get("oblique_front_face_span_m", 0.0)),
+    )
+    normal_color = color_from_depth[:3, :3] @ np.asarray(
+        normal_depth, dtype=np.float64
+    )
+    normal_color /= np.linalg.norm(normal_color)
+    result[:3, 3] -= normal_color * front_face_lowering_m
+    diagnostics = {
+        "requested_m": insertion.requested_m,
+        "applied_m": insertion.applied_m,
+        "inward_support_normal_cosine": insertion.inward_normal_cosine,
+        "available_normal_clearance_m": (
+            insertion.available_normal_clearance_m
+        ),
+        "minimum_normal_clearance_m": minimum_clearance_m,
+        "approach_tilt_deg": approach_tilt_deg,
+        "oblique_front_face_lowering_m": front_face_lowering_m,
+    }
+    if front_mesh_vertices is not None:
+        support = document.get("target", {}).get("support_surface", {})
+        if support.get("offset") is None:
+            raise ValueError("ordinary grasp is missing its support-plane offset")
+        rotation_depth = color_from_depth[:3, :3].T @ result[:3, :3]
+        tcp_depth = color_from_depth[:3, :3].T @ (
+            result[:3, 3] - color_from_depth[:3, 3]
+        )
+        local_support_height_m = float(
+            statistics.get(
+                "target_local_support_height_over_plane_m",
+                max(
+                    float(statistics["target_bottom_height_over_support_m"]),
+                    0.0,
+                ),
+            )
+        )
+        front_mesh_clearance_m = float(
+            statistics.get(
+                "minimum_front_mesh_clearance_from_target_bottom_m",
+                minimum_clearance_m,
+            )
+        )
+        oblique_contact_descent_m = bounded_oblique_contact_descent(
+            front_face_lowering_m,
+            float(statistics.get("oblique_additional_descent_gain", 0.0)),
+            float(statistics.get("oblique_additional_descent_maximum_m", 0.0)),
+        )
+        effective_front_mesh_clearance_m = (
+            front_mesh_clearance_m - oblique_contact_descent_m
+        )
+        tcp_depth, mesh_lowering_m, minimum_mesh_height_before_lowering_m = (
+            lower_tcp_to_front_mesh_clearance(
+                tcp_depth,
+                rotation_depth,
+                front_mesh_vertices,
+                np.asarray(normal_depth, dtype=np.float64),
+                float(support["offset"]),
+                local_support_height_m,
+                effective_front_mesh_clearance_m,
+            )
+        )
+        shifted_depth, mesh_lift_m, minimum_mesh_height_m = (
+            lift_tcp_for_front_mesh_clearance(
+                tcp_depth,
+                rotation_depth,
+                front_mesh_vertices,
+                np.asarray(normal_depth, dtype=np.float64),
+                float(support["offset"]),
+                local_support_height_m,
+                effective_front_mesh_clearance_m,
+            )
+        )
+        result[:3, 3] = (
+            color_from_depth[:3, :3] @ shifted_depth
+            + color_from_depth[:3, 3]
+        )
+        diagnostics["front_mesh_normal_lift_m"] = mesh_lift_m
+        diagnostics["oblique_additional_contact_descent_m"] = (
+            oblique_contact_descent_m
+        )
+        diagnostics["effective_front_mesh_clearance_m"] = (
+            effective_front_mesh_clearance_m
+        )
+        diagnostics["front_mesh_contact_lowering_m"] = mesh_lowering_m
+        diagnostics["front_mesh_minimum_height_before_contact_lowering_m"] = (
+            minimum_mesh_height_before_lowering_m
+        )
+        diagnostics["front_mesh_minimum_height_before_lift_m"] = (
+            minimum_mesh_height_m
+        )
+        diagnostics["front_mesh_minimum_height_after_lift_m"] = (
+            minimum_mesh_height_m + mesh_lift_m
+        )
+    return result, diagnostics
+
+
 def _joint_path_cost(current_joints: np.ndarray, solved: list[dict]) -> float:
     previous = current_joints
     cost = 0.0
@@ -254,6 +424,7 @@ def _make_attempt(
     orientation_source: str,
     adjustment: dict | None = None,
     safety_recheck: dict | None = None,
+    adaptive_insertion: dict | None = None,
 ) -> dict:
     waypoints = make_grasp_waypoints(
         base_from_gripper,
@@ -273,6 +444,7 @@ def _make_attempt(
         "orientation_source": orientation_source,
         "adjustment": adjustment,
         "safety_recheck": safety_recheck,
+        "adaptive_insertion": adaptive_insertion,
         "camera_from_tcp": camera_from_tcp,
         "waypoints": waypoints,
         "solved": solved,
@@ -330,6 +502,22 @@ def _search_adjusted_orientation(
     if not 1 <= maximum_accepted <= 64:
         raise ValueError("maximum accepted orientations must be within [1, 64]")
     accepted_attempts = []
+    support_cfg = config.get("support_surface", {})
+    mesh_cfg = support_cfg.get("tcp_mesh")
+    left_mesh = right_mesh = None
+    if isinstance(mesh_cfg, dict):
+        mesh_translation = np.asarray(
+            mesh_cfg.get("mesh_to_tcp_translation_m", [0.0, 0.0, 0.0]),
+            dtype=np.float64,
+        )
+        if mesh_translation.shape != (3,):
+            raise ValueError("mesh_to_tcp_translation_m must contain three values")
+        left_mesh = load_stl_vertices(
+            (GRASPNET_ROOT / mesh_cfg["left_finger"]).resolve()
+        ) + mesh_translation
+        right_mesh = load_stl_vertices(
+            (GRASPNET_ROOT / mesh_cfg["right_finger"]).resolve()
+        ) + mesh_translation
 
     # simple-DM exact candidates deliberately use a compact one-shot policy:
     # IK followed by the complete robot/scene collision sweep below.  Apply
@@ -340,16 +528,27 @@ def _search_adjusted_orientation(
     if simple_dm:
         for candidate in candidates:
             original = candidate_to_camera_tcp(candidate)
-            tcp_color = (
-                original[:3, 3]
-                + color_rotation_from_depth
-                @ (normal_depth * support_clearance_margin_m)
+            front_mesh = (
+                fingertip_mesh(
+                    left_mesh,
+                    right_mesh,
+                    float(candidate["width_m"]),
+                    float(mesh_cfg["support_tip_length_m"]),
+                )
+                if left_mesh is not None and right_mesh is not None
+                else None
             )
             for name, delta, adjustment in perturbations:
                 statistics["evaluated"] += 1
-                adjusted = original.copy()
-                adjusted[:3, :3] = original[:3, :3] @ delta
-                adjusted[:3, 3] = tcp_color
+                adjusted, insertion_diagnostics = _camera_tcp_for_orientation(
+                    candidate,
+                    original[:3, :3] @ delta,
+                    document,
+                    color_from_depth,
+                    normal_depth,
+                    support_clearance_margin_m,
+                    front_mesh,
+                )
                 attempt = _make_attempt(
                     candidate,
                     name,
@@ -364,6 +563,7 @@ def _search_adjusted_orientation(
                     lift_distance_m,
                     orientation_source="reachability_adjusted_simple_dm",
                     adjustment=adjustment,
+                    adaptive_insertion=insertion_diagnostics,
                 )
                 if attempt["success"]:
                     statistics["accepted"] += 1
@@ -404,6 +604,7 @@ def _search_adjusted_orientation(
         scene_cloud = np.asarray(capture["scene_cloud"], dtype=np.float64)
         target_cloud = np.asarray(capture["target_cloud"], dtype=np.float64)
     support_cfg = config["support_surface"]
+    mesh_cfg = support_cfg["tcp_mesh"]
     context_cfg = config["targeting"]["local_context"]
     support_normal = np.asarray(support["normal_depth_frame"], dtype=np.float64)
     support_offset = float(support["offset"])
@@ -424,25 +625,10 @@ def _search_adjusted_orientation(
         support_offset,
         float(support_cfg["semantic_support_exclusion_height_m"]),
     )
-    mesh_cfg = support_cfg["tcp_mesh"]
-    left_mesh = load_stl_vertices(
-        (GRASPNET_ROOT / mesh_cfg["left_finger"]).resolve()
-    )
-    right_mesh = load_stl_vertices(
-        (GRASPNET_ROOT / mesh_cfg["right_finger"]).resolve()
-    )
     color_translation_from_depth = color_from_depth[:3, 3]
 
     for candidate in candidates:
         original = candidate_to_camera_tcp(candidate)
-        tcp_color = (
-            original[:3, 3]
-            + color_rotation_from_depth
-            @ (normal_depth * support_clearance_margin_m)
-        )
-        tcp_depth = color_rotation_from_depth.T @ (
-            tcp_color - color_translation_from_depth
-        )
         fingers = fingertip_mesh(
             left_mesh,
             right_mesh,
@@ -451,9 +637,18 @@ def _search_adjusted_orientation(
         )
         for name, delta, adjustment in perturbations:
             statistics["evaluated"] += 1
-            adjusted = original.copy()
-            adjusted[:3, :3] = original[:3, :3] @ delta
-            adjusted[:3, 3] = tcp_color
+            adjusted, insertion_diagnostics = _camera_tcp_for_orientation(
+                candidate,
+                original[:3, :3] @ delta,
+                document,
+                color_from_depth,
+                normal_depth,
+                support_clearance_margin_m,
+                fingers,
+            )
+            tcp_depth = color_rotation_from_depth.T @ (
+                adjusted[:3, 3] - color_translation_from_depth
+            )
             rotation_depth = color_rotation_from_depth.T @ adjusted[:3, :3]
             safety = evaluate_grasp_safety(
                 rotation_depth,
@@ -494,6 +689,7 @@ def _search_adjusted_orientation(
                 orientation_source="reachability_adjusted",
                 adjustment=adjustment,
                 safety_recheck=safety.to_dict(),
+                adaptive_insertion=insertion_diagnostics,
             )
             if attempt["success"]:
                 statistics["accepted"] += 1
@@ -715,6 +911,20 @@ def main() -> int:
     rgbd = _yaml(FACTORY_RGBD)
     color_from_depth = _matrix(rgbd.get("depth_to_color"), "depth_to_color")
     graspnet_config = _yaml(GRASPNET_CONFIG)
+    support_cfg = graspnet_config["support_surface"]
+    mesh_cfg = support_cfg["tcp_mesh"]
+    mesh_translation = np.asarray(
+        mesh_cfg.get("mesh_to_tcp_translation_m", [0.0, 0.0, 0.0]),
+        dtype=np.float64,
+    )
+    if mesh_translation.shape != (3,):
+        raise ValueError("mesh_to_tcp_translation_m must contain three values")
+    left_front_mesh = load_stl_vertices(
+        (GRASPNET_ROOT / mesh_cfg["left_finger"]).resolve()
+    ) + mesh_translation
+    right_front_mesh = load_stl_vertices(
+        (GRASPNET_ROOT / mesh_cfg["right_finger"]).resolve()
+    ) + mesh_translation
     model, current_joints, base_from_gripper, runtime_state = _current_pose(
         args.endpoint, args.joints_rad
     )
@@ -728,14 +938,25 @@ def main() -> int:
     attempts = []
     for candidate in candidates:
         camera_from_tcp = candidate_to_camera_tcp(candidate)
+        front_mesh = fingertip_mesh(
+            left_front_mesh,
+            right_front_mesh,
+            float(candidate["width_m"]),
+            float(mesh_cfg["support_tip_length_m"]),
+        )
         for variant_name, variant_camera_from_tcp in _orientation_variants(
             camera_from_tcp
         ):
-            variant_camera_from_tcp = variant_camera_from_tcp.copy()
-            variant_camera_from_tcp[:3, 3] += (
-                color_from_depth[:3, :3]
-                @ np.asarray(normal_depth, dtype=np.float64)
-                * args.support_clearance_margin
+            variant_camera_from_tcp, insertion_diagnostics = (
+                _camera_tcp_for_orientation(
+                    candidate,
+                    variant_camera_from_tcp[:3, :3],
+                    document,
+                    color_from_depth,
+                    np.asarray(normal_depth, dtype=np.float64),
+                    args.support_clearance_margin,
+                    front_mesh,
+                )
             )
             attempts.append(
                 _make_attempt(
@@ -751,6 +972,7 @@ def main() -> int:
                     args.pregrasp_distance,
                     args.lift_distance,
                     orientation_source="graspnet_exact",
+                    adaptive_insertion=insertion_diagnostics,
                 )
             )
 
@@ -872,6 +1094,9 @@ def main() -> int:
                     "candidate_score": attempt["candidate_score"],
                     "orientation_variant": attempt["orientation_variant"],
                     "orientation_source": attempt["orientation_source"],
+                    "adaptive_fingertip_insertion": attempt[
+                        "adaptive_insertion"
+                    ],
                     "pregrasp_base_xyz_m": (
                         attempt["waypoints"].base_from_tcp_pregrasp[:3, 3].tolist()
                     ),
@@ -944,6 +1169,9 @@ def main() -> int:
         "planning_mode": "simple_dm_one_shot" if args.simple_dm else "full_support_aware",
         "orientation_variant": variant_name,
         "orientation_source": selected_attempt["orientation_source"],
+        "adaptive_fingertip_insertion": selected_attempt[
+            "adaptive_insertion"
+        ],
         "orientation_adjustment": selected_attempt["adjustment"],
         "adjusted_orientation_safety_recheck": selected_attempt[
             "safety_recheck"
@@ -989,6 +1217,17 @@ def main() -> int:
         f"Orientation: {variant_name} "
         f"({selected_attempt['orientation_source']})"
     )
+    if selected_attempt["adaptive_insertion"] is not None:
+        insertion = selected_attempt["adaptive_insertion"]
+        print(
+            "Adaptive fingertip insertion: "
+            f"{insertion['applied_m'] * 1000:.1f}/"
+            f"{insertion['requested_m'] * 1000:.1f} mm, "
+            f"inward-normal cosine={insertion['inward_support_normal_cosine']:.3f}, "
+            f"oblique lowering={insertion.get('oblique_front_face_lowering_m', 0.0) * 1000:.1f} mm, "
+            f"contact lowering={insertion.get('front_mesh_contact_lowering_m', 0.0) * 1000:.1f} mm, "
+            f"front-mesh lift={insertion.get('front_mesh_normal_lift_m', 0.0) * 1000:.1f} mm"
+        )
     for item in solved:
         print(
             f"{item['name']:>8}: position error={item['position_error_m'] * 1000:.3f} mm, "

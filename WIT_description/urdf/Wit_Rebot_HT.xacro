@@ -3,21 +3,55 @@
   <xacro:arg name="use_mesh_collisions" default="true" />
   <xacro:arg name="use_collisions" default="true" />
   <xacro:arg name="with_camera" default="true" />
+  <xacro:property name="accessories" value="${xacro.load_yaml('Wit_Rebot_HT_accessories.yaml')}" />
+  <xacro:property name="camera_enabled" value="${accessories.camera.enabled == 1 if accessories.camera.enabled in (0, 1) else xacro.fatal('camera.enabled must be 0 or 1')}" />
+  <xacro:property name="rings_enabled" value="${accessories.finger_rings.enabled == 1 if accessories.finger_rings.enabled in (0, 1) else xacro.fatal('finger_rings.enabled must be 0 or 1')}" />
+  <xacro:property name="handle_enabled" value="${accessories.handle.enabled == 1 if accessories.handle.enabled in (0, 1) else xacro.fatal('handle.enabled must be 0 or 1')}" />
+  <xacro:property name="parts" value="${accessories.parts}" />
+  <xacro:macro name="accessory_geometry" params="part name">
+    <visual name="${name}">
+      <geometry><mesh filename="package://wit_description_ros/meshes/${part.mesh}" /></geometry>
+      <material name="wit_rebot_ht_black" />
+    </visual>
+    <xacro:if value="$(arg use_collisions)">
+      <xacro:if value="$(arg use_mesh_collisions)">
+        <collision name="${name}">
+          <geometry><mesh filename="package://wit_description_ros/meshes/${part.mesh}" /></geometry>
+        </collision>
+      </xacro:if>
+      <xacro:unless value="$(arg use_mesh_collisions)">
+        <collision name="${name}">
+          <origin xyz="${part.box_center_m[0]} ${part.box_center_m[1]} ${part.box_center_m[2]}" />
+          <geometry><box size="${part.box_size_m[0]} ${part.box_size_m[1]} ${part.box_size_m[2]}" /></geometry>
+        </collision>
+      </xacro:unless>
+    </xacro:if>
+  </xacro:macro>
+  <xacro:macro name="accessory_inertia" params="part name">
+    <link name="${name}">
+      <inertial>
+        <origin xyz="${part.center_of_mass_m[0]} ${part.center_of_mass_m[1]} ${part.center_of_mass_m[2]}" />
+        <mass value="${part.mass_kg}" />
+        <inertia ixx="${part.inertia_kg_m2[0][0]}" ixy="${part.inertia_kg_m2[0][1]}" ixz="${part.inertia_kg_m2[0][2]}" iyy="${part.inertia_kg_m2[1][1]}" iyz="${part.inertia_kg_m2[1][2]}" izz="${part.inertia_kg_m2[2][2]}" />
+      </inertial>
+    </link>
+    <joint name="${name}_mount" type="fixed">
+      <parent link="${part.ros_frame}" />
+      <child link="${name}" />
+    </joint>
+  </xacro:macro>
   <!-- Defaults are the calibrated product limits. Simulators may pass a
        small negative margin to avoid a solver lock exactly on the hard stop. -->
   <xacro:arg name="joint2_lower" default="0.0" />
   <xacro:arg name="joint3_lower" default="0.0" />
   <material name="wit_rebot_ht_silver">
-    <color rgba="0.796078432 0.823529412 0.937254902 1" />
+    <color rgba="0.80 0.80 0.80 1" />
   </material>
   <material name="wit_rebot_ht_black">
     <color rgba="0.066667 0.074510 0.070588 1" />
   </material>
   <material name="wit_rebot_ht_white">
     <color rgba="0.988235295 0.988235295 0.988235295 1" />
-  </material>
-  <material name="wit_rebot_ht_blue">
-    <color rgba="0.250980 0.560784 0.721569 1" />
   </material>
   <link name="base_link">
     <inertial>
@@ -118,7 +152,7 @@
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link2_blue.stl" />
       </geometry>
-      <material name="wit_rebot_ht_blue" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <visual name="link2_black">
       <geometry>
@@ -187,7 +221,7 @@
       <geometry>
         <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/link3_blue.stl" />
       </geometry>
-      <material name="wit_rebot_ht_blue" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <xacro:if value="$(arg use_collisions)">
       <xacro:if value="$(arg use_mesh_collisions)">
@@ -290,6 +324,9 @@
     </xacro:if>
   </link>
   <link name="link6">
+    <xacro:if value="${handle_enabled}">
+      <xacro:accessory_geometry part="${parts.handle}" name="handle" />
+    </xacro:if>
     <inertial>
       <origin xyz="0.081207 -2.8141E-05 8.8996E-05" rpy="0 0 0" />
       <mass value="0.43653" />
@@ -356,6 +393,9 @@
     </xacro:if>
   </link>
   <link name="L_finger">
+    <xacro:if value="${rings_enabled}">
+      <xacro:accessory_geometry part="${parts.left_ring}" name="left_finger_ring" />
+    </xacro:if>
     <!-- Physical properties adapted from HighTorque-Robotics/Panthera-HT_ROS2
          (MIT). Gazebo drops movable links that do not have inertial data. -->
     <inertial>
@@ -410,6 +450,9 @@
     </xacro:if>
   </link>
   <link name="R_finger">
+    <xacro:if value="${rings_enabled}">
+      <xacro:accessory_geometry part="${parts.right_ring}" name="right_finger_ring" />
+    </xacro:if>
     <inertial>
       <origin xyz="-0.0685513053307259 -0.0168637833221451 0.000510464525338844" rpy="0 0 0" />
       <mass value="0.127457990511979" />
@@ -529,32 +572,50 @@
     <child link="tcp_link" />
     <origin xyz="0.17268081 0 0" rpy="0 0 0" />
   </joint>
-  <xacro:if value="$(arg with_camera)">
+  <xacro:if value="${rings_enabled}">
+    <xacro:accessory_inertia part="${parts.left_ring}" name="left_finger_ring" />
+    <xacro:accessory_inertia part="${parts.right_ring}" name="right_finger_ring" />
+  </xacro:if>
+  <xacro:if value="${handle_enabled}">
+    <xacro:accessory_inertia part="${parts.handle}" name="handle" />
+  </xacro:if>
+  <xacro:if value="${camera_enabled and str('$(arg with_camera)').lower() in ('true', '1')}">
+    <xacro:property name="camera" value="${accessories.camera_profiles[accessories.camera.model]}" />
+    <xacro:property name="camera_inertia" value="${camera.inertia_kg_m2}" />
     <link name="camera_link">
       <inertial>
-        <origin xyz="-0.0244173085613352 -0.000247359734812031 -0.0243590715941752" rpy="0 0 0" />
-        <mass value="0.07233" />
-        <inertia ixx="3.86771593893844E-05" ixy="1.04650501319172E-07" ixz="-1.17150709566836E-05" iyy="3.66821807008179E-05" iyz="1.99724226250926E-07" izz="1.45413364558256E-05" />
+        <origin xyz="${camera.center_of_mass_m[0]} ${camera.center_of_mass_m[1]} ${camera.center_of_mass_m[2]}" rpy="0 0 0" />
+        <mass value="${camera.mass_kg}" />
+        <inertia ixx="${camera_inertia[0][0]}" ixy="${camera_inertia[0][1]}" ixz="${camera_inertia[0][2]}" iyy="${camera_inertia[1][1]}" iyz="${camera_inertia[1][2]}" izz="${camera_inertia[2][2]}" />
       </inertial>
       <visual name="camera_link_black">
         <geometry>
-          <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/camera_link_black.stl" />
+          <mesh filename="package://wit_description_ros/meshes/${camera.get('visual_black_mesh', camera.mesh)}" />
         </geometry>
         <material name="wit_rebot_ht_black" />
       </visual>
+      <xacro:if value="${'visual_silver_mesh' in camera}">
+        <visual name="camera_link_silver">
+          <geometry>
+            <mesh filename="package://wit_description_ros/meshes/${camera.visual_silver_mesh}" />
+          </geometry>
+          <material name="wit_rebot_ht_silver" />
+        </visual>
+      </xacro:if>
       <xacro:if value="$(arg use_collisions)">
         <xacro:if value="$(arg use_mesh_collisions)">
           <collision name="camera_link_black">
             <geometry>
-              <mesh filename="package://wit_description_ros/meshes/Wit_Rebot_HT/cad2/camera_link_black.stl" />
+              <mesh filename="package://wit_description_ros/meshes/${camera.mesh}" />
             </geometry>
           </collision>
         </xacro:if>
         <xacro:unless value="$(arg use_mesh_collisions)">
           <collision>
-            <origin xyz="-0.0306881703436 -0.000521654263139 -0.0262001864612" />
+            <xacro:property name="box" value="${camera.collision_box}" />
+            <origin xyz="${box.center_m[0]} ${box.center_m[1]} ${box.center_m[2]}" />
             <geometry>
-              <box size="0.0780028775334 0.0685427635908 0.0939555093646" />
+              <box size="${box.size_m[0]} ${box.size_m[1]} ${box.size_m[2]}" />
             </geometry>
           </collision>
         </xacro:unless>

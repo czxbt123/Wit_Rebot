@@ -1,16 +1,13 @@
 <?xml version='1.0' encoding='utf-8'?>
 <robot name="wit_rebot_ht_description">
   <material name="wit_rebot_ht_silver">
-    <color rgba="0.796078432 0.823529412 0.937254902 1" />
+    <color rgba="0.80 0.80 0.80 1" />
   </material>
   <material name="wit_rebot_ht_black">
     <color rgba="0.066667 0.074510 0.070588 1" />
   </material>
   <material name="wit_rebot_ht_white">
     <color rgba="0.988235295 0.988235295 0.988235295 1" />
-  </material>
-  <material name="wit_rebot_ht_blue">
-    <color rgba="0.250980 0.560784 0.721569 1" />
   </material>
   <link name="base_link">
     <inertial>
@@ -97,7 +94,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link2_blue.stl" />
       </geometry>
-      <material name="wit_rebot_ht_blue" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <collision name="link2_blue">
       <geometry>
@@ -154,7 +151,7 @@
       <geometry>
         <mesh filename="../meshes/Wit_Rebot_HT/cad2/link3_blue.stl" />
       </geometry>
-      <material name="wit_rebot_ht_blue" />
+      <material name="wit_rebot_ht_black" />
     </visual>
     <collision name="link3_blue">
       <geometry>
