@@ -31,6 +31,7 @@ install_system_dependencies() {
         pkg-config
         libglib2.0-dev
         libserialport-dev
+        liburdfdom-dev
         libyaml-cpp-dev
     )
     local package=""
