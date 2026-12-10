@@ -1,4 +1,5 @@
 miniforge3/
+/.cache/
 /.cleanup_archive/
 /Log/
 **/Log/

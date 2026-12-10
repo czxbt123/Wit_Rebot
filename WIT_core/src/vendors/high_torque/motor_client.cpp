@@ -294,6 +294,32 @@ void HighTorqueMotorClient::setZero(std::uint8_t motor_id)
   {
     throw std::runtime_error("HighTorque motor zero command was not acknowledged");
   }
+  impl_->last_feedback_token.erase(motor_id);
+}
+
+void HighTorqueMotorClient::setAllZeros(
+    const std::vector<std::uint8_t>& motor_ids)
+{
+  std::set<std::uint8_t> requested(motor_ids.begin(), motor_ids.end());
+  std::set<std::uint8_t> configured;
+  for (const auto& [motor_id, item] : impl_->motors)
+  {
+    (void)item;
+    configured.insert(motor_id);
+  }
+  if (requested != configured)
+  {
+    throw std::invalid_argument(
+        "HighTorque all-motor zero requires every configured motor exactly once");
+  }
+
+  // The official SDK performs the broadcast reset, zero, persist and recovery
+  // sequence.  Restrict this operation to the complete configured motor set.
+  impl_->robot->set_reset_zero();
+  for (const auto motor_id : motor_ids)
+  {
+    impl_->last_feedback_token.erase(motor_id);
+  }
 }
 
 void HighTorqueMotorClient::storeParameters(std::uint8_t motor_id)

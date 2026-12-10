@@ -76,9 +76,18 @@ log "安装/更新 Python 依赖……"
 
 "${PYTHON}" -c 'import fastapi, uvicorn, yaml, wit_core, wit_rebot_sdk; print("[WTZN] Python 依赖检查通过")'
 
+if [[ "${WTZN_SKIP_RUNTIME:-0}" == "1" ]]; then
+    log "已按 WTZN_SKIP_RUNTIME=1 跳过 C++ Runtime 构建。"
+else
+    log "准备 Wit_Rebot_HT C++ Runtime……"
+    WTZN_VENV="${VENV_DIR}" WTZN_PYTHON="${PYTHON}" \
+        "${PROJECT_DIR}/Wit_Rebot_build_runtime_ubuntu.sh"
+fi
+
 if ! id -nG | tr ' ' '\n' | grep -qx dialout; then
     log "警告：当前用户不在 dialout 组，串口可能没有权限。"
     log "执行 sudo usermod -aG dialout \"${USER}\" 后注销并重新登录。"
 fi
 
-log "Ubuntu 环境准备完成。先启动 C++ witd，再运行：${PROJECT_DIR}/Wit_Rebot_start_ubuntu.sh"
+log "Ubuntu 基础环境准备完成。"
+log "运行 Web：${PROJECT_DIR}/Wit_Rebot_start_ubuntu.sh"

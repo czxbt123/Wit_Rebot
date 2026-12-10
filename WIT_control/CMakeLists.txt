@@ -1,4 +1,6 @@
-find_package(ruckig 0.9 CONFIG REQUIRED)
+if(NOT TARGET ruckig::ruckig)
+  find_package(ruckig 0.9 CONFIG REQUIRED)
+endif()
 
 add_library(wit_control
   src/adaptation/payload_estimator.cpp

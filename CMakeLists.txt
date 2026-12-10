@@ -17,6 +17,10 @@ set(
   WIT_HIGH_TORQUE_SDK_SOURCE_DIR ""
   CACHE PATH "Path to the official HighTorque motor_cpp SDK source"
 )
+set(
+  WIT_RUCKIG_SOURCE_DIR ""
+  CACHE PATH "Optional path to a Ruckig source checkout"
+)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,6 +31,23 @@ if(WIT_BUILD_TESTS)
 endif()
 
 add_subdirectory(WIT_core)
+if(WIT_RUCKIG_SOURCE_DIR)
+  if(NOT EXISTS "${WIT_RUCKIG_SOURCE_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR
+      "WIT_RUCKIG_SOURCE_DIR must point to a Ruckig source checkout"
+    )
+  endif()
+  set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(BUILD_PYTHON_MODULE OFF CACHE BOOL "" FORCE)
+  set(BUILD_ONLINE_CLIENT OFF CACHE BOOL "" FORCE)
+  set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(BUILD_BENCHMARK OFF CACHE BOOL "" FORCE)
+  add_subdirectory(
+    "${WIT_RUCKIG_SOURCE_DIR}"
+    "${CMAKE_BINARY_DIR}/third_party/ruckig"
+    EXCLUDE_FROM_ALL
+  )
+endif()
 add_subdirectory(WIT_control)
 add_subdirectory(WIT_pinocchio)
 if(WIT_BUILD_RUNTIME)

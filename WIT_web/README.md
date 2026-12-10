@@ -24,9 +24,14 @@ PTY，支持交互输入、方向键、Tab 补全、窗口尺寸同步及 Ctrl+C
 首次使用：
 
 ```bash
-cd ~/WIT_rebot/WIT_web
+cd /你的路径/Wit_Rebot/WIT_web
 ./Wit_Rebot_setup_ubuntu.sh
 ```
+
+该脚本会创建 Web Python 环境，并按需安装基础编译依赖、获取固定兼容版的
+Panthera-HT SDK 与 Ruckig，随后编译和离线自检 `Wit_Rebot_HT` 的 `witd`。它不会
+安装 ROS 2、Gazebo、Isaac Sim 或视觉环境，也不会连接、使能或移动电机。首次运行
+需要联网，并可能通过 `sudo` 请求安装 Ubuntu 软件包；后续运行会复用现有环境。
 
 构建前端并启动：
 
