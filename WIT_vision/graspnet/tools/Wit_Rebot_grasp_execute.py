@@ -13,7 +13,6 @@ import argparse
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
 import hashlib
-import io
 import json
 import math
 import os
@@ -26,7 +25,6 @@ from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 import numpy as np
-import pexpect
 import pinocchio as pin
 import yaml
 
@@ -34,7 +32,10 @@ import yaml
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT / "WIT_vision"))
+sys.path.insert(0, str(PROJECT_ROOT / "WIT_core"))
+sys.path.insert(0, str(PROJECT_ROOT / "WIT_sdk"))
 from WIT_commissioning.common.witd_launcher import active_controller, active_payload  # noqa: E402
+from wit_rebot_sdk import KinematicsSession  # noqa: E402
 from wit_vision.grasping.collision import CollisionSweep  # noqa: E402
 
 CONFIG = PROJECT_ROOT / "WIT_vision/graspnet/config/graspnet.yaml"
@@ -189,53 +190,12 @@ def _linear_command(transform: np.ndarray) -> str:
     return "movel " + " ".join(f"{value:.12f}" for value in values)
 
 
-def _set_phase(console: pexpect.spawn, label: str) -> None:
-    if hasattr(console, "set_phase"):
-        console.set_phase(label)
-        return
-    console.sendline(f"phase {label}")
-    console.expect("WIT> ", timeout=10)
-    if f"Phase set: {label}" not in console.before:
-        raise RuntimeError(f"witd did not accept phase {label}; rebuild the active deployment")
+def _set_phase(console, label: str) -> None:
+    console.set_phase(label)
 
 
-def _send_reviewed(console: pexpect.spawn, command: str, label: str, *, phase: str | None = None) -> str:
-    if hasattr(console, "execute_command"):
-        return console.execute_command(command, label, phase or label.replace(" ", "_"))
-    _set_phase(console, phase or label.replace(" ", "_"))
-    console.sendline(command)
-    match = console.expect(
-        [
-            r"Execute this target\? \[y/N\] ",
-            r"Execute this gripper target\? \[y/N\] ",
-            r"Target rejected:",
-            r"Gripper target rejected:",
-            r"WIT> ",
-            pexpect.EOF,
-        ],
-        timeout=150,
-    )
-    preview = console.before
-    print(preview, end="" if preview.endswith("\n") else "\n", flush=True)
-    if match == 4:
-        # Current kinematics consoles execute an already validated arm target
-        # directly and return to the prompt.  Older builds used a second
-        # y/N confirmation; retain both protocols because J7 still uses that
-        # explicit confirmation today.
-        lowered = preview.lower()
-        if "fault:" in lowered or "target rejected:" in lowered:
-            raise RuntimeError(f"{label}: real motion failed")
-        return preview
-    if match not in (0, 1):
-        raise RuntimeError(f"{label}: console rejected the preview")
-    console.sendline("y")
-    console.expect("WIT> ", timeout=120)
-    output = console.before
-    print(output, end="" if output.endswith("\n") else "\n", flush=True)
-    lowered = output.lower()
-    if "fault:" in lowered or "target rejected:" in lowered:
-        raise RuntimeError(f"{label}: real motion failed")
-    return output
+def _send_reviewed(console, command: str, label: str, *, phase: str | None = None) -> str:
+    return console.execute_command(command, label, phase or label.replace(" ", "_"))
 
 
 def _minimum_contact_travel(
@@ -261,39 +221,9 @@ def _minimum_contact_travel(
     return max(0.0, travel - lead), source
 
 
-def _close_until_contact(
-    console: pexpect.spawn, grip: str, minimum_travel_rad: float
-) -> str:
+def _close_until_contact(console, grip: str, minimum_travel_rad: float) -> str:
     """Close J7 toward its configured limit and require confirmed contact."""
-    if hasattr(console, "close_until_contact"):
-        return console.close_until_contact(grip, minimum_travel_rad)
-    _set_phase(console, "gripper")
-    console.sendline(f"grasp {grip} {minimum_travel_rad:.12f}")
-    match = console.expect(
-        [
-            r"Execute this gripper grasp\? \[y/N\] ",
-            r"Gripper grasp rejected:",
-            r"WIT> ",
-            pexpect.EOF,
-        ],
-        timeout=45,
-    )
-    preview = console.before
-    print(preview, end="" if preview.endswith("\n") else "\n", flush=True)
-    if match != 0:
-        raise RuntimeError("gripper contact-close preview was rejected")
-    console.sendline("y")
-    console.expect("WIT> ", timeout=30)
-    output = console.before
-    print(output, end="" if output.endswith("\n") else "\n", flush=True)
-    result = re.search(r"J7 grasp result: ([A-Z_]+)", output)
-    if result is None:
-        raise RuntimeError("gripper contact-close returned no result")
-    if result.group(1) != "HELD":
-        if result.group(1) == "EMPTY":
-            raise RuntimeError("J7 已闭合到空夹位置，未夹住物体，已取消抬升")
-        raise RuntimeError(f"夹爪未确认接触，J7 状态为 {result.group(1)}")
-    return output
+    return console.close_until_contact(grip, minimum_travel_rad)
 
 
 def _arm_acceptance(
@@ -343,36 +273,10 @@ def _arm_acceptance(
         )
 
 
-def _read_console_joints(console: pexpect.spawn) -> np.ndarray:
+def _read_console_joints(console) -> np.ndarray:
     """Read the six measured joints without changing the active hold."""
 
-    if hasattr(console, "read_joints"):
-        return np.asarray(console.read_joints(), dtype=np.float64)
-
-    console.sendline("state")
-    console.expect("WIT> ", timeout=15)
-    output = console.before
-    matches = re.findall(
-        r"J([1-6]):\s*([-+0-9.eE]+)\s*->",
-        output,
-    )
-    by_index = {int(index): float(value) for index, value in matches}
-    if set(by_index) == set(range(1, 7)):
-        return np.asarray(
-            [by_index[index] for index in range(1, 7)], dtype=np.float64
-        )
-
-    # Current compact consoles print one measured row in degrees instead of
-    # the older per-joint ``J1: q -> target`` rows.
-    degree_rows = re.findall(
-        r"当前 J1.*?\[°\]:\s*([^\r\n]+)",
-        output,
-    )
-    if degree_rows:
-        values = [float(value) for value in degree_rows[-1].split()]
-        if len(values) == 6 and np.all(np.isfinite(values)):
-            return np.deg2rad(np.asarray(values, dtype=np.float64))
-    raise RuntimeError("console state did not contain six measured joints")
+    return np.asarray(console.read_joints(), dtype=np.float64)
 
 
 def _fk_transform(
@@ -411,7 +315,7 @@ def _measured_accuracy(
 
 
 def _send_arm(
-    console: pexpect.spawn,
+    console,
     joints: np.ndarray,
     label: str,
     *,
@@ -557,25 +461,11 @@ def _last_reported_xyz(output: str, label: str) -> np.ndarray:
     return np.asarray(matches[-1], dtype=np.float64)
 
 
-def _safe_stop(console: pexpect.spawn) -> None:
-    if hasattr(console, "abort"):
-        console.abort()
-        return
-    if not console.isalive():
-        return
-    console.sendline("q")
-    try:
-        console.expect(pexpect.EOF, timeout=60)
-    except (pexpect.EOF, pexpect.TIMEOUT):
-        if console.isalive():
-            console.sendcontrol("c")
-            try:
-                console.expect(pexpect.EOF, timeout=30)
-            except (pexpect.EOF, pexpect.TIMEOUT):
-                pass
+def _safe_stop(console) -> None:
+    console.abort()
 
 
-def _hold_ready_then_safe_home(console: pexpect.spawn) -> None:
+def _hold_ready_then_safe_home(console) -> None:
     """Keep torque at the airborne ready pose until safe-home is requested."""
 
     print(
@@ -841,67 +731,15 @@ def grasp_payload(override, *, dry_run):
 
 @contextmanager
 def grasp_console(control_mode, payload_path, *, timing=None, simulator=None):
-    """Keep one hardware owner for the complete reviewed grasp sequence."""
-    console_arguments = [str(CONSOLE), "--mode", control_mode]
-    if payload_path is not None:
-        console_arguments.extend(["--payload", str(payload_path)])
-    environment = os.environ.copy()
-    if timing is not None:
-        environment["WIT_KINEMATICS_MOVE_DURATION_S"] = str(timing["minimum_move_s"])
-        environment["WIT_KINEMATICS_SETTLE_S"] = str(timing.get("settle_s", 1.0))
-        environment["WIT_KINEMATICS_SETTLE_TIMEOUT_S"] = str(timing["settle_timeout_s"])
-    if simulator is not None:
-        environment["WIT_SIMULATOR_ENDPOINT"] = str(simulator)
-    console = pexpect.spawn(
-        sys.executable,
-        console_arguments,
-        cwd=str(PROJECT_ROOT),
-        env=environment,
-        encoding="utf-8",
-        timeout=60,
-    )
-    startup_transcript = io.StringIO()
-    console.logfile_read = startup_transcript
-    try:
-        try:
-            startup_match = console.expect(
-                [
-                    r"确认已托住机械臂.*按回车启动.*> ",
-                    r"WIT> ",
-                ],
-                timeout=60,
-            )
-            if startup_match == 0:
-                # Reaching this branch is possible only after this explicitly
-                # armed real-execution tool has passed its offline gates.  Submit
-                # the commissioning console's additional Panthera startup guard,
-                # then wait for the actual hardware command prompt.
-                console.sendline("")
-                console.expect("WIT> ", timeout=60)
-        except (pexpect.EOF, pexpect.TIMEOUT) as error:
-            startup = startup_transcript.getvalue()
-            if ("Motor connection disconnected" in startup or
-                    "motion feedback probe timed out" in startup):
-                reason = (
-                    "Panthera-HT 电机总线未就绪：CAN板已连接，但 J1-J7 "
-                    "没有反馈。请检查电机母线电源、急停和 CAN 接线后重试。"
-                )
-            else:
-                reason = "运动学控制台未能进入 WIT 命令状态。"
-            diagnostic = "\n".join(startup.splitlines()[-25:])
-            raise RuntimeError(
-                reason + (f"\n底层启动日志末尾：\n{diagnostic}" if diagnostic else "")
-            ) from error
-        startup = startup_transcript.getvalue()
-        console.logfile_read = None
-        print(startup, end="" if startup.endswith("\n") else "\n", flush=True)
-        # ``--mode`` selects the controller before witd starts.  Reaching the
-        # command prompt proves startup completed; quiet builds intentionally
-        # omit the old mode banner.
+    """Keep one SDK-owned hardware session for the reviewed grasp sequence."""
+    with KinematicsSession(
+        PROJECT_ROOT, control_mode, payload=payload_path, timing=timing,
+        simulator=simulator, safety_confirmed=True,
+    ) as console:
+        if console.startup_output:
+            print(console.startup_output, end="" if console.startup_output.endswith("\n") else "\n")
         print(f"{control_mode.upper()} runtime ready", flush=True)
         yield console
-    finally:
-        _safe_stop(console)
 
 
 @contextmanager
@@ -1692,7 +1530,6 @@ if __name__ == "__main__":
         RuntimeError,
         ValueError,
         json.JSONDecodeError,
-        pexpect.ExceptionPexpect,
     ) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         raise SystemExit(1)

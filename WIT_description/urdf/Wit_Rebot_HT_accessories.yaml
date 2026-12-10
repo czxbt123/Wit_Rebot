@@ -1,11 +1,10 @@
-# 0 拆除，1 安装。修改后重新启动模型和重力补偿程序。
-camera:
-  enabled: 1
-  model: gemini_pro_plus  # gemini_pro_plus 或 realsense_d405
-finger_rings:
-  enabled: 0  # 1 同时安装左右两只，共 25.5 g
-handle:
-  enabled: 0  # 1 安装腕部下方的长握把，60 g
+# 本文件只保存产品配件事实，不保存某台机械臂的安装状态。
+# 实机选择位于 configs/instances/Wit_Rebot_HT_local.yaml。
+# 独立展开 xacro 时使用下面的无附件显示默认值；正式启动器会传入实例选择。
+display_defaults:
+  camera: {enabled: false, model: gemini_pro_plus}
+  finger_rings: {enabled: false}
+  handle: {enabled: false}
 
 # 相机负载、网格和碰撞尺寸。
 camera_profiles:

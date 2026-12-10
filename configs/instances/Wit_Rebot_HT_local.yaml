@@ -1,0 +1,15 @@
+schema_version: 1
+instance_id: wit_rebot_ht_arm
+product: WIT_REBOT_HT_V1
+
+# This is the single source of truth for accessories physically installed on
+# this robot instance. Product geometry and inertial facts remain in
+# WIT_description/urdf/Wit_Rebot_HT_accessories.yaml.
+accessories:
+  camera:
+    enabled: true
+    model: gemini_pro_plus
+  finger_rings:
+    enabled: false
+  handle:
+    enabled: false

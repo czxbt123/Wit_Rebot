@@ -15,8 +15,9 @@ PTY，支持交互输入、方向键、Tab 补全、窗口尺寸同步及 Ctrl+C
 再使用连接面板中的 ROS 2 模式。
 
 配件在连接面板的“实机配件与负载”中设置，保存到
-`config/Wit_Rebot_web.yaml`。该选择同时用于网页模型和由网页启动的 `witd` 负载，
-包括质量、质心和惯量；必须先断开机械臂才能修改，下次连接时生效。
+`configs/instances/Wit_Rebot_HT_local.yaml`。这是 Web、SDK、ROS、Pinocchio 和
+`witd` 共用的唯一实机安装状态；相机、指环或握把变化会同步改变模型与负载的质量、
+质心和惯量。必须先断开机械臂才能修改，下次连接时生效。
 
 ## 安装与启动
 
@@ -62,7 +63,7 @@ python WIT_commissioning/demos/00_Wit_rebot_get_state.py
 网页外安装使用：
 
 ```bash
-python -m pip install -e WIT_sdk
+python -m pip install -e 'WIT_core[runtime]' -e WIT_sdk
 wit-rebot state
 ```
 

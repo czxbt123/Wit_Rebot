@@ -11,7 +11,6 @@ import subprocess
 import sys
 import time
 
-import pexpect
 import yaml
 
 from wit_vision.calibration.robot_pose import WitdSnapshotClient
@@ -19,6 +18,9 @@ from wit_vision.calibration.robot_pose import WitdSnapshotClient
 
 CAMERA_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(PROJECT_ROOT / "WIT_core"))
+sys.path.insert(0, str(PROJECT_ROOT / "WIT_sdk"))
+from wit_rebot_sdk import KinematicsSession  # noqa: E402
 PLAN = CAMERA_ROOT / "records" / "calibration" / "hand_eye_auto" / "plan.yaml"
 DATASET = CAMERA_ROOT / "records" / "calibration" / "hand_eye" / "dataset.json"
 CAPTURE_LOG = (
@@ -113,52 +115,23 @@ def _joint_command(pose: dict, command_offsets: list[float]) -> str:
 
 
 def _execute_joint_pose(
-    console: pexpect.spawn,
+    console,
     pose: dict,
     command_offsets: list[float],
 ) -> str:
     """Run one reviewed target through either supported console protocol."""
     name = str(pose.get("name", "<unnamed>"))
-    console.sendline(_joint_command(pose, command_offsets))
-    match = console.expect(
-        [
-            r"Execute this target\? \[y/N\] ",
-            r"Target rejected:",
-            r"WIT> ",
-            pexpect.EOF,
-        ]
+    joints = [
+        float(value) + offset
+        for value, offset in zip(pose["joints_rad"], command_offsets)
+    ]
+    return console.move_joints(
+        joints, label=name, phase=name.lower().replace(" ", "_")
     )
-    if match == 0:
-        console.sendline("y")
-        console.expect("WIT> ", timeout=60)
-        output = console.before
-    elif match == 2:
-        output = console.before
-    else:
-        raise RuntimeError(
-            f"{name}: target preview rejected or console exited: "
-            + console.before[-1200:]
-        )
-    if "fault:" in output.lower() or "Target rejected:" in output:
-        raise RuntimeError(f"{name}: motion failed: {output[-1200:]}")
-    return output
 
 
-def _safe_stop_console(child: pexpect.spawn) -> None:
-    if not child.isalive():
-        return
-    child.sendline("q")
-    try:
-        child.expect(pexpect.EOF, timeout=30)
-        return
-    except (pexpect.TIMEOUT, pexpect.EOF):
-        pass
-    if child.isalive():
-        child.sendcontrol("c")
-        try:
-            child.expect(pexpect.EOF, timeout=30)
-        except (pexpect.TIMEOUT, pexpect.EOF):
-            pass
+def _safe_stop_console(child) -> None:
+    child.close(safe_home=True)
 
 
 def main() -> int:
@@ -301,44 +274,27 @@ def main() -> int:
             flush=True,
         )
 
-    commissioning_python = (
-        PROJECT_ROOT / "miniforge3" / "envs" / "wit-pinocchio" / "bin" / "python"
-    )
-    console_script = (
-        PROJECT_ROOT / "WIT_commissioning" / "demos" / "02_Wit_rebot_kinematics.py"
-    )
     camera_run = CAMERA_ROOT / "Wit_Rebot_run.sh"
 
-    console_environment = dict(os.environ)
+    session_timing = {}
     if args.motion_velocity_limit is not None:
         if args.motion_velocity_limit <= 0.0:
             raise ValueError("--motion-velocity-limit must be positive")
-        six_velocity = ",".join([f"{args.motion_velocity_limit:g}"] * 6)
-        console_environment["WIT_KINEMATICS_JOINT_VELOCITY_LIMITS"] = six_velocity
-        console_environment["WIT_KINEMATICS_POSVEL_MAX_VELOCITIES"] = six_velocity
+        session_timing["joint_velocity_limits_rad_s"] = [args.motion_velocity_limit] * 6
     if args.move_duration_s is not None:
         if args.move_duration_s <= 0.0:
             raise ValueError("--move-duration-s must be positive")
-        console_environment["WIT_KINEMATICS_MOVE_DURATION_S"] = (
-            f"{args.move_duration_s:g}"
-        )
+        session_timing["minimum_move_s"] = args.move_duration_s
 
-    console = pexpect.spawn(
-        str(commissioning_python),
-        [str(console_script), "--mode", args.control_mode],
-        cwd=str(PROJECT_ROOT),
-        env=console_environment,
-        encoding="utf-8",
-        timeout=45,
+    console = KinematicsSession(
+        PROJECT_ROOT, args.control_mode, timing=session_timing,
+        safety_confirmed=True,
     )
     capture = None
     capture_log = None
     motion_samples: list[dict] = []
     completed = False
     try:
-        console.expect("按回车启动（输入 q 取消）> ")
-        console.sendline("")
-        console.expect("WIT> ")
         runtime_mode_name = (
             "MIT" if args.control_mode == "mit" else "POS_VEL"
         )
@@ -572,8 +528,7 @@ def main() -> int:
                     f"see {capture_log_path}"
                 )
             capture = None
-        console.sendline("q")
-        console.expect(pexpect.EOF, timeout=30)
+        console.close(safe_home=True)
         completed = True
         print("Automatic trajectory complete; safe-home finished", flush=True)
         return 0

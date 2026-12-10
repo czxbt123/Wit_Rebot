@@ -162,6 +162,9 @@ struct Options {
   double gravity_lock_external_bias_adaptation_tau_s{2.0};
   bool read_only_rpc{false};
   bool console_verbose{false};
+  // Stable line protocol used by wit-rebot-sdk. It removes interactive
+  // confirmations only after the caller supplied --confirm-kinematics-console.
+  bool console_machine_protocol{false};
   std::optional<std::vector<double>> console_two_point_target;
   ExitPolicy exit_policy{ExitPolicy::disable};
   bool confirm_supported{false};
@@ -344,7 +347,7 @@ void usage(std::ostream& output) {
       << "       [--exit-policy disable|home "
          "--safe-home-velocity-limit 0.5]\n"
       << "       [--read-only-rpc --rpc-host 127.0.0.1 --rpc-port 8765] "
-         "[--console-verbose]\n"
+         "[--console-verbose --console-machine-protocol]\n"
       << "  witd --fk-preview --joints '0,-0.5,-1,0,0,0'\n"
       << "  witd --kinematics-test [--control-mode posvel|mit] "
          "[--dx 0.005 --dy 0 --dz 0]\n"
@@ -726,6 +729,8 @@ Options parseOptions(int argc, char** argv) {
       options.read_only_rpc = true;
     } else if (argument == "--console-verbose") {
       options.console_verbose = true;
+    } else if (argument == "--console-machine-protocol") {
+      options.console_machine_protocol = true;
     } else if (argument == "--console-two-point-target") {
       options.console_two_point_target = parseDoubleList(
           requireValue(argc, argv, index), 6, "console-two-point-target");
@@ -5680,7 +5685,8 @@ int runKinematicsConsole(const Options& options) {
     bool back_to_menu = false;
     bool normal_exit_requested = false;
     while (complete && !interrupted.load()) {
-      std::cout << "WIT> " << std::flush;
+      std::cout << (options.console_machine_protocol
+          ? "WIT_EVENT READY\n" : "WIT> ") << std::flush;
       std::string line;
       if (!waitConsoleLine(line)) {
         normal_exit_requested = !interrupted.load();
@@ -5723,11 +5729,13 @@ int runKinematicsConsole(const Options& options) {
         continue;
       }
       if (line == "home") {
-        std::cout << "Return J1-J6 to zero now? [y/N] " << std::flush;
-        std::string answer;
-        if (!waitConsoleLine(answer)) {
-          normal_exit_requested = !interrupted.load();
-          break;
+        std::string answer{"y"};
+        if (!options.console_machine_protocol) {
+          std::cout << "Return J1-J6 to zero now? [y/N] " << std::flush;
+          if (!waitConsoleLine(answer)) {
+            normal_exit_requested = !interrupted.load();
+            break;
+          }
         }
         if (answer != "y" && answer != "Y" && answer != "yes" &&
             answer != "YES") {
@@ -5854,10 +5862,12 @@ int runKinematicsConsole(const Options& options) {
               << "; ignore contact before travel=" << minimum_travel_rad << " rad"
               << "\n"
               << "Execute this gripper grasp? [y/N] " << std::flush;
-          std::string answer;
-          if (!waitConsoleLine(answer)) {
-            normal_exit_requested = !interrupted.load();
-            break;
+          std::string answer{"y"};
+          if (!options.console_machine_protocol) {
+            if (!waitConsoleLine(answer)) {
+              normal_exit_requested = !interrupted.load();
+              break;
+            }
           }
           if (answer != "y" && answer != "Y" && answer != "yes" &&
               answer != "YES") {
@@ -6098,10 +6108,12 @@ int runKinematicsConsole(const Options& options) {
                     << gripper_velocity_limit_rad_s << " rad/s; duration="
                     << duration << " s\n"
                     << "Execute this gripper target? [y/N] " << std::flush;
-          std::string answer;
-          if (!waitConsoleLine(answer)) {
-            normal_exit_requested = !interrupted.load();
-            break;
+          std::string answer{"y"};
+          if (!options.console_machine_protocol) {
+            if (!waitConsoleLine(answer)) {
+              normal_exit_requested = !interrupted.load();
+              break;
+            }
           }
           if (answer != "y" && answer != "Y" && answer != "yes" &&
               answer != "YES") {

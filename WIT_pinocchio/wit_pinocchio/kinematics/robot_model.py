@@ -15,6 +15,11 @@ import numpy as np
 import pinocchio as pin
 import yaml
 
+try:
+    from wit_core.config.effective import accessory_definitions, accessory_selection
+except ImportError:
+    from WIT_core.wit_core.config.effective import accessory_definitions, accessory_selection
+
 _monorepo_root = Path(__file__).resolve().parents[3]
 _active_config = _monorepo_root / "configs/active.yaml"
 _fallback_profile = _monorepo_root / "configs/robots/Wit_Rebot_DM_v1.yaml"
@@ -99,16 +104,14 @@ def load_robot_geometry(model: pin.Model, urdf_path: str, geometry_type: pin.Geo
     if urdf.name != "Wit_Rebot_HT.urdf" or not config.is_file():
         return pin.buildGeomFromUrdf(model, path, geometry_type, package_dirs=package_dirs)
 
-    accessories = yaml.safe_load(config.read_text(encoding="utf-8"))
-    for name in ("camera", "finger_rings", "handle"):
-        if accessories[name]["enabled"] not in (0, 1):
-            raise ValueError(f"{name}.enabled 必须为 0 或 1")
-    camera = accessories["camera"]
+    _definitions_path, definitions = accessory_definitions(_monorepo_root)
+    selected_accessories = accessory_selection(_monorepo_root)
+    camera = selected_accessories["camera"]
 
     robot = ET.parse(urdf).getroot()
     camera_link = robot.find("./link[@name='camera_link']")
     if camera["enabled"]:
-        payload = accessories["camera_profiles"][camera["model"]]
+        payload = definitions["camera_profiles"][camera["model"]]
         mesh_root = urdf.parent.parent / "meshes"
         for mesh in camera_link.findall("collision/geometry/mesh"):
             mesh.set("filename", str(mesh_root / payload["mesh"]))
@@ -122,11 +125,11 @@ def load_robot_geometry(model: pin.Model, urdf_path: str, geometry_type: pin.Geo
     else:
         camera_link.clear()
         camera_link.set("name", "camera_link")
-    selected = ["left_ring", "right_ring"] if accessories["finger_rings"]["enabled"] else []
-    if accessories["handle"]["enabled"]:
+    selected = ["left_ring", "right_ring"] if selected_accessories["finger_rings"]["enabled"] else []
+    if selected_accessories["handle"]["enabled"]:
         selected.append("handle")
     if selected:
-        parts = accessories["parts"]
+        parts = definitions["parts"]
         for name in selected:
             part = parts[name]
             parent = robot.find(f"./link[@name='{part['frame']}']")

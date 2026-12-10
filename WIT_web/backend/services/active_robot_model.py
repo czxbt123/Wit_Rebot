@@ -7,91 +7,59 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import NamedTemporaryFile
 from xml.etree import ElementTree as ET
 
-import yaml
+try:
+    from wit_core.config.effective import (
+        accessory_definitions,
+        accessory_selection,
+        instance_profile,
+        update_accessory_selection,
+    )
+except ImportError:
+    from WIT_core.wit_core.config.effective import (
+        accessory_definitions,
+        accessory_selection,
+        instance_profile,
+        update_accessory_selection,
+    )
 
 
 XACRO_NAME = "Wit_Rebot_HT.xacro"
 ACCESSORIES_NAME = "Wit_Rebot_HT_accessories.yaml"
-WEB_CONFIG_NAME = "Wit_Rebot_web.yaml"
 PACKAGE_PREFIX = "package://wit_description_ros/"
 
 
-def _mapping(path: Path) -> dict:
-    value = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    if not isinstance(value, dict):
-        raise RuntimeError(f"{path} 必须包含 YAML 映射")
-    return value
+def _repository(description: Path) -> Path:
+    return description.resolve().parent
 
 
 def web_configuration_path(description: Path) -> Path:
-    return description.parent / "WIT_web" / "config" / WEB_CONFIG_NAME
+    return instance_profile(_repository(description))[0]
 
 
 def web_configuration(description: Path) -> dict:
-    path = web_configuration_path(description)
-    value = _mapping(path)
-    if value.get("schema_version") != 1:
-        raise RuntimeError(f"{path}: schema_version 必须为 1")
-    return value
+    return instance_profile(_repository(description))[1]
 
 
 def accessory_configuration(description: Path) -> dict:
     """Return accessories used by both Web rendering and its local witd."""
-    definitions = _mapping(description / "urdf" / ACCESSORIES_NAME)
-    model = web_configuration(description).get("model", {})
-    value = model.get("accessories", {})
-    return _validate_accessories(definitions, value)
-
-
-def _validate_accessories(definitions: dict, value: dict) -> dict:
-    camera = value.get("camera", {})
-    rings = value.get("finger_rings", {})
-    handle = value.get("handle", {})
-    profiles = definitions.get("camera_profiles", {})
-    enabled = camera.get("enabled")
-    model = camera.get("model")
-    if not isinstance(enabled, bool):
-        raise RuntimeError("Web model.accessories.camera.enabled 必须为布尔值")
-    if model not in profiles:
-        raise RuntimeError(f"Web 配置了未知相机型号：{model}")
-    if not isinstance(rings.get("enabled"), bool):
-        raise RuntimeError("Web model.accessories.finger_rings.enabled 必须为布尔值")
-    if not isinstance(handle.get("enabled"), bool):
-        raise RuntimeError("Web model.accessories.handle.enabled 必须为布尔值")
-    return {
-        "camera": {"enabled": enabled, "model": str(model)},
-        "finger_rings": {"enabled": rings["enabled"]},
-        "handle": {"enabled": handle["enabled"]},
-    }
+    return accessory_selection(_repository(description))
 
 
 def accessory_options(description: Path) -> dict:
-    definitions = _mapping(description / "urdf" / ACCESSORIES_NAME)
+    _path, definitions = accessory_definitions(_repository(description))
     return {"camera_models": sorted(definitions.get("camera_profiles", {}))}
 
 
 def update_accessory_configuration(description: Path, value: dict) -> dict:
     """Atomically update Web's robot session after validating product facts."""
-    definitions = _mapping(description / "urdf" / ACCESSORIES_NAME)
-    validated = _validate_accessories(definitions, value)
-    path = web_configuration_path(description)
-    configuration = web_configuration(description)
-    configuration.setdefault("model", {})["accessories"] = validated
-    with NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, prefix=path.name, delete=False
-    ) as stream:
-        yaml.safe_dump(configuration, stream, allow_unicode=True, sort_keys=False)
-        temporary = Path(stream.name)
-    temporary.replace(path)
-    return validated
+    return update_accessory_selection(value, _repository(description))
 
 
 def selected_camera_mesh(description: Path) -> Path | None:
     """Resolve the configured camera mesh used by compatibility endpoints."""
-    value = _mapping(description / "urdf" / ACCESSORIES_NAME)
+    _path, value = accessory_definitions(_repository(description))
     camera = accessory_configuration(description)["camera"]
     if not camera["enabled"]:
         return None

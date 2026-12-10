@@ -43,6 +43,7 @@ def launch_demo(context):
                 "initial_positions_file": os.path.join(
                     config_share, "config", "initial_positions.yaml"
                 ),
+                **visual_compat.active_accessory_mappings(),
             },
         )
         .robot_description_semantic(file_path=str(semantic_file))

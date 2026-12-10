@@ -1,12 +1,13 @@
 # Wit_Rebot_HT 相机与末端配件配置
 
 > 适用产品：Wit_Rebot_HT
-> 配置入口：`WIT_description/urdf/Wit_Rebot_HT_accessories.yaml`
+> 日常配置入口：`configs/instances/Wit_Rebot_HT_local.yaml`
+> 产品参数入口：`WIT_description/urdf/Wit_Rebot_HT_accessories.yaml`
 > 支持配件：Gemini Pro Plus、RealSense D405、夹爪指环、腕部握把
 
-Wit_Rebot_HT 使用统一配置文件管理末端配件。安装或拆除相机、指环和握把时，
-只需要修改 YAML 开关并重新启动相关程序，不需要手工删除 URDF 内容，也不需要
-像高擎官方示例那样取消 `camera_link`、`camera_joint` 的代码注释。
+Wit_Rebot_HT 使用“实例选择 + 产品参数”两层配置管理末端配件。安装或拆除相机、
+指环和握把时，只修改实例 YAML 的开关并重新启动相关程序，不需要手工删除 URDF
+内容，也不需要像高擎官方示例那样取消 `camera_link`、`camera_joint` 的代码注释。
 
 > **安全提示**
 > 配置必须与实物安装状态一致。错误的相机型号、质量或配件开关会影响重力补偿、
@@ -30,11 +31,18 @@ Wit_Rebot_HT 使用统一配置文件管理末端配件。安装或拆除相机�
 配置链路如下：
 
 ```text
-Wit_Rebot_HT_accessories.yaml
-          │
-          ├── Xacro / ROS 2 / MoveIt：外观、碰撞体和惯量
-          ├── Pinocchio / MeshCat：配件几何模型
-          └── Runtime / 重力补偿：末端质量、质心和惯量
+configs/instances/Wit_Rebot_HT_local.yaml（当前实物安装状态）
+                         │
+                         ▼
+                  WIT_core.config
+                         ▲
+                         │
+WIT_description/urdf/Wit_Rebot_HT_accessories.yaml（产品参数）
+                         │
+          ┌──────────────┼──────────────┐
+          ▼              ▼              ▼
+ Xacro / ROS 2      Pinocchio       Runtime / SDK
+ 外观与碰撞体        几何与动力学      有效负载与控制
 ```
 
 > **图片占位 01｜配置文件位置**
@@ -49,35 +57,34 @@ Wit_Rebot_HT_accessories.yaml
 打开：
 
 ```text
-WIT_description/urdf/Wit_Rebot_HT_accessories.yaml
+configs/instances/Wit_Rebot_HT_local.yaml
 ```
 
-日常使用只修改文件顶部的开关：
+日常使用只修改实例的安装状态，也可以在 Web“实机配件与负载”中保存：
 
 ```yaml
-# 0 拆除，1 安装。修改后重新启动模型和重力补偿程序。
-camera:
-  enabled: 1
-  model: gemini_pro_plus  # gemini_pro_plus 或 realsense_d405
-
-finger_rings:
-  enabled: 0  # 1 表示同时安装左右两只
-
-handle:
-  enabled: 0  # 1 表示安装腕部下方的长握把
+accessories:
+  camera:
+    enabled: true
+    model: gemini_pro_plus  # gemini_pro_plus 或 realsense_d405
+  finger_rings:
+    enabled: false
+  handle:
+    enabled: false
 ```
 
 | 字段 | 可选值 | 说明 |
 |---|---|---|
-| `camera.enabled` | `0` / `1` | 是否安装相机及相机支架 |
+| `camera.enabled` | `false` / `true` | 是否安装相机及相机支架 |
 | `camera.model` | `gemini_pro_plus` | 奥比中光 Gemini Pro Plus |
 | `camera.model` | `realsense_d405` | Intel RealSense D405 |
-| `finger_rings.enabled` | `0` / `1` | 是否同时安装左右两只夹爪指环 |
-| `handle.enabled` | `0` / `1` | 是否安装腕部下方的长握把 |
+| `finger_rings.enabled` | `false` / `true` | 是否同时安装左右两只夹爪指环 |
+| `handle.enabled` | `false` / `true` | 是否安装腕部下方的长握把 |
 
-`0` 表示拆除，`1` 表示安装。不要填写 `true`、`false` 或其他数字。
+`false` 表示拆除，`true` 表示安装，不要填写数字。
 
-文件后半部分保存质量、质心、惯量、网格和碰撞体。普通用户不要修改这些标定
+质量、质心、惯量、网格和碰撞体保存在
+`WIT_description/urdf/Wit_Rebot_HT_accessories.yaml`。普通用户不要修改这些产品
 数据；只有配件结构、材料或安装位置变化并重新测量后，才需要更新。
 
 ---
@@ -88,14 +95,14 @@ handle:
 
 ```yaml
 camera:
-  enabled: 0
+  enabled: false
   model: gemini_pro_plus
 ```
 
 此时 `model` 字段会被保留，但相机模型和相机负载均不会启用。
 
 > **图片占位 02｜关闭相机的配置**
-> 截图要求：突出显示 `camera.enabled: 0`。
+> 截图要求：突出显示 `camera.enabled: false`。
 
 启动模型显示：
 
@@ -118,7 +125,7 @@ python WIT_ros2/run.py display
 
 ```yaml
 camera:
-  enabled: 1
+  enabled: true
   model: gemini_pro_plus
 ```
 
@@ -133,7 +140,7 @@ python WIT_ros2/run.py display
 惯量参数。
 
 > **图片占位 04｜Gemini Pro Plus 配置**
-> 截图要求：突出显示 `enabled: 1` 和 `model: gemini_pro_plus`。
+> 截图要求：突出显示 `enabled: true` 和 `model: gemini_pro_plus`。
 
 > **图片占位 05｜Gemini Pro Plus 实物安装**
 > 拍摄要求：机械臂侧前方约 45°，同时拍到 J6、夹爪、相机支架、相机正面和
@@ -150,7 +157,7 @@ python WIT_ros2/run.py display
 
 ```yaml
 camera:
-  enabled: 1
+  enabled: true
   model: realsense_d405
 ```
 
@@ -165,7 +172,7 @@ D405 的网格、安装位姿和参考负载参数来自 Panthera-HT 官方 SDK�
 Wit_Rebot_HT 的 `camera_link` 坐标约定。
 
 > **图片占位 07｜RealSense D405 配置**
-> 截图要求：突出显示 `enabled: 1` 和 `model: realsense_d405`。
+> 截图要求：突出显示 `enabled: true` 和 `model: realsense_d405`。
 
 > **图片占位 08｜RealSense D405 实物安装**
 > 拍摄要求：与 Gemini Pro Plus 实物图使用相同角度，并清楚显示 D405 支架。
@@ -183,7 +190,7 @@ Wit_Rebot_HT 的 `camera_link` 坐标约定。
 
 ```yaml
 finger_rings:
-  enabled: 1
+  enabled: true
 ```
 
 模型会同时加入左右指环，末端负载增加约 `25.5 g`。
@@ -197,7 +204,7 @@ finger_rings:
 
 ```yaml
 handle:
-  enabled: 1
+  enabled: true
 ```
 
 模型会加入握把，其参考质量为 `60 g`。
@@ -209,14 +216,14 @@ handle:
 
 ```yaml
 camera:
-  enabled: 1
+  enabled: true
   model: gemini_pro_plus
 
 finger_rings:
-  enabled: 1
+  enabled: true
 
 handle:
-  enabled: 1
+  enabled: true
 ```
 
 只能启用实物上确实存在的配件，不要为了显示完整模型而启用未安装的负载。
@@ -357,11 +364,12 @@ realsense_d405
 
 | 文件 | 用途 | 日常是否修改 |
 |---|---|---|
-| `WIT_description/urdf/Wit_Rebot_HT_accessories.yaml` | 配件开关、型号和参数 | 是，只改顶部开关和型号 |
+| `configs/instances/Wit_Rebot_HT_local.yaml` | 当前机械臂配件开关和相机型号 | 是 |
+| `WIT_description/urdf/Wit_Rebot_HT_accessories.yaml` | 配件质量、惯量、网格等产品事实 | 否，除非重新测量 |
 | `WIT_description/urdf/Wit_Rebot_HT.xacro` | 根据 YAML 组合 ROS 模型 | 否 |
 | `WIT_description/urdf/Wit_Rebot_HT.urdf` | Runtime 标准机械臂模型 | 否 |
 | `WIT_description/meshes/Wit_Rebot_HT/accessories/` | D405、指环和握把网格 | 否 |
 | `WIT_description/SOURCE.md` | 第三方模型和参数来源 | 仅维护来源时修改 |
 
-日常安装或拆除配件时，始终从 `Wit_Rebot_HT_accessories.yaml` 开始，不要照搬
+日常安装或拆除配件时，始终从实例配置或 Web 面板开始，不要照搬
 高擎官方教程去删除或取消 `Wit_Rebot_HT.urdf` 中的代码注释。

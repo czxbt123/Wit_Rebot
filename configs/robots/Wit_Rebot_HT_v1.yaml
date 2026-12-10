@@ -7,6 +7,7 @@ protocol: HIGH_TORQUE_native
 # 在方向、零位和夹爪传动完成实机确认前不得自动使能。
 description:
   urdf: WIT_description/urdf/Wit_Rebot_HT.urdf
+  accessories: WIT_description/urdf/Wit_Rebot_HT_accessories.yaml
   assets_imported: kinematics_inertials_and_visual_meshes
   source_model: Panthera-HT-2/urdf/Panthera-HT-2.urdf
   base_frame: base_link

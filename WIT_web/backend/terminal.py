@@ -172,11 +172,10 @@ class TerminalRegistry:
         terminal_environment = {
             "WIT_REBOT_ROOT": str(REPOSITORY_ROOT),
             "WITD_ENDPOINT": witd_endpoint,
-            "WIT_ACCESSORY_CONFIG": str(
-                REPOSITORY_ROOT / "WIT_web/config/Wit_Rebot_web.yaml"
-            ),
             "PYTHONPATH": os.pathsep.join(
-                value for value in (str(sdk_root), python_path) if value
+                value for value in (
+                    str(REPOSITORY_ROOT / "WIT_core"), str(sdk_root), python_path
+                ) if value
             ),
         }
         if ros_session_id:

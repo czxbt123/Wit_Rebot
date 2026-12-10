@@ -11,12 +11,14 @@ from pathlib import Path
 import subprocess
 import sys
 
-import pexpect
 import yaml
 
 
 YOLO_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(PROJECT_ROOT / "WIT_core"))
+sys.path.insert(0, str(PROJECT_ROOT / "WIT_sdk"))
+from wit_rebot_sdk import KinematicsSession  # noqa: E402
 DEFAULT_POSE = PROJECT_ROOT / "WIT_vision/graspnet/config/graspnet.yaml"
 GRASPNET_RECORDS = PROJECT_ROOT / "WIT_vision/graspnet/records"
 GRASP_PREVIEW = (
@@ -57,23 +59,10 @@ def load_joint_command(path: Path) -> tuple[list[float], str]:
     return values, "jr " + " ".join(f"{value:.12f}" for value in values)
 
 
-def safe_stop_console(console: pexpect.spawn) -> None:
+def safe_stop_console(console) -> None:
     """Request the console's configured safe-home/disable shutdown."""
 
-    if not console.isalive():
-        return
-    console.sendline("q")
-    try:
-        console.expect(pexpect.EOF, timeout=45)
-        return
-    except (pexpect.EOF, pexpect.TIMEOUT):
-        pass
-    if console.isalive():
-        console.sendcontrol("c")
-        try:
-            console.expect(pexpect.EOF, timeout=30)
-        except (pexpect.EOF, pexpect.TIMEOUT):
-            pass
+    console.close(safe_home=True)
 
 
 def arguments() -> argparse.Namespace:
@@ -138,27 +127,13 @@ def main() -> int:
     commissioning_python = (
         PROJECT_ROOT / "miniforge3/envs/wit-pinocchio/bin/python"
     )
-    console_script = PROJECT_ROOT / "WIT_commissioning/demos/02_Wit_rebot_kinematics.py"
     viewer = YOLO_ROOT / "tools/Wit_Rebot_live_viewer.py"
     run_script = YOLO_ROOT / "Wit_Rebot_run.sh"
-    console = pexpect.spawn(
-        str(commissioning_python),
-        [str(console_script)],
-        cwd=str(PROJECT_ROOT),
-        encoding="utf-8",
-        timeout=45,
+    console = KinematicsSession(
+        PROJECT_ROOT, args.control_mode, safety_confirmed=True,
     )
     try:
-        console.expect("请选择 >")
-        console.sendline("4" if args.control_mode == "mit" else "3")
-        startup_match = console.expect(
-            [r"按回车启动（输入 q 取消）> ", r"WIT> "]
-        )
-        startup = console.before
-        if startup_match == 0:
-            console.sendline("")
-            console.expect("WIT> ")
-            startup += console.before
+        startup = console.startup_output
         print(startup, end="" if startup.endswith("\n") else "\n", flush=True)
         # Menu entry 4 starts MIT and entry 3 starts POS_VEL.  Reaching WIT>
         # proves that the selected runtime completed startup; current quiet
@@ -172,28 +147,9 @@ def main() -> int:
             print("已取消观察位运动。")
             return 2
 
-        console.sendline(command)
-        match = console.expect(
-            [
-                r"Execute this target\? \[y/N\] ",
-                r"Target rejected:",
-                r"WIT> ",
-                pexpect.EOF,
-            ]
+        motion_output = console.move_joints(
+            joints, label="observation pose", phase="observation"
         )
-        preview = console.before
-        print(preview, end="" if preview.endswith("\n") else "\n", flush=True)
-        if match == 0:
-            # Older consoles previewed the target and requested a second
-            # confirmation.  The current console executes a validated joint
-            # command immediately and returns directly to WIT>.
-            console.sendline("y")
-            console.expect("WIT> ", timeout=60)
-            motion_output = console.before
-        elif match == 2:
-            motion_output = preview
-        else:
-            raise RuntimeError("observation target was rejected or the console exited")
         print(
             motion_output,
             end="" if motion_output.endswith("\n") else "\n",

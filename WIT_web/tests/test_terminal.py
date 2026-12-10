@@ -85,9 +85,8 @@ def test_web_terminal_injects_sdk_and_current_witd_endpoint():
         try:
             assert session.extra_environment["WITD_ENDPOINT"] == "127.0.0.1:9999"
             assert str(REPOSITORY_ROOT / "WIT_sdk") in session.extra_environment["PYTHONPATH"]
-            assert session.extra_environment["WIT_ACCESSORY_CONFIG"].endswith(
-                "WIT_web/config/Wit_Rebot_web.yaml"
-            )
+            assert "WIT_ACCESSORY_CONFIG" not in session.extra_environment
+            assert str(REPOSITORY_ROOT / "WIT_core") in session.extra_environment["PYTHONPATH"]
         finally:
             await registry.discard(session)
 

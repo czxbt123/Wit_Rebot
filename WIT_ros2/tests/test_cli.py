@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -147,5 +148,8 @@ def test_run_exports_the_selected_config_product(monkeypatch, tmp_path) -> None:
         "wit_rebot_ht_v1", "gravity", ["mode:=menu"]
     ) == 0
     assert captured["environment"]["WIT_EXPECTED_PRODUCT"] == "WIT_REBOT_HT_V1"
-    assert captured["environment"]["WIT_REBOT_ROOT"].endswith("WIT_rebot")
+    assert (
+        Path(captured["environment"]["WIT_REBOT_ROOT"])
+        / "configs/active.yaml"
+    ).is_file()
     assert captured["command"][-1] == "mode:=menu"

@@ -14,10 +14,10 @@
   <xacro:property name="camera_model_override" value="$(arg accessory_camera_model)" />
   <xacro:property name="rings_enabled_override" value="$(arg accessory_finger_rings_enabled)" />
   <xacro:property name="handle_enabled_override" value="$(arg accessory_handle_enabled)" />
-  <xacro:property name="camera_enabled" value="${accessories.camera.enabled == 1 if str(camera_enabled_override).lower() == 'auto' else str(camera_enabled_override).lower() == 'true'}" />
-  <xacro:property name="camera_model" value="${accessories.camera.model if str(camera_model_override).lower() == 'auto' else camera_model_override}" />
-  <xacro:property name="rings_enabled" value="${accessories.finger_rings.enabled == 1 if str(rings_enabled_override).lower() == 'auto' else str(rings_enabled_override).lower() == 'true'}" />
-  <xacro:property name="handle_enabled" value="${accessories.handle.enabled == 1 if str(handle_enabled_override).lower() == 'auto' else str(handle_enabled_override).lower() == 'true'}" />
+  <xacro:property name="camera_enabled" value="${accessories.display_defaults.camera.enabled if str(camera_enabled_override).lower() == 'auto' else str(camera_enabled_override).lower() == 'true'}" />
+  <xacro:property name="camera_model" value="${accessories.display_defaults.camera.model if str(camera_model_override).lower() == 'auto' else camera_model_override}" />
+  <xacro:property name="rings_enabled" value="${accessories.display_defaults.finger_rings.enabled if str(rings_enabled_override).lower() == 'auto' else str(rings_enabled_override).lower() == 'true'}" />
+  <xacro:property name="handle_enabled" value="${accessories.display_defaults.handle.enabled if str(handle_enabled_override).lower() == 'auto' else str(handle_enabled_override).lower() == 'true'}" />
   <xacro:property name="parts" value="${accessories.parts}" />
   <xacro:macro name="accessory_geometry" params="part name">
     <visual name="${name}">

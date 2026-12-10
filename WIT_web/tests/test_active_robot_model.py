@@ -24,16 +24,26 @@ def _model(tmp_path, camera, rings, handle):
     (urdf / "Wit_Rebot_HT_accessories.yaml").write_text(
         yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8"
     )
-    web = tmp_path / "WIT_web" / "config"
-    web.mkdir(parents=True)
-    (web / "Wit_Rebot_web.yaml").write_text(
+    configs = tmp_path / "configs"
+    (configs / "instances").mkdir(parents=True)
+    (configs / "robots").mkdir(parents=True)
+    (configs / "active.yaml").write_text(
+        "product: WIT_REBOT_HT_V1\nrobot_profile: configs/robots/robot.yaml\n"
+        "instance: configs/instances/arm.yaml\n", encoding="utf-8"
+    )
+    (configs / "robots/robot.yaml").write_text(
+        "description:\n  accessories: WIT_description/urdf/Wit_Rebot_HT_accessories.yaml\n",
+        encoding="utf-8",
+    )
+    (configs / "instances/arm.yaml").write_text(
         yaml.safe_dump({
             "schema_version": 1,
-            "model": {"accessories": {
+            "product": "WIT_REBOT_HT_V1",
+            "accessories": {
                 "camera": {"enabled": bool(camera["enabled"]), "model": camera["model"]},
                 "finger_rings": {"enabled": bool(rings)},
                 "handle": {"enabled": bool(handle)},
-            }},
+            },
         }, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )

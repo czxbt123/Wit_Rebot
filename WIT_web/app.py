@@ -14,6 +14,9 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, FiniteFloat, field_validator
 
+from _monorepo import add_shared_packages
+
+add_shared_packages()
 SDK_ROOT = Path(__file__).resolve().parents[1] / "WIT_sdk"
 if str(SDK_ROOT) not in sys.path:
     sys.path.insert(0, str(SDK_ROOT))
@@ -65,10 +68,7 @@ DESCRIPTION = (
 REPOSITORY = DESCRIPTION.parent
 app = FastAPI(title="WTZN Motion Studio", version=APP_VERSION)
 controller = RuntimeRegistry()
-local_runtime = LocalRuntime(
-    REPOSITORY,
-    accessory_config=REPOSITORY / "WIT_web/config/Wit_Rebot_web.yaml",
-)
+local_runtime = LocalRuntime(REPOSITORY)
 batch_service = BatchControlService(controller)
 camera_preview = CameraPreview(REPOSITORY)
 vision_algorithms = VisionAlgorithmControl(REPOSITORY)
@@ -447,7 +447,10 @@ async def web_accessories() -> dict:
     return {
         "configuration": accessory_configuration(DESCRIPTION),
         **accessory_options(DESCRIPTION),
-        "applies_to": ["web_model", "local_witd_payload", "sdk_local_runtime"],
+        "applies_to": [
+            "web_model", "local_witd_payload", "sdk_local_runtime",
+            "pinocchio", "ros2",
+        ],
     }
 
 
@@ -484,7 +487,7 @@ async def configure_web_accessories(body: AccessoryConfigurationBody) -> dict:
             return {
                 "ok": True,
                 "configuration": value,
-                "message": "配置已保存；下次普通连接会按新质量、质心和惯量启动 witd",
+                "message": "实例配置已保存；Web、SDK、ROS 2 与下次 witd 连接将使用同一装配状态",
             }
         except (OSError, RuntimeError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc

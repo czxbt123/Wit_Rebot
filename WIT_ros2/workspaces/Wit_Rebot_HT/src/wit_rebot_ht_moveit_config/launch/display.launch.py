@@ -25,7 +25,9 @@ def generate_launch_description():
         description_share, 'urdf', 'Wit_Rebot_HT.xacro'
     )
 
-    robot_description_config = xacro.process_file(xacro_file)
+    robot_description_config = xacro.process_file(
+        xacro_file, mappings=visual_compat.active_accessory_mappings()
+    )
     robot_desc = visual_compat.make_wit_rebot_ht_visuals(
         robot_description_config.toxml()
     )

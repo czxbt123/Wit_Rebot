@@ -3,18 +3,18 @@
 ## 总体结构
 
 ```text
-Web / ROS2 / Vision / Commissioning
-                 |
-          runtime API / IPC
-                 |
-                WIT_runtime (witd, C++)
-              /          |             \
- WIT_control (C++)  WIT_pinocchio (C++)  WIT_core (C++/Python)
-       ^                  |                    |
-       |            WIT_description       IMotorBackend
-       |                                      |
-       |                               DM / Panthera-HT
-       +---- 实现 control 的模型接口
+Web / SDK / ROS2 / Vision / Commissioning
+                    |
+          typed SDK / runtime API / IPC
+                    |
+              WIT_runtime (witd, C++)
+             /          |             \
+WIT_control (C++)  WIT_pinocchio (C++)  WIT_core (C++/Python)
+      ^                   |                    |
+      |             WIT_description       IMotorBackend
+      |                                        |
+      |                                 DM / Panthera-HT
+      +----- 实现 control 的模型接口
 ```
 
 `witd` 是唯一硬件所有者。它锁存上层目标，在固定周期内读取状态、计算控制、
@@ -25,14 +25,38 @@ Web / ROS2 / Vision / Commissioning
 | 层 | 目录 | 保存内容 | 不保存内容 |
 |---|---|---|---|
 | 产品事实 | `configs/robots/` | 型号、关节、限位、传动比、协议、URDF引用 | KP/KD、串口路径 |
+| 机械臂实例 | `configs/instances/` | 当前实机安装的相机、指环和握把 | 网格、质量和惯量事实 |
 | 实例标定 | `configs/calibrations/` | 安装方向、零偏、已验证电机参数 | 产品能力、部署路径 |
 | 控制器 | `configs/controllers/` | 重力比例、增益、力矩与安全阈值 | 电机拓扑、COM/tty |
 | 部署 | `configs/deployments/` | 设备、波特率、频率、日志路径 | 机器人尺寸、控制公式 |
 | 组合入口 | `configs/active.yaml` | 当前机器人、标定、控制器、部署和调试配置路径 | 具体参数副本 |
 
-根 `configs/active.yaml` 只做组合。`WIT_core` 的 Python 加载器、Pinocchio、
-Commissioning 和 Web 读取根 YAML；C++ runtime 由
+根 `configs/active.yaml` 只做组合。当前实机的配件安装状态只保存在它选中的
+`configs/instances/*.yaml` 中；配件网格、质量、质心和惯量等产品事实仍保存在
+`WIT_description`。`WIT_core` 的配置服务负责校验并生成有效配置，Web、SDK、
+Pinocchio、ROS2 和 Commissioning 都只调用该服务，不各自复制解析逻辑。C++ runtime 由
 `WIT_runtime/cmake/generate_wit_profile.py` 在构建时生成只读 profile。
+
+### 统一配置不等于模块强耦合
+
+```text
+configs/active.yaml
+       |
+       +--> configs/instances/Wit_Rebot_HT_local.yaml  # 当前实物安装状态
+       +--> configs/robots/...                         # 产品事实入口
+                         |
+                 WIT_core.config                       # 唯一配置 API
+                 /       |       \       \
+              Web       SDK    Pinocchio  ROS2
+```
+
+- Web 只修改实例 YAML 中的配件选择，不修改 URDF/Xacro 源文件。
+- URDF/Xacro 保存通用模型结构；启动时由实例选择决定显示哪些配件。
+- Web 可以不启动，SDK、ROS2 和 Pinocchio 仍可独立读取同一配置。
+- 更换 Web 前端不会改变控制和模型配置格式；更换 URDF 实现也不要求 Web 内置
+  一份 URDF 副本。
+- 配件开关会同时影响显示、碰撞体和有效负载，避免“Web 显示已拆除相机、重力
+  模型仍计算相机质量”的不一致。
 
 ## 模块职责
 
@@ -46,10 +70,12 @@ Commissioning 和 Web 读取根 YAML；C++ runtime 由
 5. `WIT_control`：模型无关的 C++ 控制接口与控制律，包括重力前馈、重力闭环、
    到点微调和轨迹过渡；不包含 Pinocchio、传输或 ROS2 具体实现。
 6. `WIT_runtime`：C++ 周期线程、状态机、命令仲裁、Watchdog、安全和硬件生命周期。
-7. `WIT_commissioning`：Python检查、调参、标定和实验记录；实机通过runtime。
-8. `WIT_web`、`WIT_ros2`：上层客户端。Web 已通过本机 `WIT_RPC/1` 接入；
+7. `WIT_sdk`：面向应用的稳定 Python API；直接依赖 `WIT_core` 和 runtime 协议，
+   不依赖 Commissioning，也不解析终端文字。
+8. `WIT_commissioning`：Python检查、调参、标定和实验记录；实机通过runtime。
+9. `WIT_web`、`WIT_ros2`：上层客户端。Web 已通过本机 `WIT_RPC/1` 接入；
    ROS2 后续使用同一 runtime API。
-9. `WIT_mujoco`、`WIT_isaac_sim`：实现与实机相同的状态/命令语义，不仿真串口协议。
+10. `WIT_mujoco`、`WIT_isaac_sim`：实现与实机相同的状态/命令语义，不仿真串口协议。
 
 ## 强制依赖规则
 
@@ -61,6 +87,33 @@ Commissioning 和 Web 读取根 YAML；C++ runtime 由
 6. 厂商寄存器访问必须由对应 backend 的专用维护接口实现，不能塞入通用运动接口。
 7. `WIT_core`、`WIT_control`、`WIT_runtime` 以及 `WIT_pinocchio` 的安装包和
    C++ 库禁止反向依赖 `WIT_visualization`；MeshCat 只能是上层可选消费者。
+8. `WIT_sdk` 禁止依赖 `WIT_commissioning`；Demo 可以依赖 SDK，SDK 不能反向
+   导入 Demo、标定工具或人机交互菜单。
+9. Web 不保存自己的机器人模型或配件配置副本，只通过 `WIT_core.config` 读写
+   当前实例选择。
+
+## 人机终端与自动化接口
+
+交互式运动学终端继续保留菜单、中文提示和二次确认，供调试人员直接操作。
+这些提示属于 UI，不是程序接口。
+
+自动抓取、手眼标定和视觉 Demo 使用 `WIT_sdk.KinematicsSession`。SDK 通过
+`witd --console-machine-protocol` 的稳定事件标记和类型化方法执行动作，不依赖
+`WIT> `、中文文案或 `pexpect`。因此修改终端语言、菜单排版或提示文字不会破坏
+自动化任务。
+
+```python
+from wit_rebot_sdk import KinematicsSession
+
+with KinematicsSession(
+    ".", "posvel", safety_confirmed=True
+) as arm:
+    arm.move_joints([0.0, 0.7, 1.0, -0.8, 0.0, 0.0])
+    arm.set_gripper(0.0)
+```
+
+`safety_confirmed=True` 必须由调用实机的应用显式给出。退出上下文时仍由 runtime
+执行受控回零与失能；SDK 不绕过 runtime 的限位、Watchdog 和安全检查。
 
 ## 控制与模型的内部边界
 

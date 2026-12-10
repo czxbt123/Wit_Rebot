@@ -99,6 +99,7 @@ def _launch_setup(context, *args, **kwargs):
         "safe_home_velocity_limit": LaunchConfiguration(
             "safe_home_velocity_limit"
         ).perform(context),
+        **visual_compat.active_accessory_mappings(),
     }
     arm_velocity_limit = float(mappings["velocity_limit"])
     if not math.isfinite(arm_velocity_limit) or arm_velocity_limit <= 0.0:

@@ -2,7 +2,25 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from xml.etree import ElementTree as ET
+
+import yaml
+
+
+def active_accessory_mappings() -> dict[str, str]:
+    """Read the same physical instance used by Web, SDK and witd."""
+    root = Path(os.environ.get("WIT_REBOT_ROOT", Path(__file__).resolve().parents[6]))
+    active = yaml.safe_load((root / "configs/active.yaml").read_text(encoding="utf-8"))
+    instance = yaml.safe_load((root / active["instance"]).read_text(encoding="utf-8"))
+    value = instance["accessories"]
+    return {
+        "accessory_camera_enabled": str(bool(value["camera"]["enabled"])).lower(),
+        "accessory_camera_model": str(value["camera"]["model"]),
+        "accessory_finger_rings_enabled": str(bool(value["finger_rings"]["enabled"])).lower(),
+        "accessory_handle_enabled": str(bool(value["handle"]["enabled"])).lower(),
+    }
 
 
 def make_wit_rebot_ht_visuals(urdf_xml: str) -> str:

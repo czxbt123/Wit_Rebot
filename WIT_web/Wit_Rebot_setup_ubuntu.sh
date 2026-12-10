@@ -2,6 +2,7 @@
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPOSITORY_DIR="$(cd "${PROJECT_DIR}/.." && pwd)"
 VENV_DIR="${WTZN_VENV:-${PROJECT_DIR}/.venv}"
 
 log() {
@@ -71,8 +72,9 @@ fi
 log "安装/更新 Python 依赖……"
 "${PYTHON}" -m pip install --upgrade pip
 "${PYTHON}" -m pip install -r "${PROJECT_DIR}/requirements.txt"
+"${PYTHON}" -m pip install -e "${REPOSITORY_DIR}/WIT_core[runtime]" -e "${REPOSITORY_DIR}/WIT_sdk"
 
-"${PYTHON}" -c 'import fastapi, uvicorn, yaml; print("[WTZN] Python 依赖检查通过")'
+"${PYTHON}" -c 'import fastapi, uvicorn, yaml, wit_core, wit_rebot_sdk; print("[WTZN] Python 依赖检查通过")'
 
 if ! id -nG | tr ' ' '\n' | grep -qx dialout; then
     log "警告：当前用户不在 dialout 组，串口可能没有权限。"

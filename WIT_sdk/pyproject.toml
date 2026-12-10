@@ -7,7 +7,7 @@ name = "wit-rebot-sdk"
 version = "0.1.0"
 description = "Python SDK for Wit_Rebot robots through the WIT_RPC/1 runtime"
 requires-python = ">=3.10"
-dependencies = ["PyYAML>=6,<7"]
+dependencies = ["PyYAML>=6,<7", "wit-core>=0.1.0"]
 
 [project.scripts]
 wit-rebot = "wit_rebot_sdk.cli:main"

@@ -1,6 +1,10 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="wit_rebot_ht_description">
     <xacro:arg name="initial_positions_file" default="initial_positions.yaml" />
+    <xacro:arg name="accessory_camera_enabled" default="false" />
+    <xacro:arg name="accessory_camera_model" default="gemini_pro_plus" />
+    <xacro:arg name="accessory_finger_rings_enabled" default="false" />
+    <xacro:arg name="accessory_handle_enabled" default="false" />
     <xacro:include filename="$(find wit_description_ros)/urdf/Wit_Rebot_HT.xacro" />
 
     <xacro:include filename="Wit_Rebot_HT_mock.ros2_control.xacro" />
