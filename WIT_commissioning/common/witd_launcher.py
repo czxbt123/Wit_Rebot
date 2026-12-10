@@ -61,7 +61,10 @@ def active_controller(name: str) -> tuple[Path, dict]:
     return path, load_yaml(path)
 
 
-def active_payload(override: Path | None = None) -> tuple[Path, dict]:
+def active_payload(
+    override: Path | None = None,
+    accessory_selection: dict | None = None,
+) -> tuple[Path, dict]:
     """Load the selected fixed payload, with an optional per-session override."""
     profile = active_profile()
     accessories = None
@@ -69,6 +72,19 @@ def active_payload(override: Path | None = None) -> tuple[Path, dict]:
     accessories_path = PROJECT_ROOT / "WIT_description/urdf/Wit_Rebot_HT_accessories.yaml"
     if profile.get("product") == "WIT_REBOT_HT_V1":
         accessories = load_yaml(accessories_path)
+        if accessory_selection is not None:
+            selected = accessory_selection.get("model", {}).get(
+                "accessories", accessory_selection.get("accessories", accessory_selection)
+            )
+            camera = selected.get("camera", {})
+            rings = selected.get("finger_rings", {})
+            handle = selected.get("handle", {})
+            accessories["camera"] = {
+                "enabled": int(bool(camera.get("enabled"))),
+                "model": camera.get("model"),
+            }
+            accessories["finger_rings"] = {"enabled": int(bool(rings.get("enabled")))}
+            accessories["handle"] = {"enabled": int(bool(handle.get("enabled")))}
         for name in ("camera", "finger_rings", "handle"):
             if accessories[name]["enabled"] not in (0, 1):
                 raise RuntimeError(f"{accessories_path}: {name}.enabled 必须为 0 或 1")

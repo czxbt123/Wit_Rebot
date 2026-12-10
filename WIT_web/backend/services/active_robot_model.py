@@ -1,4 +1,4 @@
-"""Build the Web robot model from the repository's active accessory config."""
+"""Build the Web session model from its independent robot configuration."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from tempfile import NamedTemporaryFile
 from xml.etree import ElementTree as ET
 
 import yaml
@@ -14,6 +15,7 @@ import yaml
 
 XACRO_NAME = "Wit_Rebot_HT.xacro"
 ACCESSORIES_NAME = "Wit_Rebot_HT_accessories.yaml"
+WEB_CONFIG_NAME = "Wit_Rebot_web.yaml"
 PACKAGE_PREFIX = "package://wit_description_ros/"
 
 
@@ -24,29 +26,67 @@ def _mapping(path: Path) -> dict:
     return value
 
 
-def accessory_configuration(description: Path) -> dict:
-    """Return a validated, small public view of the active accessories."""
-    path = description / "urdf" / ACCESSORIES_NAME
+def web_configuration_path(description: Path) -> Path:
+    return description.parent / "WIT_web" / "config" / WEB_CONFIG_NAME
+
+
+def web_configuration(description: Path) -> dict:
+    path = web_configuration_path(description)
     value = _mapping(path)
+    if value.get("schema_version") != 1:
+        raise RuntimeError(f"{path}: schema_version 必须为 1")
+    return value
+
+
+def accessory_configuration(description: Path) -> dict:
+    """Return accessories used by both Web rendering and its local witd."""
+    definitions = _mapping(description / "urdf" / ACCESSORIES_NAME)
+    model = web_configuration(description).get("model", {})
+    value = model.get("accessories", {})
+    return _validate_accessories(definitions, value)
+
+
+def _validate_accessories(definitions: dict, value: dict) -> dict:
     camera = value.get("camera", {})
     rings = value.get("finger_rings", {})
     handle = value.get("handle", {})
-    profiles = value.get("camera_profiles", {})
+    profiles = definitions.get("camera_profiles", {})
     enabled = camera.get("enabled")
     model = camera.get("model")
-    if enabled not in (0, 1):
-        raise RuntimeError("camera.enabled 必须为 0 或 1")
+    if not isinstance(enabled, bool):
+        raise RuntimeError("Web model.accessories.camera.enabled 必须为布尔值")
     if model not in profiles:
-        raise RuntimeError(f"未知相机型号：{model}")
-    if rings.get("enabled") not in (0, 1):
-        raise RuntimeError("finger_rings.enabled 必须为 0 或 1")
-    if handle.get("enabled") not in (0, 1):
-        raise RuntimeError("handle.enabled 必须为 0 或 1")
+        raise RuntimeError(f"Web 配置了未知相机型号：{model}")
+    if not isinstance(rings.get("enabled"), bool):
+        raise RuntimeError("Web model.accessories.finger_rings.enabled 必须为布尔值")
+    if not isinstance(handle.get("enabled"), bool):
+        raise RuntimeError("Web model.accessories.handle.enabled 必须为布尔值")
     return {
-        "camera": {"enabled": bool(enabled), "model": str(model)},
-        "finger_rings": {"enabled": bool(rings["enabled"])},
-        "handle": {"enabled": bool(handle["enabled"])},
+        "camera": {"enabled": enabled, "model": str(model)},
+        "finger_rings": {"enabled": rings["enabled"]},
+        "handle": {"enabled": handle["enabled"]},
     }
+
+
+def accessory_options(description: Path) -> dict:
+    definitions = _mapping(description / "urdf" / ACCESSORIES_NAME)
+    return {"camera_models": sorted(definitions.get("camera_profiles", {}))}
+
+
+def update_accessory_configuration(description: Path, value: dict) -> dict:
+    """Atomically update Web's robot session after validating product facts."""
+    definitions = _mapping(description / "urdf" / ACCESSORIES_NAME)
+    validated = _validate_accessories(definitions, value)
+    path = web_configuration_path(description)
+    configuration = web_configuration(description)
+    configuration.setdefault("model", {})["accessories"] = validated
+    with NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, prefix=path.name, delete=False
+    ) as stream:
+        yaml.safe_dump(configuration, stream, allow_unicode=True, sort_keys=False)
+        temporary = Path(stream.name)
+    temporary.replace(path)
+    return validated
 
 
 def selected_camera_mesh(description: Path) -> Path | None:
@@ -67,6 +107,7 @@ def model_signature(description: Path) -> tuple[tuple[str, int, int], ...]:
     paths = (
         description / "urdf" / XACRO_NAME,
         description / "urdf" / ACCESSORIES_NAME,
+        web_configuration_path(description),
     )
     result = []
     for path in paths:
@@ -108,6 +149,10 @@ def _xacro_environment(executable: Path) -> dict[str, str]:
 def _expand_cached(
     description_text: str,
     signature: tuple[tuple[str, int, int], ...],
+    camera_enabled: bool,
+    camera_model: str,
+    rings_enabled: bool,
+    handle_enabled: bool,
 ) -> str:
     del signature  # Used only as the cache key.
     description = Path(description_text)
@@ -120,6 +165,10 @@ def _expand_cached(
             "use_collisions:=true",
             "use_mesh_collisions:=true",
             "with_camera:=true",
+            f"accessory_camera_enabled:={'true' if camera_enabled else 'false'}",
+            f"accessory_camera_model:={camera_model}",
+            f"accessory_finger_rings_enabled:={'true' if rings_enabled else 'false'}",
+            f"accessory_handle_enabled:={'true' if handle_enabled else 'false'}",
         ],
         cwd=xacro_path.parent,
         env=_xacro_environment(executable),
@@ -143,8 +192,13 @@ def _expand_cached(
 
 
 def active_urdf(description: Path) -> str:
-    """Expand the canonical Xacro with the current accessory YAML."""
-    # Validate first to provide a short actionable error instead of a Xacro
-    # expression traceback.
-    accessory_configuration(description)
-    return _expand_cached(str(description.resolve()), model_signature(description))
+    """Expand the canonical robot with Web's session accessory choices."""
+    accessories = accessory_configuration(description)
+    return _expand_cached(
+        str(description.resolve()),
+        model_signature(description),
+        accessories["camera"]["enabled"],
+        accessories["camera"]["model"],
+        accessories["finger_rings"]["enabled"],
+        accessories["handle"]["enabled"],
+    )

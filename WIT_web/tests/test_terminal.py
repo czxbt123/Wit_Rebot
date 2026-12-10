@@ -6,6 +6,7 @@ from backend.terminal import (
     PROJECT_PYTHON_BIN,
     REPOSITORY_ROOT,
     TerminalSession,
+    TerminalRegistry,
     same_loopback_origin,
 )
 
@@ -73,5 +74,21 @@ def test_terminal_pty_supports_cwd_interaction_and_interrupt():
             pass
         else:
             raise AssertionError("terminal shell survived session cleanup")
+
+    asyncio.run(scenario())
+
+
+def test_web_terminal_injects_sdk_and_current_witd_endpoint():
+    async def scenario() -> None:
+        registry = TerminalRegistry()
+        session = registry.create(witd_endpoint="127.0.0.1:9999")
+        try:
+            assert session.extra_environment["WITD_ENDPOINT"] == "127.0.0.1:9999"
+            assert str(REPOSITORY_ROOT / "WIT_sdk") in session.extra_environment["PYTHONPATH"]
+            assert session.extra_environment["WIT_ACCESSORY_CONFIG"].endswith(
+                "WIT_web/config/Wit_Rebot_web.yaml"
+            )
+        finally:
+            await registry.discard(session)
 
     asyncio.run(scenario())

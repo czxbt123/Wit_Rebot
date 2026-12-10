@@ -23,6 +23,11 @@ export class ConnectionUI {
         this.statusIndicator = null;
         this.rosConnectBtn = null;
         this.rosDisconnectBtn = null;
+        this.witdConnectBtn = null;
+        this.witdDisconnectBtn = null;
+        this.witdEnableBtn = null;
+        this.witdDisableBtn = null;
+        this.accessorySaveBtn = null;
         this.rosEnableBtn = null;
         this.rosDisableBtn = null;
         this.rosMirrorCheckbox = null;
@@ -40,6 +45,7 @@ export class ConnectionUI {
         this.createRosControls();
         this.createTopBarIndicator();
         this.setupCallbacks();
+        this.loadAccessoryConfiguration();
     }
 
     createRosControls() {
@@ -50,10 +56,39 @@ export class ConnectionUI {
         section.className = 'ros-control-section';
         section.innerHTML = `
             <div class="ros-section-heading" data-i18n="robotConnection">机械臂连接</div>
+            <div class="connection-mode-hint" data-i18n="connectionModesHint">普通连接不依赖 ROS 2；需要 MoveIt 时再选择 ROS 2。</div>
             <div class="connection-form">
                 <label for="witd-address" data-i18n="witdAddress">WITD 地址</label>
-                <input id="witd-address" value="127.0.0.1:8765" readonly aria-readonly="true">
+                <input id="witd-address" value="127.0.0.1:8765" inputmode="url">
             </div>
+            <div class="connection-buttons witd-connection-buttons">
+                <button id="witd-connect-btn" class="control-button primary" data-i18n="connectDirect">普通连接</button>
+                <button id="witd-disconnect-btn" class="control-button" data-i18n="disconnect" disabled>断开</button>
+                <button id="witd-enable-btn" class="control-button primary" data-i18n="enableHold" disabled>使能并保持</button>
+                <button id="witd-disable-btn" class="control-button" data-i18n="disableMotors" disabled>全部失能</button>
+            </div>
+            <details class="web-accessory-settings">
+                <summary data-i18n="accessoryConfiguration">实机配件与负载</summary>
+                <p data-i18n="accessoryConfigurationHint">模型与普通连接的质量、质心和惯量使用同一配置；修改前必须断开机械臂。</p>
+                <label class="ros-option">
+                    <input id="web-camera-enabled" type="checkbox">
+                    <span data-i18n="cameraInstalled">已安装相机</span>
+                </label>
+                <div class="connection-form">
+                    <label for="web-camera-model" data-i18n="cameraModel">相机型号</label>
+                    <select id="web-camera-model"></select>
+                </div>
+                <label class="ros-option">
+                    <input id="web-rings-enabled" type="checkbox">
+                    <span data-i18n="fingerRingsInstalled">已安装夹爪指环</span>
+                </label>
+                <label class="ros-option">
+                    <input id="web-handle-enabled" type="checkbox">
+                    <span data-i18n="handleInstalled">已安装腕部握把</span>
+                </label>
+                <button id="web-accessory-save" class="control-button" data-i18n="saveAndApplyNextConnection">保存，下次连接应用</button>
+            </details>
+            <div class="connection-divider"><span data-i18n="orUseRos">或使用 ROS 2 / MoveIt</span></div>
             <div class="ros-state-grid" aria-live="polite">
                 <div><span data-i18n="rosSession">ROS 会话</span><strong data-ros-state="session">未连接</strong></div>
                 <div><span data-i18n="hardwareReady">真机就绪</span><strong data-ros-state="hardware">否</strong></div>
@@ -87,6 +122,11 @@ export class ConnectionUI {
         content.insertBefore(section, robotInfo || null);
         this.rosConnectBtn = section.querySelector('#ros-connect-btn');
         this.rosDisconnectBtn = section.querySelector('#ros-disconnect-btn');
+        this.witdConnectBtn = section.querySelector('#witd-connect-btn');
+        this.witdDisconnectBtn = section.querySelector('#witd-disconnect-btn');
+        this.witdEnableBtn = section.querySelector('#witd-enable-btn');
+        this.witdDisableBtn = section.querySelector('#witd-disable-btn');
+        this.accessorySaveBtn = section.querySelector('#web-accessory-save');
         this.rosEnableBtn = section.querySelector('#ros-enable-btn');
         this.rosDisableBtn = section.querySelector('#ros-disable-btn');
         this.rosMirrorCheckbox = section.querySelector('#ros-mirror-feedback');
@@ -94,6 +134,11 @@ export class ConnectionUI {
         this.rosAutoHomeCheckbox = section.querySelector('#ros-auto-home');
         this.rosConnectBtn.addEventListener('click', () => this.handleConnectRos());
         this.rosDisconnectBtn.addEventListener('click', () => this.handleDisconnectRos());
+        this.witdConnectBtn.addEventListener('click', () => this.handleConnectWitd());
+        this.witdDisconnectBtn.addEventListener('click', () => this.handleDisconnectWitd());
+        this.witdEnableBtn.addEventListener('click', () => this.handleEnableWitd());
+        this.witdDisableBtn.addEventListener('click', () => this.handleDisableWitd());
+        this.accessorySaveBtn.addEventListener('click', () => this.saveAccessoryConfiguration());
         this.rosEnableBtn.addEventListener('click', () => this.handleEnableRos());
         this.rosDisableBtn.addEventListener('click', () => this.handleDisableRos());
         this.rosMirrorCheckbox.addEventListener('change', () => {
@@ -101,6 +146,52 @@ export class ConnectionUI {
         });
         this.rosControlCheckbox.addEventListener('change', () => this.handleRosControlToggle());
         window.i18n?.updatePageLanguage();
+    }
+
+    async loadAccessoryConfiguration() {
+        const section = this.panel?.querySelector('#ros-control-section');
+        if (!section) return;
+        try {
+            const payload = await this.robotConnection.request('/api/web/accessories');
+            const config = payload.configuration;
+            const select = section.querySelector('#web-camera-model');
+            select.replaceChildren(...payload.camera_models.map((name) => {
+                const option = document.createElement('option');
+                option.value = name;
+                option.textContent = name;
+                return option;
+            }));
+            section.querySelector('#web-camera-enabled').checked = config.camera.enabled;
+            select.value = config.camera.model;
+            section.querySelector('#web-rings-enabled').checked = config.finger_rings.enabled;
+            section.querySelector('#web-handle-enabled').checked = config.handle.enabled;
+        } catch (error) {
+            this.showError(error.message);
+        }
+    }
+
+    async saveAccessoryConfiguration() {
+        const section = this.panel?.querySelector('#ros-control-section');
+        if (!section || this.actionPending) return;
+        this.actionPending = true;
+        this.accessorySaveBtn.disabled = true;
+        try {
+            await this.robotConnection.request('/api/web/accessories', {
+                method: 'PUT',
+                body: JSON.stringify({
+                    camera_enabled: section.querySelector('#web-camera-enabled').checked,
+                    camera_model: section.querySelector('#web-camera-model').value,
+                    finger_rings_enabled: section.querySelector('#web-rings-enabled').checked,
+                    handle_enabled: section.querySelector('#web-handle-enabled').checked,
+                }),
+            });
+            window.location.reload();
+        } catch (error) {
+            this.showError(error.message);
+        } finally {
+            this.actionPending = false;
+            this.accessorySaveBtn.disabled = false;
+        }
     }
 
     /**
@@ -241,6 +332,42 @@ export class ConnectionUI {
         this.robotConnection.onModeChanged = (mode) => this.onModeChanged?.(mode);
     }
 
+    async handleConnectWitd() {
+        if (this.actionPending) return;
+        this.actionPending = true;
+        this.updateConnectionStatus(false);
+        try {
+            const address = this.panel?.querySelector('#witd-address')?.value?.trim() || '127.0.0.1:8765';
+            await this.robotConnection.connect(address);
+        } catch (error) {
+            this.showError(error.message || window.i18n?.t('directConnectionFailed'));
+        } finally {
+            this.actionPending = false;
+            this.updateConnectionStatus(this.robotConnection.connectionType === 'witd' && this.robotConnection.isConnected());
+        }
+    }
+
+    async handleDisconnectWitd() {
+        try {
+            await this.robotConnection.disconnect();
+        } catch (error) {
+            this.showError(error.message);
+        }
+    }
+
+    async handleEnableWitd() {
+        const prompt = window.i18n?.t('directEnableConfirm') ||
+            '确认机械臂已支撑、运动范围无障碍且急停可用？';
+        if (!window.confirm(prompt)) return;
+        await this.runQuickAction(() => this.robotConnection.enableHold(0.2));
+        this.updateConnectionStatus(this.robotConnection.isConnected());
+    }
+
+    async handleDisableWitd() {
+        await this.runQuickAction(() => this.robotConnection.releaseArm());
+        this.updateConnectionStatus(this.robotConnection.isConnected());
+    }
+
     async handleConnectRos() {
         this.rosConnectBtn.disabled = true;
         this.updateRosStatus({ state: 'connecting', connected: false });
@@ -319,6 +446,10 @@ export class ConnectionUI {
         }
         this.rosConnectBtn.disabled = state === 'connecting' || Boolean(status?.connected) ||
             (this.robotConnection.isConnected() && !this.robotConnection.isRosConnected());
+        if (this.witdConnectBtn) {
+            this.witdConnectBtn.disabled = Boolean(status?.connected) ||
+                (this.robotConnection.isConnected() && !this.robotConnection.isRosConnected());
+        }
         this.rosDisconnectBtn.disabled = !this.robotConnection.isRosConnected();
         this.rosMirrorCheckbox.disabled = !this.robotConnection.isRosConnected();
         this.rosAutoHomeCheckbox.disabled = !this.robotConnection.isRosConnected();
@@ -404,6 +535,10 @@ export class ConnectionUI {
         const robotInfo = this.panel?.querySelector('.robot-info');
 
         if (this.rosConnectBtn) this.rosConnectBtn.disabled = connected;
+        if (this.witdConnectBtn) this.witdConnectBtn.disabled = connected || this.actionPending;
+        if (this.witdDisconnectBtn) this.witdDisconnectBtn.disabled = !connected;
+        if (this.witdEnableBtn) this.witdEnableBtn.disabled = !connected;
+        if (this.witdDisableBtn) this.witdDisableBtn.disabled = !connected;
         if (robotInfo) {
             robotInfo.style.display = connected ? 'block' : 'none';
         }

@@ -15,6 +15,8 @@ export class TerminalUI {
         this.centerDockButton = document.getElementById('terminal-dock-center');
         this.fullDockButton = document.getElementById('terminal-dock-full');
         this.undockButton = document.getElementById('terminal-undock');
+        this.demoSelect = document.getElementById('terminal-demo-command');
+        this.insertCommandButton = document.getElementById('terminal-insert-command');
         this.socket = null;
         this.terminal = null;
         this.fitAddon = null;
@@ -40,12 +42,43 @@ export class TerminalUI {
             this.updateLayoutButtons();
             requestAnimationFrame(() => this.fit());
         });
+        this.demoSelect?.addEventListener('change', () => {
+            if (this.insertCommandButton) this.insertCommandButton.disabled = !this.demoSelect.value;
+        });
+        this.insertCommandButton?.addEventListener('click', () => this.insertDemoCommand());
         this.panel?.addEventListener('paneldockchange', () => {
             this.updateLayoutButtons();
             requestAnimationFrame(() => this.fit());
         });
         this.updateLayoutButtons();
+        this.loadDemoCatalog();
         window.addEventListener('beforeunload', () => this.disconnect());
+    }
+
+    async loadDemoCatalog() {
+        if (!this.demoSelect) return;
+        try {
+            const response = await fetch('/api/sdk/demos');
+            const payload = await response.json();
+            if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+            for (const demo of payload.demos || []) {
+                const option = document.createElement('option');
+                option.value = demo.command;
+                option.textContent = `${demo.motion ? '⚠ ' : ''}${demo.name_zh}`;
+                this.demoSelect.append(option);
+            }
+        } catch (error) {
+            this.setStatus(`Demo 清单加载失败：${error.message}`);
+        }
+    }
+
+    insertDemoCommand() {
+        const command = this.demoSelect?.value;
+        if (!command || this.socket?.readyState !== WebSocket.OPEN) return;
+        // Deliberately omit the newline: the operator reviews the command and
+        // presses Enter. Motion CLIs still require their own confirmation.
+        this.socket.send(JSON.stringify({ type: 'input', data: command }));
+        this.terminal?.focus();
     }
 
     isBottomDocked() {

@@ -14,6 +14,10 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, FiniteFloat, field_validator
 
+SDK_ROOT = Path(__file__).resolve().parents[1] / "WIT_sdk"
+if str(SDK_ROOT) not in sys.path:
+    sys.path.insert(0, str(SDK_ROOT))
+
 from backend.witd_client import (
     PROTOCOL_NAME,
     TRANSPORT_NAME,
@@ -36,14 +40,18 @@ from backend.services.demo_tasks import (
 from backend.services.camera_preview import CameraPreview
 from backend.services.diagnostic_recording import DiagnosticRecording
 from backend.services.vision_algorithms import VisionAlgorithmControl
+from backend.services.sdk_demos import demo_catalog
 from backend.services.active_robot_model import (
     PACKAGE_PREFIX,
     accessory_configuration,
+    accessory_options,
     active_urdf,
     model_signature,
     selected_camera_mesh,
+    update_accessory_configuration,
 )
 from backend.terminal import TerminalRegistry, same_loopback_origin
+from wit_rebot_sdk import LocalRuntime
 
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -57,6 +65,10 @@ DESCRIPTION = (
 REPOSITORY = DESCRIPTION.parent
 app = FastAPI(title="WTZN Motion Studio", version=APP_VERSION)
 controller = RuntimeRegistry()
+local_runtime = LocalRuntime(
+    REPOSITORY,
+    accessory_config=REPOSITORY / "WIT_web/config/Wit_Rebot_web.yaml",
+)
 batch_service = BatchControlService(controller)
 camera_preview = CameraPreview(REPOSITORY)
 vision_algorithms = VisionAlgorithmControl(REPOSITORY)
@@ -95,6 +107,14 @@ class ConnectBody(BaseModel):
     interface: str = "witd"
     channel: str = "127.0.0.1:8765"
     bitrate: int = 0
+    auto_start: bool = True
+
+
+class AccessoryConfigurationBody(BaseModel):
+    camera_enabled: bool
+    camera_model: str = Field(min_length=1, max_length=80)
+    finger_rings_enabled: bool = False
+    handle_enabled: bool = False
 
 
 class CameraConnectBody(BaseModel):
@@ -371,6 +391,7 @@ async def shutdown() -> None:
     await camera_preview.shutdown()
     await diagnostic_recording.shutdown()
     await asyncio.to_thread(controller.disconnect_all)
+    await asyncio.to_thread(local_runtime.stop)
 
 
 @app.get("/")
@@ -419,6 +440,54 @@ async def official_config() -> dict:
         "runtime_name": controller.runtime_name,
         "accessories": accessory_configuration(DESCRIPTION),
     }
+
+
+@app.get("/api/web/accessories")
+async def web_accessories() -> dict:
+    return {
+        "configuration": accessory_configuration(DESCRIPTION),
+        **accessory_options(DESCRIPTION),
+        "applies_to": ["web_model", "local_witd_payload", "sdk_local_runtime"],
+    }
+
+
+@app.get("/api/sdk/demos")
+async def sdk_demos() -> dict:
+    try:
+        return {"demos": await asyncio.to_thread(demo_catalog, REPOSITORY)}
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(500, str(exc)) from exc
+
+
+@app.put("/api/web/accessories")
+async def configure_web_accessories(body: AccessoryConfigurationBody) -> dict:
+    global urdf_xml, urdf_xml_signature
+    async with control_connection_lock:
+        if controller.connected or ros_control.status().get("connected"):
+            raise HTTPException(409, "请先断开机械臂，再修改配件和负载")
+        try:
+            value = await asyncio.to_thread(
+                update_accessory_configuration,
+                DESCRIPTION,
+                {
+                    "camera": {
+                        "enabled": body.camera_enabled,
+                        "model": body.camera_model,
+                    },
+                    "finger_rings": {"enabled": body.finger_rings_enabled},
+                    "handle": {"enabled": body.handle_enabled},
+                },
+            )
+            await asyncio.to_thread(local_runtime.stop)
+            urdf_xml = None
+            urdf_xml_signature = None
+            return {
+                "ok": True,
+                "configuration": value,
+                "message": "配置已保存；下次普通连接会按新质量、质心和惯量启动 witd",
+            }
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/arm_description_files")
@@ -648,8 +717,10 @@ async def runtimes() -> dict:
 
 @app.post("/api/runtimes/select")
 async def select_runtime(body: RuntimeSelectBody) -> dict:
-    del body
-    raise HTTPException(410, "网页 WITD 直控已移除，请使用“连接 ROS”")
+    async with control_connection_lock:
+        if ros_control.status().get("connected"):
+            raise HTTPException(409, "ROS 2 会话仍在连接，请先断开")
+        return await select_runtime_channel(body)
 
 
 async def select_runtime_channel(body: RuntimeSelectBody) -> dict:
@@ -671,18 +742,32 @@ async def select_runtime_channel(body: RuntimeSelectBody) -> dict:
 
 @app.post("/api/connect")
 async def connect(body: ConnectBody) -> dict:
-    del body
-    raise HTTPException(410, "网页 WITD 直控已移除，请使用“连接 ROS”")
+    async with control_connection_lock:
+        if ros_control.status().get("connected"):
+            raise HTTPException(409, "ROS 2 会话仍在连接，请先断开")
+        return await connect_runtime(body)
 
 
 async def connect_runtime(body: ConnectBody) -> dict:
     try:
-        await asyncio.to_thread(
-            controller.connect,
-            body.interface,
-            body.channel,
-            body.bitrate,
-        )
+        try:
+            await asyncio.to_thread(
+                controller.connect,
+                body.interface,
+                body.channel,
+                body.bitrate,
+            )
+        except (ConnectionError, OSError, RuntimeError):
+            if not body.auto_start or body.interface != "witd":
+                raise
+            local_runtime.endpoint = body.channel
+            await asyncio.to_thread(local_runtime.start)
+            await asyncio.to_thread(
+                controller.connect,
+                body.interface,
+                body.channel,
+                body.bitrate,
+            )
         return {
             "ok": True,
             "interface": controller.interface,
@@ -1150,7 +1235,7 @@ async def terminal_websocket(websocket: WebSocket) -> None:
             if requested_ros_session and ros_control.owns(requested_ros_session)
             else None
         )
-        session = terminals.create(terminal_ros_session)
+        session = terminals.create(terminal_ros_session, controller.channel)
         await websocket.send_json({
             "type": "ready",
             "cwd": str(REPOSITORY),

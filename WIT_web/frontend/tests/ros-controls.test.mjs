@@ -9,6 +9,7 @@ const jointUiSource = await readFile(new URL('../src/ui/JointControlsUI.js', imp
 const mainSource = await readFile(new URL('../src/main.js', import.meta.url), 'utf8');
 const indexSource = await readFile(new URL('../index.html', import.meta.url), 'utf8');
 const visionSource = await readFile(new URL('../src/ui/VisionUI.js', import.meta.url), 'utf8');
+const terminalSource = await readFile(new URL('../src/ui/TerminalUI.js', import.meta.url), 'utf8');
 
 function readyConnection() {
     const connection = new RobotConnection();
@@ -26,7 +27,10 @@ function readyConnection() {
     return connection;
 }
 
-test('panel exposes ROS lifecycle actions, four states, read-only witd and three switches', () => {
+test('panel exposes ordinary WITD and optional ROS lifecycle controls', () => {
+    for (const id of ['witd-connect-btn','witd-disconnect-btn','witd-enable-btn','witd-disable-btn']) {
+        assert.match(uiSource, new RegExp(`id="${id}"`));
+    }
     for (const id of ['ros-connect-btn','ros-disconnect-btn','ros-enable-btn','ros-disable-btn',
         'ros-mirror-feedback','ros-allow-control','ros-auto-home']) {
         assert.match(uiSource, new RegExp(`id="${id}"`));
@@ -34,7 +38,8 @@ test('panel exposes ROS lifecycle actions, four states, read-only witd and three
     for (const state of ['session','hardware','enabled','authorization']) {
         assert.match(uiSource, new RegExp(`data-ros-state="${state}"`));
     }
-    assert.match(uiSource, /id="witd-address"[^>]+readonly/);
+    assert.match(uiSource, /id="witd-address"/);
+    assert.doesNotMatch(uiSource, /id="witd-address"[^>]+readonly/);
 });
 
 test('connection panel supports floating resize and left/right docking', () => {
@@ -42,6 +47,14 @@ test('connection panel supports floating resize and left/right docking', () => {
         uiSource,
         /registerPanel\('floating-connection-panel', undefined, true\)/,
     );
+});
+
+test('terminal inserts SDK demo commands for review instead of auto executing them', () => {
+    assert.match(indexSource, /id="terminal-demo-command"/);
+    assert.match(indexSource, /id="terminal-insert-command"/);
+    assert.match(terminalSource, /fetch\('\/api\/sdk\/demos'\)/);
+    assert.match(terminalSource, /type: 'input', data: command/);
+    assert.doesNotMatch(terminalSource, /type: 'input', data: command \+ ['"]\\n/);
 });
 
 test('TCP Data and Axes are merged into one TCP Control entry with actual and target poses', () => {

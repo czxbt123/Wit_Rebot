@@ -1626,8 +1626,8 @@
             #floating-joints-panel { max-height: calc(100dvh - var(--workspace-top) - var(--workspace-inset)); }
         }
     </style>
-  <script type="module" crossorigin src="/static/assets/main-DuOoGfTc.js"></script>
-  <link rel="stylesheet" crossorigin href="/static/assets/main-B10g7Fhe.css">
+  <script type="module" crossorigin src="/static/assets/main-BCFH09bu.js"></script>
+  <link rel="stylesheet" crossorigin href="/static/assets/main-Cb7zjfhl.css">
 </head>
 <body>
     <div id="container">
@@ -1983,6 +1983,12 @@
                         <span id="terminal-status" title="未启动">未启动</span>
                     </div>
                     <div class="terminal-header-controls">
+                        <div class="terminal-demo-actions" role="group" aria-label="SDK Demo 快捷命令">
+                            <select id="terminal-demo-command" aria-label="选择 SDK Demo">
+                                <option value="">SDK Demo…</option>
+                            </select>
+                            <button type="button" id="terminal-insert-command" title="插入命令，不会自动执行" disabled>插入命令</button>
+                        </div>
                         <div class="terminal-layout-actions" role="group" aria-label="终端布局">
                             <button type="button" id="terminal-dock-center" aria-label="停靠到画布底部" title="停靠到画布底部">画布底部</button>
                             <button type="button" id="terminal-dock-full" aria-label="全宽停靠到底部" title="全宽停靠到底部">全宽底部</button>

@@ -1,0 +1,32 @@
+schema_version: 1
+demos:
+  - id: state
+    name_zh: 查看电机状态
+    name_en: Read motor state
+    command: python -m wit_rebot_sdk state
+    motion: false
+  - id: gravity
+    name_zh: 阻尼重力补偿
+    name_en: Damped gravity compensation
+    command: python -m wit_rebot_sdk gravity --mode damped
+    motion: true
+  - id: kinematics
+    name_zh: 运动学控制台
+    name_en: Kinematics console
+    command: python WIT_commissioning/demos/02_Wit_rebot_kinematics.py
+    motion: true
+  - id: banana
+    name_zh: 香蕉抓取
+    name_en: Banana pick
+    command: python WIT_commissioning/demos/Wit_Rebot_HT/14_Wit_rebot_pick_banana.py
+    motion: true
+  - id: banana_to_box
+    name_zh: 香蕉抓取到盒子
+    name_en: Banana pick and place
+    command: python WIT_commissioning/demos/Wit_Rebot_HT/16_Wit_rebot_pick_banana_to_box.py
+    motion: true
+  - id: hand_eye
+    name_zh: 手眼标定
+    name_en: Hand-eye calibration
+    command: python WIT_commissioning/demos/Wit_Rebot_HT/15_Wit_rebot_hand_eye_calibration.py
+    motion: true

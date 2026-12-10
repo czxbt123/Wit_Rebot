@@ -162,13 +162,28 @@ class TerminalRegistry:
     def __init__(self) -> None:
         self.sessions: set[TerminalSession] = set()
 
-    def create(self, ros_session_id: str | None = None) -> TerminalSession:
-        terminal_environment = {}
+    def create(
+        self,
+        ros_session_id: str | None = None,
+        witd_endpoint: str = "127.0.0.1:8765",
+    ) -> TerminalSession:
+        sdk_root = REPOSITORY_ROOT / "WIT_sdk"
+        python_path = os.environ.get("PYTHONPATH", "")
+        terminal_environment = {
+            "WIT_REBOT_ROOT": str(REPOSITORY_ROOT),
+            "WITD_ENDPOINT": witd_endpoint,
+            "WIT_ACCESSORY_CONFIG": str(
+                REPOSITORY_ROOT / "WIT_web/config/Wit_Rebot_web.yaml"
+            ),
+            "PYTHONPATH": os.pathsep.join(
+                value for value in (str(sdk_root), python_path) if value
+            ),
+        }
         if ros_session_id:
-            terminal_environment = {
+            terminal_environment.update({
                 "WTZN_ROS_SESSION_ID": ros_session_id,
                 "WTZN_WEB_ENDPOINT": "http://127.0.0.1:8088",
-            }
+            })
         session = TerminalSession(extra_environment=terminal_environment)
         session.start()
         self.sessions.add(session)

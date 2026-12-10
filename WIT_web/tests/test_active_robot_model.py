@@ -11,8 +11,9 @@ SOURCE_URDF = ROOT / "WIT_description/urdf"
 
 
 def _model(tmp_path, camera, rings, handle):
-    urdf = tmp_path / "urdf"
-    urdf.mkdir()
+    description = tmp_path / "WIT_description"
+    urdf = description / "urdf"
+    urdf.mkdir(parents=True)
     (urdf / "Wit_Rebot_HT.xacro").write_text(
         (SOURCE_URDF / "Wit_Rebot_HT.xacro").read_text(encoding="utf-8"),
         encoding="utf-8",
@@ -20,13 +21,23 @@ def _model(tmp_path, camera, rings, handle):
     config = yaml.safe_load(
         (SOURCE_URDF / "Wit_Rebot_HT_accessories.yaml").read_text(encoding="utf-8")
     )
-    config["camera"] = camera
-    config["finger_rings"]["enabled"] = rings
-    config["handle"]["enabled"] = handle
     (urdf / "Wit_Rebot_HT_accessories.yaml").write_text(
         yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding="utf-8"
     )
-    return ET.fromstring(active_urdf(tmp_path))
+    web = tmp_path / "WIT_web" / "config"
+    web.mkdir(parents=True)
+    (web / "Wit_Rebot_web.yaml").write_text(
+        yaml.safe_dump({
+            "schema_version": 1,
+            "model": {"accessories": {
+                "camera": {"enabled": bool(camera["enabled"]), "model": camera["model"]},
+                "finger_rings": {"enabled": bool(rings)},
+                "handle": {"enabled": bool(handle)},
+            }},
+        }, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    return ET.fromstring(active_urdf(description))
 
 
 def _links(root):

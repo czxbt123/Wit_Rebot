@@ -5,9 +5,18 @@ MoveIt、视觉环境和脚本均直接使用同一仓库中的现有内容。�
 Panthera-HT Host，来源和许可证见 `OFFICIAL_FRONTEND_BASELINE.md` 与
 `frontend/LICENSE.HighTorque`。
 
-网页不复制 Demo 清单，也不逐项适配脚本。顶部“终端”打开一个当前普通用户权限的
-交互式 Bash，初始目录固定为仓库根目录。终端使用 xterm.js、WebSocket 和后端 PTY，
-支持交互输入、方向键、Tab 补全、窗口尺寸同步及 Ctrl+C。
+网页不复制 Demo 源码。顶部“终端”打开一个当前普通用户权限的交互式 Bash，初始
+目录固定为仓库根目录。SDK 的统一 Demo 清单位于 `WIT_sdk/demos.yaml`，网页只读取
+清单并把选中的命令插入终端，不会自动执行。终端使用 xterm.js、WebSocket 和后端
+PTY，支持交互输入、方向键、Tab 补全、窗口尺寸同步及 Ctrl+C。
+
+普通连接直接使用 `WIT_RPC/1`，不依赖 ROS 2。若本机 `witd` 尚未运行，网页会启动
+当前 deployment 配置的 `witd`，但不会自动使能电机。MoveIt、RViz 或 ROS 规划场景
+再使用连接面板中的 ROS 2 模式。
+
+配件在连接面板的“实机配件与负载”中设置，保存到
+`config/Wit_Rebot_web.yaml`。该选择同时用于网页模型和由网页启动的 `witd` 负载，
+包括质量、质心和惯量；必须先断开机械臂才能修改，下次连接时生效。
 
 ## 安装与启动
 
@@ -43,8 +52,18 @@ Web 服务都会终止对应 PTY 和 Bash 进程。
 
 ```bash
 pwd
+python -m wit_rebot_sdk state
+python -m wit_rebot_sdk gravity --mode damped
 python WIT_ros2/run.py demo --list
 python WIT_commissioning/demos/00_Wit_rebot_get_state.py
+```
+
+终端自动注入当前 `WITD_ENDPOINT` 和 `WIT_sdk` 的 `PYTHONPATH`。相同 SDK 也能在
+网页外安装使用：
+
+```bash
+python -m pip install -e WIT_sdk
+wit-rebot state
 ```
 
 网页终端与本机终端行为相同，因此运行相机脚本时，原脚本创建的本机桌面窗口保持
