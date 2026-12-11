@@ -180,6 +180,23 @@ test('rad/deg conversion also applies to the gripper motor value', () => {
     assert.equal(ui.isGripperControlName('L_finger_joint'), true);
 });
 
+test('telemetry readouts use hysteresis so encoder noise cannot flash the last digit', () => {
+    const ui = new JointControlsUI({});
+    assert.equal(ui.stableFeedbackDisplay('joint:joint1:rad', 0.004, 0.01), 0);
+    assert.equal(ui.stableFeedbackDisplay('joint:joint1:rad', 0.006, 0.01), 0);
+    assert.equal(ui.stableFeedbackDisplay('joint:joint1:rad', 0.009, 0.01), 0.01);
+    assert.equal(ui.stableFeedbackDisplay('joint:joint1:rad', 0.004, 0.01), 0.01);
+    assert.equal(ui.stableFeedbackDisplay('joint:joint1:rad', 0.001, 0.01), 0);
+
+    ui.jointSpeedOutput = { textContent: '' };
+    ui.showJointSpeed(0.018);
+    assert.equal(ui.jointSpeedOutput.textContent, '0.00 rad/s');
+    ui.showJointSpeed(0.025);
+    assert.equal(ui.jointSpeedOutput.textContent, '0.00 rad/s');
+    ui.showJointSpeed(0.031);
+    assert.equal(ui.jointSpeedOutput.textContent, '0.03 rad/s');
+});
+
 test('the canonical HT model exposes the virtual J7 gripper control while disconnected', () => {
     const ui = new JointControlsUI({});
     const htModel = { joints: new Map([

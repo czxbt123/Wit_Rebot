@@ -64,9 +64,9 @@ export class ConnectionUI {
             </div>
             <div class="connection-form">
                 <label for="witd-control-mode" data-i18n="directControlMode">普通连接控制模式</label>
-                <select id="witd-control-mode">
-                    <option value="pos_vel">POS_VEL</option>
-                    <option value="mit">MIT</option>
+                <select id="witd-control-mode" class="notranslate" translate="no">
+                    <option value="pos_vel" class="notranslate" translate="no">POS_VEL</option>
+                    <option value="mit" class="notranslate" translate="no">MIT</option>
                 </select>
             </div>
             <div class="connection-buttons witd-connection-buttons">

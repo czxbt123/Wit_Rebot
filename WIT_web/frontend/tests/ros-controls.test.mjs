@@ -41,6 +41,8 @@ test('panel exposes ordinary WITD and optional ROS lifecycle controls', () => {
     }
     assert.match(uiSource, /id="witd-address"/);
     assert.doesNotMatch(uiSource, /id="witd-address"[^>]+readonly/);
+    assert.match(uiSource, /id="witd-control-mode"[^>]+class="notranslate"[^>]+translate="no"/);
+    assert.match(uiSource, /value="mit"[^>]+translate="no">MIT<\/option>/);
 });
 
 test('connection panel supports floating resize and left/right docking', () => {

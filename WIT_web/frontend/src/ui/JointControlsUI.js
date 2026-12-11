@@ -16,6 +16,8 @@ const GRIPPER_HOLD_CLEARANCE = 0.00004;
 const WORKPIECE_APPROACH_SPEED = 0.30;
 const SPEED_SAMPLE_INTERVAL_MS = 120;
 const SPEED_SAMPLE_MAX_GAP_MS = 500;
+const SPEED_DISPLAY_ZERO_ENTER_RAD_S = 0.02;
+const SPEED_DISPLAY_ZERO_EXIT_RAD_S = 0.03;
 
 export class JointControlsUI {
     constructor(sceneManager) {
@@ -40,7 +42,9 @@ export class JointControlsUI {
         this.velocityLabel = null;
         this.jointSpeedOutput = null;
         this.jointSpeed = null;
+        this.jointSpeedDisplay = null;
         this.jointSpeedSample = null;
+        this.feedbackDisplayValues = new Map();
         this.sendPositionsButton = null;
         this.robotJointConfigs = [];
         this.gripperConfig = null;
@@ -74,6 +78,8 @@ export class JointControlsUI {
     setConnectedMode(enabled) {
         this.isConnectedMode = enabled;
         this.jointSpeedSample = null;
+        this.jointSpeedDisplay = null;
+        this.feedbackDisplayValues.clear();
         this.showJointSpeed(null);
         this.updateMotionSpeedDisplay();
 
@@ -132,6 +138,23 @@ export class JointControlsUI {
 
     fromDisplayAngle(value) {
         return this.angleUnit === 'deg' ? value * Math.PI / 180 : value;
+    }
+
+    /**
+     * Quantise telemetry for human-readable fields with hysteresis.  The raw
+     * value still drives the model and control calculations; only the text
+     * readout is stabilised so encoder noise cannot toggle the last digit.
+     */
+    stableFeedbackDisplay(key, value, quantum) {
+        if (!Number.isFinite(value)) return value;
+        const previous = this.feedbackDisplayValues.get(key);
+        if (Number.isFinite(previous) && Math.abs(value - previous) < quantum * 0.75) {
+            return previous;
+        }
+        let snapped = Math.round(value / quantum) * quantum;
+        if (Math.abs(snapped) < quantum * 0.5) snapped = 0;
+        this.feedbackDisplayValues.set(key, snapped);
+        return snapped;
     }
 
     applyOfflineZeroState(model) {
@@ -367,7 +390,7 @@ export class JointControlsUI {
 
                 // Only update value display if user is NOT typing
                 if (updateSliders && control && control._updateDisplay && !isInputFocused) {
-                    control._updateDisplay();
+                    control._updateDisplay(displayPosition);
                 }
 
                 if (updateModel && jointName && model && Number.isFinite(robotPosition)) {
@@ -641,23 +664,31 @@ export class JointControlsUI {
         valueUnit.className = 'joint-value-unit';
         valueUnit.textContent = this.angleUnit === 'deg' ? '°' : 'rad';
 
+        const setInputValue = (input, value) => {
+            if (input.value !== value) input.value = value;
+        };
+
         const updateLabels = () => {
             const currentMin = parseFloat(slider.min);
             const currentMax = parseFloat(slider.max);
             if (this.angleUnit === 'deg') {
-                minLabel.value = this.toDisplayAngle(currentMin).toFixed(1);
-                maxLabel.value = this.toDisplayAngle(currentMax).toFixed(1);
+                setInputValue(minLabel, this.toDisplayAngle(currentMin).toFixed(1));
+                setInputValue(maxLabel, this.toDisplayAngle(currentMax).toFixed(1));
             } else {
-                minLabel.value = currentMin.toFixed(2);
-                maxLabel.value = currentMax.toFixed(2);
+                setInputValue(minLabel, currentMin.toFixed(2));
+                setInputValue(maxLabel, currentMax.toFixed(2));
             }
         };
 
-        const updateValueInput = () => {
-            const value = parseFloat(slider.value);
-            valueInput.value = this.angleUnit === 'deg' ?
-                this.toDisplayAngle(value).toFixed(1) :
-                value.toFixed(2);
+        const updateValueInput = (feedbackValue = undefined) => {
+            const value = Number.isFinite(feedbackValue) ? feedbackValue : parseFloat(slider.value);
+            const displayValue = this.toDisplayAngle(value);
+            const quantum = this.angleUnit === 'deg' ? 0.1 : 0.01;
+            const stableValue = Number.isFinite(feedbackValue)
+                ? this.stableFeedbackDisplay(`joint:${joint.name}:${this.angleUnit}`, displayValue, quantum)
+                : displayValue;
+            const text = stableValue.toFixed(this.angleUnit === 'deg' ? 1 : 2);
+            setInputValue(valueInput, text === '-0.00' || text === '-0.0' ? text.slice(1) : text);
         };
 
         updateLabels();
@@ -770,8 +801,8 @@ export class JointControlsUI {
         valueInput.addEventListener('change', updateValueInput);
 
         // Save update function for external updates
-        div._updateDisplay = () => {
-            updateValueInput();
+        div._updateDisplay = (feedbackValue = undefined) => {
+            updateValueInput(feedbackValue);
             updateLabels();
             valueUnit.textContent = this.angleUnit === 'deg' ? '°' : 'rad';
         };
@@ -899,7 +930,17 @@ export class JointControlsUI {
         this.jointSpeed = speed;
         if (!this.jointSpeedOutput) return;
         const unit = this.angleUnit === 'deg' ? '°/s' : 'rad/s';
-        const value = speed === null ? '—' : `${this.toDisplayAngle(speed).toFixed(2)} ${unit}`;
+        let displaySpeed = speed;
+        if (Number.isFinite(speed)) {
+            const magnitude = Math.abs(speed);
+            const zeroThreshold = this.jointSpeedDisplay === 0
+                ? SPEED_DISPLAY_ZERO_EXIT_RAD_S : SPEED_DISPLAY_ZERO_ENTER_RAD_S;
+            displaySpeed = magnitude < zeroThreshold ? 0 : magnitude;
+            this.jointSpeedDisplay = displaySpeed;
+        } else {
+            this.jointSpeedDisplay = null;
+        }
+        const value = displaySpeed === null ? '—' : `${this.toDisplayAngle(displaySpeed).toFixed(2)} ${unit}`;
         if (this.jointSpeedOutput.textContent !== value) this.jointSpeedOutput.textContent = value;
     }
 
@@ -1783,6 +1824,8 @@ export class JointControlsUI {
      * Set angle unit
      */
     setAngleUnit(unit) {
+        this.feedbackDisplayValues.clear();
+        this.jointSpeedDisplay = null;
         this.angleUnit = unit;
         this.updateMotionSpeedDisplay();
         this.showJointSpeed(this.jointSpeed);
