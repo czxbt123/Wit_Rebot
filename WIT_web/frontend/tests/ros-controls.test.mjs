@@ -66,14 +66,16 @@ test('managed SDK panel uses the active robot connection without a shell', () =>
     assert.match(indexSource, /id="floating-sdk-panel"/);
     assert.match(sdkSource, /\/api\/sdk\/gravity\/start/);
     assert.match(sdkSource, /\/api\/sdk\/gravity\/stop/);
+    assert.match(indexSource, /id="sdk-script-list"/);
+    assert.match(indexSource, /id="sdk-output"/);
     assert.doesNotMatch(indexSource, /floating-terminal|terminal-container/);
     assert.doesNotMatch(mainSource, /TerminalUI/);
 });
 
-test('teaching explicitly records simulation targets or measured feedback', () => {
-    assert.match(indexSource, /id="teaching-record-source"/);
-    assert.match(indexSource, /value="target"/);
-    assert.match(indexSource, /value="measured"/);
+test('teaching automatically records simulation targets or measured feedback', () => {
+    assert.doesNotMatch(indexSource, /id="teaching-record-source"/);
+    assert.match(indexSource, /id="teaching-gravity-toggle"/);
+    assert.match(teachingSource, /this\.sdkUI\?\.active \? 'measured' : 'target'/);
     assert.match(teachingSource, /this\.targetProvider\?\.\(\)/);
     assert.match(teachingSource, /this\.connection\.rosStatus\?\.measured_positions/);
     assert.match(jointUiSource, /getTeachingTargetPositions/);

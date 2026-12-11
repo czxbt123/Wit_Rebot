@@ -31,10 +31,8 @@ export class TeachingUI {
         this.empty = document.getElementById('teaching-empty');
         this.message = document.getElementById('teaching-status');
         this.progress = document.getElementById('teaching-progress');
-        this.recordSource = document.getElementById('teaching-record-source');
-        this.gravityMode = document.getElementById('teaching-gravity-mode');
-        this.gravityStartButton = document.getElementById('teaching-gravity-start');
-        this.gravityStopButton = document.getElementById('teaching-gravity-stop');
+        this.count = document.getElementById('teaching-count');
+        this.gravityToggleButton = document.getElementById('teaching-gravity-toggle');
 
         this.toggle.addEventListener('click', () => {
             const open = this.panels.togglePanel(this.panel.id, 'flex', {
@@ -57,20 +55,10 @@ export class TeachingUI {
         });
         this.playButton.addEventListener('click', () => this.start());
         this.stopButton.addEventListener('click', () => this.stop());
-        this.recordSource?.addEventListener('change', () => this.renderControls());
-        this.gravityMode?.addEventListener('change', () => this.renderControls());
-        this.gravityStartButton?.addEventListener('click', async () => {
+        this.gravityToggleButton?.addEventListener('click', async () => {
             try {
-                await this.sdkUI?.startGravity(this.gravityMode?.value || 'damped');
-                if (this.sdkUI?.active && this.recordSource) this.recordSource.value = 'measured';
-            } catch (error) {
-                this.showError(error.message);
-            }
-            this.renderControls();
-        });
-        this.gravityStopButton?.addEventListener('click', async () => {
-            try {
-                await this.sdkUI?.stopGravity();
+                if (this.sdkUI?.active) await this.sdkUI.stopGravity();
+                else await this.sdkUI?.startGravity('damped');
             } catch (error) {
                 this.showError(error.message);
             }
@@ -101,7 +89,7 @@ export class TeachingUI {
     }
 
     record() {
-        const source = this.recordSource?.value || 'target';
+        const source = this.sdkUI?.active ? 'measured' : 'target';
         const state = this.connection.getState();
         const positions = source === 'target'
             ? this.targetProvider?.()
@@ -128,6 +116,24 @@ export class TeachingUI {
         this.points.splice(index, 1);
         this.save();
         this.render();
+    }
+
+    async moveTo(index) {
+        if (this.status.active || !this.connection.isConnected()) return;
+        const point = this.points[index];
+        if (!point) return;
+        this.pending = true;
+        this.renderControls();
+        try {
+            const targets = Object.fromEntries(point.positions.map((value, joint) => [joint, value]));
+            await this.connection.moveJoints(targets, Math.max(0.05, this.speed.valueAsNumber || 0.2), null);
+            this.error = '';
+        } catch (error) {
+            this.showError(error.message);
+        } finally {
+            this.pending = false;
+            this.renderControls();
+        }
     }
 
     async start() {
@@ -277,9 +283,15 @@ export class TeachingUI {
             remove.textContent = '×';
             remove.title = i18n.t('teachingDeletePoint');
             remove.addEventListener('click', () => this.remove(index));
-            item.append(title, values, remove);
+            const move = document.createElement('button');
+            move.type = 'button';
+            move.className = 'control-button teaching-move';
+            move.textContent = i18n.format('teachingMoveToPoint', { index: index + 1 });
+            move.addEventListener('click', () => this.moveTo(index));
+            item.append(title, values, move, remove);
             this.list.append(item);
         });
+        if (this.count) this.count.textContent = `${this.points.length}/100`;
         this.empty.hidden = this.points.length > 0;
         this.list.hidden = this.points.length === 0;
         this.renderControls();
@@ -297,7 +309,7 @@ export class TeachingUI {
             : feedback && this.connection.canSendMotion();
         const active = Boolean(this.status.active || ACTIVE_STATES.has(this.status.state));
         const target = this.targetProvider?.();
-        const recordingTarget = (this.recordSource?.value || 'target') === 'target';
+        const recordingTarget = !this.sdkUI?.active;
         const recordReady = recordingTarget
             ? Array.isArray(target) && target.length === 6 && target.every(Number.isFinite)
             : feedback;
@@ -306,13 +318,15 @@ export class TeachingUI {
         this.playButton.disabled = this.pending || active || !ready || !this.points.length;
         this.stopButton.disabled = this.pending || !active;
         this.speed.disabled = this.repeats.disabled = this.pending || active;
-        if (this.recordSource) this.recordSource.disabled = this.pending || active;
         const gravityActive = Boolean(this.sdkUI?.active);
-        if (this.gravityMode) this.gravityMode.disabled = this.pending || gravityActive;
-        if (this.gravityStartButton) this.gravityStartButton.disabled = this.pending || gravityActive ||
-            !connected || this.gravityMode?.value === 'off';
-        if (this.gravityStopButton) this.gravityStopButton.disabled = this.pending || !gravityActive || !connected;
-        for (const button of this.list.querySelectorAll('.teaching-remove')) button.disabled = active;
+        if (this.gravityToggleButton) {
+            this.gravityToggleButton.disabled = this.pending || !connected;
+            this.gravityToggleButton.classList.toggle('danger', gravityActive);
+            this.gravityToggleButton.textContent = i18n.t(gravityActive ? 'teachingGravityStop' : 'teachingGravityStart');
+        }
+        for (const button of this.list.querySelectorAll('.teaching-remove, .teaching-move')) {
+            button.disabled = active || this.pending;
+        }
 
         const { state = 'idle', repeat = 0, repeats = 0, point = 0, points = 0 } = this.status;
         const messages = {

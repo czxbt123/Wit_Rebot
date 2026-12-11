@@ -7,6 +7,13 @@ from pathlib import Path
 import yaml
 
 
+WEB_ACTIONS = {
+    "state": "state",
+    "gravity": "gravity",
+    "safe_home": "safe_home",
+}
+
+
 def demo_catalog(repository: Path) -> list[dict]:
     path = repository / "WIT_sdk/demos.yaml"
     payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -28,5 +35,7 @@ def demo_catalog(repository: Path) -> list[dict]:
             "name_en": str(item.get("name_en", demo_id)),
             "command": command,
             "motion": bool(item.get("motion", False)),
+            "web_action": WEB_ACTIONS.get(demo_id),
+            "web_runnable": demo_id in WEB_ACTIONS,
         })
     return result

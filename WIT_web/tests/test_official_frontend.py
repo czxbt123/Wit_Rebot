@@ -73,16 +73,17 @@ def test_connection_card_only_renders_ros_controls():
     assert 'id="ros-connect-btn"' in connection_ui
 
 
-def test_teaching_panel_selects_target_or_feedback_and_uses_session_scoped_playback():
+def test_teaching_panel_auto_selects_target_or_feedback_and_uses_session_scoped_playback():
     root = Path(__file__).resolve().parents[1]
     html = (root / "frontend/index.html").read_text(encoding="utf-8")
     teaching = (root / "frontend/src/ui/TeachingUI.js").read_text(encoding="utf-8")
     assert 'id="toggle-teaching"' in html
     assert 'id="teaching-record"' in html
     assert 'id="teaching-play"' in html
-    assert 'id="teaching-record-source"' in html
-    assert 'value="target"' in html
-    assert 'value="measured"' in html
+    assert 'id="teaching-record-source"' not in html
+    assert 'id="teaching-gravity-toggle"' in html
+    assert 'id="teaching-count"' in html
+    assert "this.sdkUI?.active ? 'measured' : 'target'" in teaching
     assert "this.targetProvider?.()" in teaching
     assert "measured_positions" in teaching
     assert "/api/teaching/playback" in teaching
@@ -96,8 +97,10 @@ def test_managed_sdk_apps_replace_the_interactive_terminal():
     backend = (root / "app.py").read_text(encoding="utf-8")
     assert 'id="toggle-sdk"' in html
     assert 'id="floating-sdk-panel"' in html
-    assert 'id="sdk-gravity-start"' in html
-    assert 'id="sdk-gravity-stop"' in html
+    assert 'id="sdk-script-list"' in html
+    assert 'id="sdk-output"' in html
+    assert 'id="sdk-run"' in html
+    assert 'id="sdk-stop"' in html
     assert 'id="floating-terminal-panel"' not in html
     assert "/api/sdk/gravity/start" in sdk
     assert "/api/sdk/gravity/stop" in sdk

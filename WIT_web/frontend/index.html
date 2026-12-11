@@ -1828,29 +1828,15 @@
                 </div>
                 <div class="floating-panel-content teaching-content">
                     <p class="teaching-safety" data-i18n="teachingSafety">Record measured J1-J6 feedback from WITD or ROS.</p>
-                    <div class="teaching-options">
-                        <label><span data-i18n="teachingRecordSource">Record source</span>
-                            <select id="teaching-record-source">
-                                <option value="target" data-i18n="teachingSourceTarget">Simulation target</option>
-                                <option value="measured" data-i18n="teachingSourceMeasured">Measured feedback</option>
-                            </select>
-                        </label>
-                        <label><span data-i18n="teachingGravityMode">Gravity teaching</span>
-                            <select id="teaching-gravity-mode">
-                                <option value="off" data-i18n="teachingGravityOff">Off</option>
-                                <option value="free" data-i18n="teachingGravityFree">Free</option>
-                                <option value="damped" data-i18n="teachingGravityDamped">Damped</option>
-                            </select>
-                        </label>
+                    <div class="teaching-summary">
+                        <strong data-i18n="teachingPathPoints">路径点</strong>
+                        <span id="teaching-count">0/100</span>
                     </div>
                     <div class="teaching-actions">
-                        <button type="button" id="teaching-gravity-start" class="control-button" data-i18n="teachingGravityStart">Start gravity teaching</button>
-                        <button type="button" id="teaching-gravity-stop" class="control-button danger" data-i18n="teachingGravityStop" disabled>Stop gravity teaching</button>
-                    </div>
-                    <div class="teaching-actions">
-                        <button type="button" id="teaching-record" class="control-button" data-i18n="teachingRecord">Record current pose</button>
+                        <button type="button" id="teaching-record" class="control-button" data-i18n="teachingAddPoint">+ Add current pose</button>
                         <button type="button" id="teaching-clear" class="control-button" data-i18n="teachingClear">Clear</button>
                     </div>
+                    <button type="button" id="teaching-gravity-toggle" class="control-button teaching-gravity-toggle" data-i18n="teachingGravityStart">Start gravity teaching</button>
                     <div id="teaching-empty" class="teaching-empty" data-i18n="teachingEmpty">No teaching points</div>
                     <ol id="teaching-waypoints" class="teaching-waypoints" hidden></ol>
                     <div class="teaching-options">
@@ -2014,22 +2000,21 @@
                     <button type="button" class="panel-close-btn" aria-label="关闭 SDK 应用">×</button>
                 </div>
                 <div class="floating-panel-content sdk-content">
-                    <p data-i18n="sdkManagedDescription">Web 连接机械臂后，可直接启动重力补偿并查看关节反馈。</p>
-                    <label><span data-i18n="sdkGravityMode">Gravity mode</span>
-                        <select id="sdk-gravity-mode">
-                            <option value="damped" data-i18n="teachingGravityDamped">Damped</option>
-                            <option value="free" data-i18n="teachingGravityFree">Free</option>
-                            <option value="velocity_lock" data-i18n="sdkGravityLock">Velocity lock</option>
-                        </select>
-                    </label>
-                    <label class="sdk-checkbox"><input id="sdk-gravity-csv" type="checkbox"><span data-i18n="sdkRecordCsv">Record CSV</span></label>
-                    <div class="teaching-actions">
-                        <button type="button" id="sdk-gravity-start" class="control-button" data-i18n="sdkStartGravity">Start gravity compensation</button>
-                        <button type="button" id="sdk-gravity-stop" class="control-button danger" data-i18n="sdkStopTask" disabled>Stop</button>
+                    <div id="sdk-task-status" class="sdk-runner-status"><span class="sdk-status-dot"></span><span data-i18n="sdkIdle">Idle</span></div>
+                    <div class="sdk-runner-body">
+                        <div class="sdk-script-column">
+                            <div class="sdk-column-title"><span data-i18n="sdkScriptList">示例脚本</span><span id="sdk-script-count"></span></div>
+                            <div id="sdk-script-list" class="sdk-script-list"></div>
+                        </div>
+                        <div class="sdk-output-column">
+                            <div class="sdk-column-title" data-i18n="sdkOutput">输出</div>
+                            <pre id="sdk-output" class="sdk-output" data-i18n="sdkSelectScript">请选择一个示例脚本。</pre>
+                        </div>
                     </div>
-                    <button type="button" id="sdk-refresh-state" class="control-button" data-i18n="sdkRefreshState">Refresh feedback</button>
-                    <pre id="sdk-joint-state" class="sdk-joint-state" data-i18n="sdkNoFeedback">No joint feedback</pre>
-                    <div id="sdk-task-status" class="teaching-status" data-i18n="sdkIdle">Idle</div>
+                    <div class="sdk-runner-actions">
+                        <button type="button" id="sdk-run" class="control-button" data-i18n="sdkRun">▶ 运行</button>
+                        <button type="button" id="sdk-stop" class="control-button danger" data-i18n="sdkStopTask" disabled>■ 停止</button>
+                    </div>
                 </div>
             </section>
             <footer class="workspace-footer">
