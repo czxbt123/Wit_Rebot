@@ -513,6 +513,10 @@ void testGravityStopRestoresPosVel() {
 
   require(ok(service.handle(2, "HOLD 0.5")),
           "manual POS_VEL enable failed after gravity stop");
+  require(service.handle(
+              2, "MOVE_ARM_POSVEL 0 0 0 0 0 0 100 100 100 100 100 100")
+              .find("exceeds limits") != std::string::npos,
+          "service accepted a POS_VEL speed above the product limit");
   // This regression exercises controller ownership and mode transitions, not
   // arm travel. Keep the target valid for both the default DM profile
   // (negative J2/J3 range) and the Panthera-HT profile (positive J2/J3 range).
@@ -538,6 +542,27 @@ void testGravityStopRestoresPosVel() {
           "MIT commands leaked into post-gravity POS_VEL cycles");
   require(ok(service.handle(2, "EXIT disable")),
           "post-gravity POS_VEL session did not disable");
+
+  // MIT must use the same atomic disabled-feedback handoff as POS_VEL.  The
+  // old Web path enabled one joint at a time and could reuse a stale sample
+  // for the remaining joints after a process restart.
+  const auto mit_before_hold = bus->mitCycles();
+  require(ok(service.handle(3, "HOLD 0.5 mit")),
+          "atomic full-arm MIT hold failed");
+  const auto mit_hold_deadline =
+      runtime::RuntimeCore::Clock::now() + 150ms;
+  while (bus->mitCycles() < mit_before_hold + 3 &&
+         runtime::RuntimeCore::Clock::now() < mit_hold_deadline) {
+    service.handle(3, "SNAPSHOT");
+    std::this_thread::sleep_for(3ms);
+  }
+  require(arm.state() == runtime::RuntimeState::active &&
+              arm.activeMotorIds().size() == 7 &&
+              bus->mitCycles() >= mit_before_hold + 3 &&
+              bus->mixedModeCycles() == 0,
+          "atomic MIT hold did not activate one coherent motor group");
+  require(ok(service.handle(3, "EXIT disable")),
+          "atomic MIT hold did not disable cleanly");
 
   const auto mit_before_restart = bus->mitCycles();
   require(ok(service.handle(
@@ -589,6 +614,11 @@ int main() {
 
   const auto profiles = runtime::witAllJointProfiles();
   assert(profiles.size() == 7);
+  assert(std::all_of(profiles.begin(), profiles.end(), [](const auto& profile) {
+    return profile.safety_limits.command_velocity_max_rad_s > 0.0 &&
+           profile.safety_limits.command_velocity_max_rad_s <=
+               profile.wire_limits.velocity_max;
+  }));
   assert(profiles[3].direction == 1);
   assert(std::abs(profiles[0].zero_offset_rad) < 1e-12);
   assert(std::abs(profiles[3].zero_offset_rad) < 1e-12);
@@ -703,6 +733,26 @@ int main() {
   }
   assert(rejected);
   gated.shutdown();
+
+  // Product command speed is enforced inside RuntimeCore as well as at the
+  // RPC boundary, so commissioning/local callers cannot bypass it.
+  auto capped_fake = std::make_unique<FakeTransport>();
+  runtime::RuntimeCore capped(
+      {true, std::chrono::milliseconds(150), 200.0},
+      std::make_unique<core::DmMotorClient>(std::move(capped_fake)));
+  const core::MotionLimits capped_wire{12.5, 10.0, 10.0};
+  capped.configureJoint(
+      1, 0x11, capped_wire,
+      {-2.0, 2.0, 3.0, 70.0, 60.0, 0.02, 0.5});
+  capped.start();
+  bool product_speed_rejected = false;
+  try {
+    capped.sendPositionVelocity(1, 0.0, 0.6);
+  } catch (const std::invalid_argument&) {
+    product_speed_rejected = true;
+  }
+  assert(product_speed_rejected);
+  capped.shutdown();
 
   auto fake = std::make_unique<FakeTransport>();
   auto* fake_view = fake.get();

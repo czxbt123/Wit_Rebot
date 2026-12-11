@@ -87,6 +87,8 @@ def test_client_preserves_web_controller_surface_over_rpc():
             kp=[1, 2, 3, 4, 5, 6], kd=[0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
         )
         assert any(command.startswith("MOVE_ARM_MIT 0 0.1 0.2 0.3 0.4 0.5 1 2 3 4 5 6") for command in server.commands)
+        controller.hold_arm(0.2, mode="mit")
+        assert "HOLD 0.2 mit" in server.commands
         response = controller.safe_exit("home", 0.15)
         assert response["ok"]
         assert "EXIT home 0.15" in server.commands

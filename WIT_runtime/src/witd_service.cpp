@@ -387,7 +387,9 @@ std::string WitdService::motorJson(
       << ",\"joint_name\":\"" << escapeJson(joint.joint_name) << "\""
       << ",\"position_min\":" << session.software_min
       << ",\"position_max\":" << session.software_max
-      << ",\"velocity_max\":" << joint.safety_limits.hard_speed_rad_s
+      << ",\"velocity_max\":"
+      << joint.safety_limits.command_velocity_max_rad_s
+      << ",\"hard_speed_limit\":" << joint.safety_limits.hard_speed_rad_s
       << ",\"wire_position_max\":" << joint.wire_limits.position_max
       << ",\"wire_velocity_max\":" << joint.wire_limits.velocity_max
       << ",\"wire_torque_max\":" << joint.wire_limits.torque_max;
@@ -685,7 +687,9 @@ std::string WitdService::dispatch(
       const auto& session = sessions_.at(motor_id);
       if (nominal[index] < session.software_min ||
           nominal[index] > session.software_max ||
-          velocity_limits[index] <= 0.0) {
+          velocity_limits[index] <= 0.0 ||
+          velocity_limits[index] >
+              profile(motor_id).safety_limits.command_velocity_max_rad_s) {
         throw std::invalid_argument("streamed POS_VEL command exceeds limits");
       }
     }
@@ -880,21 +884,54 @@ std::string WitdService::dispatch(
   if (method == "HOLD") {
     ensureNoDemoTask("arm hold");
     claimControl(client_id);
-    if (args.size() != 2) throw std::invalid_argument("HOLD velocity_limit");
+    if (args.size() < 2 || args.size() > 3) {
+      throw std::invalid_argument("HOLD velocity_limit [pos_vel|mit]");
+    }
     if (runtime_.state() != RuntimeState::ready) throw std::logic_error("arm hold requires all motors disabled");
     const auto velocity_limit = number(args[1]);
+    const auto mode = args.size() == 3 ? args[2] : "pos_vel";
+    if (mode != "pos_vel" && mode != "mit") {
+      throw std::invalid_argument("HOLD mode must be pos_vel or mit");
+    }
     const std::vector<std::uint8_t> ids{1, 2, 3, 4, 5, 6, 7};
+    if (mode == "pos_vel") {
+      for (const auto id : ids) {
+        if (velocity_limit <= 0.0 ||
+            velocity_limit >
+                profile(id).safety_limits.command_velocity_max_rad_s) {
+          throw std::invalid_argument(
+              "HOLD velocity limit exceeds the product command limit");
+        }
+      }
+    }
+    // Read the complete group before enabling any motor.  Never reuse an old
+    // browser target or a cached sample from a previous process/session.
     observed_ = runtime_.probeDisabledFeedback(ids, std::chrono::milliseconds(500));
     for (const auto id : ids) {
       const auto position = observed_.at(id).motion.position;
-      sessions_.at(id).mode = "pos_vel";
+      sessions_.at(id).mode = mode;
       sessions_.at(id).target_position = position;
-      runtime_.sendPositionVelocity(id, position, velocity_limit);
+      if (mode == "pos_vel") {
+        runtime_.sendPositionVelocity(id, position, velocity_limit);
+      } else {
+        wit::core::JointCommand command;
+        command.motor_id = id;
+        command.mode = wit::core::ControlMode::mit;
+        command.position = position;
+        command.velocity = 0.0;
+        command.kp = 2.0;
+        command.kd = 1.0;
+        command.torque_ff = 0.0;
+        runtime_.sendMit(id, command, profile(id).wire_limits);
+      }
     }
     auto order = witArmEnableOrder();
     order.push_back(7);
-    // Only the full-arm POS_VEL session can hold itself on command loss.
-    runtime_.activate(order, CommandLossPolicy::hold_position);
+    // Only POS_VEL can safely replace a lost command with a measured-position
+    // hold. MIT retains the fail-closed disable-on-loss policy.
+    runtime_.activate(
+        order, mode == "pos_vel" ? CommandLossPolicy::hold_position
+                                 : CommandLossPolicy::disable);
     return snapshotJson(true);
   }
   if (args.size() < 2) throw std::invalid_argument("RPC method requires a motor ID");
@@ -949,8 +986,24 @@ std::string WitdService::dispatch(
     const auto position = number(args[3]);
     if (mode != "velocity" && (position < session.software_min || position > session.software_max))
       throw std::invalid_argument("target is outside software limits");
-    if (mode == "pos_vel") runtime_.sendPositionVelocity(id, position, number(args[5]));
-    else if (mode == "velocity") runtime_.sendVelocity(id, number(args[4]));
+    if (mode == "pos_vel") {
+      const auto velocity_limit = number(args[5]);
+      if (velocity_limit <= 0.0 ||
+          velocity_limit >
+              profile(id).safety_limits.command_velocity_max_rad_s) {
+        throw std::invalid_argument(
+            "POS_VEL velocity limit exceeds the product command limit");
+      }
+      runtime_.sendPositionVelocity(id, position, velocity_limit);
+    } else if (mode == "velocity") {
+      const auto velocity = number(args[4]);
+      if (std::abs(velocity) >
+          profile(id).safety_limits.command_velocity_max_rad_s) {
+        throw std::invalid_argument(
+            "velocity command exceeds the product command limit");
+      }
+      runtime_.sendVelocity(id, velocity);
+    }
     else {
       wit::core::JointCommand command;
       command.motor_id = id; command.mode = wit::core::ControlMode::mit;

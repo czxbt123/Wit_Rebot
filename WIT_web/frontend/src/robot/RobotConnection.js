@@ -782,8 +782,17 @@ export class RobotConnection {
             for (const [index, position] of armEntries) positions[index] = position;
             const mode = this.directMotorMode;
             const gains = this.robotConfig?.mit_gains || {};
+            const productVelocityLimits = (this.robotConfig?.joints || [])
+                .filter(joint => joint.kind !== 'gripper')
+                .map(joint => Number(joint.velocity_max))
+                .filter(limit => Number.isFinite(limit) && limit > 0);
+            const productVelocityMaximum = productVelocityLimits.length > 0
+                ? Math.min(...productVelocityLimits) : 1.0;
             const payload = {
-                mode, positions, velocity_limit: Math.max(0.01, Math.min(3, velocity)),
+                mode, positions,
+                velocity_limit: Math.max(
+                    0.01, Math.min(productVelocityMaximum, velocity)
+                ),
                 safety_confirmed: true,
             };
             if (mode === 'mit') {

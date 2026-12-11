@@ -148,6 +148,13 @@ def generate(
         if direction not in (-1, 1):
             raise ValueError(f"calibration direction for {name} must be -1 or 1")
         zero_offset = float(joint_calibration["zero_offset_rad"])
+        command_velocity_max = float(joint["velocity_max"])
+        if command_velocity_max <= 0.0:
+            raise ValueError(f"{name}.velocity_max must be positive")
+        if command_velocity_max > float(limits["velocity_abs_max"]):
+            raise ValueError(
+                f"{name}.velocity_max exceeds its wire velocity limit"
+            )
         profile_lines.append(
             "      {"
             f"{int(joint['motor_id'])}, {int(joint['feedback_id'])}, "
@@ -159,7 +166,8 @@ def generate(
             f"{number(limits['torque_abs_max'])}"
             "}, "
             f"safety({number(joint['position_min'])}, "
-            f"{number(joint['position_max'])}, {number(tolerance)})"
+            f"{number(joint['position_max'])}, {number(tolerance)}, "
+            f"{number(command_velocity_max)})"
             "},"
         )
 
@@ -448,11 +456,13 @@ constexpr double kMotorTemperatureLimitC = {motor_temp};
 constexpr double kHardSpeedLimitRadS = {hard_speed};
 
 JointSafetyLimit safety(
-    double lower, double upper, double position_tolerance_rad) {{
+    double lower, double upper, double position_tolerance_rad,
+    double command_velocity_max_rad_s) {{
   return JointSafetyLimit{{lower, upper, kHardSpeedLimitRadS,
                           kDriverTemperatureLimitC,
                           kMotorTemperatureLimitC,
-                          position_tolerance_rad}};
+                          position_tolerance_rad,
+                          command_velocity_max_rad_s}};
 }}
 
 }}  // namespace

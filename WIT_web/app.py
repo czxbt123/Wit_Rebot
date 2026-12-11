@@ -476,6 +476,7 @@ def official_joint_config() -> list[dict]:
             "kind": "arm" if motor_id <= 6 else "gripper",
             "motor_id": motor_id,
             "motor_model": profile["motor_model"],
+            "velocity_max": float(profile["velocity_max"]),
             "currentValue": float(motor.get("position", 0.0) or 0.0),
         })
     return joints
@@ -1256,20 +1257,9 @@ async def hold_arm(body: ArmHoldBody) -> dict:
     if not body.safety_confirmed:
         raise HTTPException(400, "请先确认机械臂已支撑、范围无障碍且急停可用")
     try:
-        if body.mode == "pos_vel":
-            motors = await asyncio.to_thread(controller.hold_arm, body.velocity_limit)
-        else:
-            result = await asyncio.to_thread(
-                batch_service.command,
-                range(1, 8),
-                "enable",
-                mode="mit",
-                velocity_limit=body.velocity_limit,
-                rollback_on_error=True,
-            )
-            if not result["ok"]:
-                raise RuntimeError("MIT enable failed")
-            motors = result["motors"]
+        motors = await asyncio.to_thread(
+            controller.hold_arm, body.velocity_limit, mode=body.mode
+        )
         return {"ok": True, "arm_mode": controller.arm_mode, "motors": motors}
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc

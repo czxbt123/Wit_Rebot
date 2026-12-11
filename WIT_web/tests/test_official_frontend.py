@@ -13,6 +13,7 @@ def test_official_panthera_config_is_served_from_wit_profile():
         "joint1", "joint2", "joint3", "joint4", "joint5", "joint6", "gripper"
     ]
     assert config["joints"][0]["motor_model"] == "5047_36_2"
+    assert [joint["velocity_max"] for joint in config["joints"]] == [1.0] * 7
     assert config["urdf_path"] == "/api/robot_description.urdf"
 
 

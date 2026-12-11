@@ -271,11 +271,14 @@ test('TCP live follow defaults on and drag release, blur, and stale feedback sto
     assert.equal(connection.rosFollowLatest, null);
 });
 
-test('real-robot desired speed reaches 3 rad/s while ROS keeps normalized scaling', () => {
+test('real-robot desired speed uses the product limit while ROS keeps normalized scaling', () => {
     assert.match(jointUiSource, /this\.commandVelocity = 1\.0/);
-    assert.match(jointUiSource, /velocitySlider\.max = '3\.0'/);
+    assert.match(jointUiSource, /this\.commandVelocityMaximum = 3\.0/);
+    assert.match(jointUiSource, /velocitySlider\.max = this\.commandVelocityMaximum\.toString\(\)/);
+    assert.match(jointUiSource, /Math\.min\(\.\.\.configuredVelocityLimits\)/);
     assert.match(robotSource, /queueRosFollow\(positions, velocity = 1\.0\)/);
     assert.match(robotSource, /Math\.min\(1, maxVelocity \/ 3\.0\)/);
+    assert.match(robotSource, /Math\.min\(productVelocityMaximum, velocity\)/);
 });
 
 test('active disconnect passes safe-home intent only after confirmation flag', async () => {

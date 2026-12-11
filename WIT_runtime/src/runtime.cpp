@@ -85,6 +85,9 @@ void RuntimeCore::configureJoint(
       !(safety_limits.driver_temperature_limit_c > 0.0) ||
       !(safety_limits.motor_temperature_limit_c > 0.0) ||
       !(safety_limits.position_tolerance_rad >= 0.0) ||
+      !(safety_limits.command_velocity_max_rad_s > 0.0) ||
+      (std::isfinite(safety_limits.command_velocity_max_rad_s) &&
+       safety_limits.command_velocity_max_rad_s > motion_limits.velocity_max) ||
       (calibration.direction != -1 && calibration.direction != 1) ||
       !std::isfinite(calibration.zero_offset_rad)) {
     throw std::invalid_argument("invalid joint runtime configuration");
@@ -581,6 +584,8 @@ void RuntimeCore::validateCommandLocked(
   if (command.mode == wit::core::ControlMode::mit) {
     if (!std::isfinite(command.velocity) ||
         std::abs(command.velocity) > limits.velocity_max ||
+        std::abs(command.velocity) >
+            safety->second.command_velocity_max_rad_s ||
         !std::isfinite(command.kp) || command.kp < 0.0 ||
         command.kp > 500.0 || !std::isfinite(command.kd) ||
         command.kd < 0.0 || command.kd > 5.0 ||
@@ -592,14 +597,17 @@ void RuntimeCore::validateCommandLocked(
   }
   if (command.mode == wit::core::ControlMode::position_velocity) {
     if (!std::isfinite(command.velocity) || command.velocity <= 0.0 ||
-        command.velocity > limits.velocity_max) {
+        command.velocity > limits.velocity_max ||
+        command.velocity > safety->second.command_velocity_max_rad_s) {
       throw std::invalid_argument("POS_VEL velocity limit is invalid");
     }
     return;
   }
   if (command.mode == wit::core::ControlMode::velocity) {
     if (!std::isfinite(command.velocity) ||
-        std::abs(command.velocity) > limits.velocity_max) {
+        std::abs(command.velocity) > limits.velocity_max ||
+        std::abs(command.velocity) >
+            safety->second.command_velocity_max_rad_s) {
       throw std::invalid_argument("velocity command exceeds its wire limits");
     }
     return;

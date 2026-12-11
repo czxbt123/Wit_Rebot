@@ -37,6 +37,7 @@ export class JointControlsUI {
         // Desired ceiling exposed by Motion Studio. Per-joint runtime and
         // URDF/MoveIt limits remain authoritative and may reduce this value.
         this.commandVelocity = 1.0;
+        this.commandVelocityMaximum = 3.0;
         this.velocityInput = null;
         this.velocityValue = null;
         this.velocityLabel = null;
@@ -499,6 +500,15 @@ export class JointControlsUI {
         if (robotConfig && robotConfig.joints) {
             this.robotJointConfigs = robotConfig.joints.filter(jc => jc.kind !== 'gripper');
             this.gripperConfig = robotConfig.joints.find(jc => jc.kind === 'gripper' || jc.name === 'gripper') || null;
+            const configuredVelocityLimits = robotConfig.joints
+                .filter(jc => jc.kind !== 'gripper')
+                .map(jc => Number(jc.velocity_max))
+                .filter(value => Number.isFinite(value) && value > 0);
+            this.commandVelocityMaximum = configuredVelocityLimits.length > 0
+                ? Math.min(...configuredVelocityLimits) : 1.0;
+            this.commandVelocity = Math.min(
+                this.commandVelocity, this.commandVelocityMaximum
+            );
             robotConfig.joints.forEach((jc) => {
                 this.jointIndexMap.set(jc.name, jc.index);
             });
@@ -838,7 +848,7 @@ export class JointControlsUI {
         velocitySlider.type = 'range';
         velocitySlider.className = 'joint-velocity-slider';
         velocitySlider.min = '0.1';
-        velocitySlider.max = '3.0';
+        velocitySlider.max = this.commandVelocityMaximum.toString();
         velocitySlider.step = '0.05';
         velocitySlider.value = this.commandVelocity.toString();
 

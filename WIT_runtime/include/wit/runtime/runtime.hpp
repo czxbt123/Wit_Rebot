@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -43,6 +44,10 @@ struct JointSafetyLimit {
   double driver_temperature_limit_c{70.0};
   double motor_temperature_limit_c{60.0};
   double position_tolerance_rad{0.02};
+  // Maximum commanded joint speed for normal operation.  This is separate
+  // from hard_speed_rad_s, which is an emergency feedback fault threshold.
+  double command_velocity_max_rad_s{
+      std::numeric_limits<double>::infinity()};
 };
 
 // Coordinate transform between the motor encoder and the robot model:

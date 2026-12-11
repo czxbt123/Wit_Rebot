@@ -343,9 +343,19 @@ class WitdClientController:
         self._motors[int(motor_id)] = motor
         return motor
 
-    def hold_arm(self, velocity_limit: float = 0.2) -> list[dict]:
+    def hold_arm(
+        self, velocity_limit: float = 0.2, *, mode: str = "pos_vel"
+    ) -> list[dict]:
+        if mode not in {"pos_vel", "mit"}:
+            raise ValueError("整臂保持模式必须是 POS_VEL 或 MIT")
+        motors = self._apply_snapshot(
+            self._rpc(f"HOLD {float(velocity_limit):.12g} {mode}")
+        )
+        # Do not report the arm as enabled until the atomic runtime handoff has
+        # succeeded. This prevents the Web UI from sending a stale target after
+        # a failed or partial startup.
         self.arm_mode = True
-        return self._apply_snapshot(self._rpc(f"HOLD {float(velocity_limit):.12g}"))
+        return motors
 
     def release_arm(self) -> list[dict]:
         self.arm_mode = False
