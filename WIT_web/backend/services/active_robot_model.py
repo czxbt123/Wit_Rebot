@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 from functools import lru_cache
-import os
 from pathlib import Path
-import shutil
-import subprocess
-import sys
 from xml.etree import ElementTree as ET
+
+import xacro
 
 try:
     from wit_core.config.effective import (
@@ -85,36 +83,6 @@ def model_signature(description: Path) -> tuple[tuple[str, int, int], ...]:
     return tuple(result)
 
 
-def _xacro_executable() -> Path:
-    configured = os.environ.get("WIT_XACRO_EXECUTABLE")
-    candidates = [
-        Path(configured).expanduser() if configured else None,
-        Path(sys.executable).resolve().parent / "xacro",
-        Path(found) if (found := shutil.which("xacro")) else None,
-        Path("/opt/ros/humble/bin/xacro"),
-    ]
-    for candidate in candidates:
-        if candidate is not None and candidate.is_file():
-            return candidate
-    raise RuntimeError(
-        "未找到 xacro；请重新运行 Web 安装脚本，或设置 WIT_XACRO_EXECUTABLE"
-    )
-
-
-def _xacro_environment(executable: Path) -> dict[str, str]:
-    env = os.environ.copy()
-    # Some Ubuntu ROS installations do not expose the ament Python path to
-    # desktop launchers.  The xacro entry point uses /usr/bin/python3, so make
-    # its pure-Python package discoverable without changing the Web venv.
-    prefix = executable.parent.parent
-    candidates = sorted((prefix / "local/lib").glob("python*/dist-packages/xacro"))
-    if candidates:
-        site = str(candidates[-1].parent)
-        current = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = site if not current else f"{site}{os.pathsep}{current}"
-    return env
-
-
 @lru_cache(maxsize=4)
 def _expand_cached(
     description_text: str,
@@ -127,31 +95,21 @@ def _expand_cached(
     del signature  # Used only as the cache key.
     description = Path(description_text)
     xacro_path = description / "urdf" / XACRO_NAME
-    executable = _xacro_executable()
-    completed = subprocess.run(
-        [
-            str(executable),
-            str(xacro_path),
-            "use_collisions:=true",
-            "use_mesh_collisions:=true",
-            "with_camera:=true",
-            f"accessory_camera_enabled:={'true' if camera_enabled else 'false'}",
-            f"accessory_camera_model:={camera_model}",
-            f"accessory_finger_rings_enabled:={'true' if rings_enabled else 'false'}",
-            f"accessory_handle_enabled:={'true' if handle_enabled else 'false'}",
-        ],
-        cwd=xacro_path.parent,
-        env=_xacro_environment(executable),
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip()
-        raise RuntimeError(f"Wit_Rebot_HT.xacro 展开失败：{detail}")
+    mappings = {
+        "use_collisions": "true",
+        "use_mesh_collisions": "true",
+        "with_camera": "true",
+        "accessory_camera_enabled": "true" if camera_enabled else "false",
+        "accessory_camera_model": camera_model,
+        "accessory_finger_rings_enabled": "true" if rings_enabled else "false",
+        "accessory_handle_enabled": "true" if handle_enabled else "false",
+    }
     try:
-        root = ET.fromstring(completed.stdout)
+        expanded = xacro.process_file(str(xacro_path), mappings=mappings).toxml()
+    except Exception as error:
+        raise RuntimeError(f"Wit_Rebot_HT.xacro 展开失败：{error}") from error
+    try:
+        root = ET.fromstring(expanded)
     except ET.ParseError as error:
         raise RuntimeError(f"xacro 输出不是有效 URDF：{error}") from error
     for mesh in root.iter("mesh"):
