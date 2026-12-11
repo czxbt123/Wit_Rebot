@@ -52,4 +52,4 @@ def test_direct_csv_recording_requires_live_feedback(tmp_path):
             return str(exc)
         raise AssertionError("start should reject missing feedback")
 
-    assert "先使用普通连接" in asyncio.run(exercise())
+    assert "已有实时反馈" in asyncio.run(exercise())

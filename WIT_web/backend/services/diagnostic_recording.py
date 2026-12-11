@@ -56,7 +56,7 @@ class DiagnosticRecording:
                 raise RuntimeError("当前 Web 没有可用的实机反馈记录源")
             snapshot = self.snapshot_provider()
             if not snapshot.get("motors"):
-                raise RuntimeError("请先使用普通连接连接机械臂，再开始 CSV 记录")
+                raise RuntimeError("请先连接机械臂并确认已有实时反馈，再开始 CSV 记录")
             self.record_directory.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             self.current_csv = self.record_directory / f"wit_web_{stamp}.csv"

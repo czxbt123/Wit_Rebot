@@ -75,11 +75,39 @@ vision_algorithms = VisionAlgorithmControl(REPOSITORY)
 
 
 def direct_diagnostic_snapshot() -> dict[str, Any]:
-    """Return a coherent, dependency-free snapshot for Web CSV recording."""
-    return {
-        "state": "enabled" if controller.arm_mode else "connected",
-        "motors": controller.motors() if controller.connected else [],
-    }
+    """Return a coherent snapshot from ordinary WITD or the active ROS session."""
+    if controller.connected:
+        return {
+            "state": "enabled" if controller.arm_mode else "connected",
+            "motors": controller.motors(),
+        }
+    try:
+        status = ros_control.status()
+    except (NameError, RuntimeError):
+        return {"state": "disconnected", "motors": []}
+    measured = status.get("measured_positions")
+    if not status.get("feedback_valid") or not isinstance(measured, list):
+        return {"state": status.get("state", "disconnected"), "motors": []}
+    targets = status.get("target_positions")
+    if not isinstance(targets, list) or len(targets) != len(measured):
+        targets = measured
+    motors = [
+        {
+            "motor_id": index + 1,
+            "target_position": targets[index],
+            "position": position,
+        }
+        for index, position in enumerate(measured[:6])
+    ]
+    if status.get("gripper_measured") is not None:
+        motors.append({
+            "motor_id": 7,
+            "target_position": status.get("gripper_target"),
+            "position": status.get("gripper_measured"),
+            "velocity": status.get("gripper_velocity"),
+            "torque": status.get("gripper_effort"),
+        })
+    return {"state": status.get("state", "ros"), "motors": motors}
 
 
 diagnostic_recording = DiagnosticRecording(REPOSITORY, direct_diagnostic_snapshot)
