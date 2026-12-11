@@ -308,6 +308,8 @@ void testFullArmProtectiveHold(bool disconnect) {
   }
   arm.start();
   runtime::WitdService service(arm);
+  require(service.handle(1, "ZERO_ALL").find("\"ok\":true") != std::string::npos,
+          "atomic all-motor zero failed while disabled");
   require(service.handle(1, "HOLD 0.5").find("\"ok\":true") != std::string::npos,
           "full-arm POS_VEL activation failed");
   const auto waitForState = [&arm, &service](runtime::RuntimeState state) {

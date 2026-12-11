@@ -487,6 +487,24 @@ std::string WitdService::dispatch(
   if (method == "SNAPSHOT") return snapshotJson(control_owner_ == client_id);
   // Monitoring must never extend the lifetime of a controller's commands.
   if (method == "TELEMETRY") return snapshotJson(false, true);
+  if (method == "ZERO_ALL") {
+    ensureNoDemoTask("all-motor zero");
+    claimControl(client_id);
+    if (args.size() != 1) throw std::invalid_argument("ZERO_ALL");
+    if (!runtime_.activeMotorIds().empty()) {
+      throw std::logic_error("all motors must be disabled before setting zero");
+    }
+    std::vector<std::uint8_t> ids;
+    for (const auto& joint : witAllJointProfiles()) ids.push_back(joint.motor_id);
+    runtime_.setAllMotorZeros(ids);
+    observed_.clear();
+    for (auto& [id, session] : sessions_) {
+      (void)id;
+      session.target_position = 0.0;
+    }
+    control_owner_.reset();
+    return snapshotJson(false);
+  }
   if (method == "GRIPPER") {
     if (args.size() < 3 || args[1] != "GRASP") {
       throw std::invalid_argument(

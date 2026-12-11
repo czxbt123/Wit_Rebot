@@ -158,7 +158,9 @@ class DigitalTwinApp {
                 onIgnoreLimitsChanged: (ignore) => this.handleIgnoreLimitsChanged(ignore),
                 onLanguageChanged: (lang) => this.handleLanguageChanged(lang),
                 onAxesModeChanged: (enabled) => this.setSceneControlMode(enabled ? 'gizmo' : 'joint'),
-                onResetJoints: () => this.handleResetJoints()
+                onResetJoints: () => this.handleResetJoints(),
+                onHomeJoints: () => this.handleHomeJoints(),
+                onSetMotorZero: () => this.handleSetMotorZero()
             });
 
             this.measurementController = new MeasurementController(this.sceneManager);
@@ -932,6 +934,32 @@ class DigitalTwinApp {
             this.sceneManager.materialScene.reset();
             this.jointControlsUI.resetAllJoints(this.currentModel);
             this.sceneManager.redraw();
+        }
+    }
+
+    async handleHomeJoints() {
+        if (!this.robotConnection?.isConnected()) {
+            this.robotConnection?.reportError(new Error(i18n.t('robotNotConnected')));
+            return;
+        }
+        if (!window.confirm(i18n.t('homePositionConfirm'))) return;
+        try {
+            await this.robotConnection.returnHome(this.jointControlsUI?.commandVelocity ?? 0.2);
+        } catch (error) {
+            this.robotConnection.reportError(error);
+        }
+    }
+
+    async handleSetMotorZero() {
+        if (!this.robotConnection?.isConnected()) {
+            this.robotConnection?.reportError(new Error(i18n.t('robotNotConnected')));
+            return;
+        }
+        if (!window.confirm(i18n.t('setMotorZeroConfirm'))) return;
+        try {
+            await this.robotConnection.setAllMotorZeros();
+        } catch (error) {
+            this.robotConnection.reportError(error);
         }
     }
 
@@ -1720,6 +1748,35 @@ class DigitalTwinApp {
     }
 
     updateTcpGizmoRequest(drag) {
+        // Once IK reaches a joint limit, do not spend every pointer event
+        // solving the same impossible outward motion. Keep the accepted pose
+        // pinned to the limit and resume immediately when the user reverses
+        // direction (or changes the free-drag direction materially).
+        if (drag.limitBlock) {
+            if (drag.operation === 'free') {
+                const rawDelta = drag.displacement.clone().sub(drag.limitBlock.lastDisplacement);
+                const along = rawDelta.dot(drag.limitBlock.direction);
+                const lateral = rawDelta.clone().addScaledVector(drag.limitBlock.direction, -along).length();
+                if (along >= -1e-6 && lateral < 0.0005) {
+                    drag.limitBlock.lastDisplacement.copy(drag.displacement);
+                    drag.offset = drag.accepted.target.clone().sub(drag.origin).sub(drag.displacement);
+                    drag.requested = { target: drag.accepted.target.clone(), orientation: drag.accepted.orientation.clone() };
+                    drag.complete = true;
+                    return;
+                }
+            } else {
+                const rawDelta = drag.amount - drag.limitBlock.lastInput;
+                if (drag.limitBlock.direction * rawDelta >= -1e-7) {
+                    drag.limitBlock.lastInput = drag.amount;
+                    drag.offset = (drag.applied ?? 0) - drag.amount;
+                    drag.requestedAmount = drag.applied ?? 0;
+                    drag.requested = this.tcpDragTarget(drag, drag.requestedAmount);
+                    drag.complete = true;
+                    return;
+                }
+            }
+            drag.limitBlock = null;
+        }
         if (drag.operation === 'free') {
             if (drag.lastDisplacement?.equals(drag.displacement)) return;
             drag.lastDisplacement = drag.displacement.clone();
@@ -1797,6 +1854,24 @@ class DigitalTwinApp {
             ? drag.accepted.target.clone().sub(drag.origin).sub(drag.displacement)
             : (drag.applied ?? 0) - drag.amount;
         this.setGizmoStatus(this.tcpFailureKey(result.failure), result.failure.contacts?.[0]);
+        if (result.failure.status === 'limit') {
+            if (drag.operation === 'free') {
+                const direction = drag.requested.target.clone().sub(drag.accepted.target);
+                if (direction.lengthSq() > 1e-12) {
+                    drag.limitBlock = {
+                        direction: direction.normalize(),
+                        lastDisplacement: drag.displacement.clone(),
+                    };
+                }
+            } else {
+                drag.limitBlock = {
+                    direction: Math.sign(drag.requestedAmount - (drag.applied ?? 0)) || 1,
+                    lastInput: drag.amount,
+                };
+            }
+        } else {
+            drag.limitBlock = null;
+        }
     }
 
     updateTcpDebug(tcp, displayTarget) {

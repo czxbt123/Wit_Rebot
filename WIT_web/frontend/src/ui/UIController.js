@@ -153,6 +153,16 @@ export class UIController {
             });
         }
 
+        const homeJointsBtn = document.getElementById('home-joints-btn');
+        if (homeJointsBtn) {
+            homeJointsBtn.addEventListener('click', () => this.onHomeJoints?.());
+        }
+
+        const setZeroBtn = document.getElementById('set-zero-btn');
+        if (setZeroBtn) {
+            setZeroBtn.addEventListener('click', () => this.onSetMotorZero?.());
+        }
+
         // MuJoCo simulation control buttons
         const mujocoResetBtn = document.getElementById('mujoco-reset-btn-bar');
         if (mujocoResetBtn) {
@@ -484,6 +494,8 @@ export class UIController {
         this.onAngleUnitChanged = callbacks.onAngleUnitChanged;
         this.onIgnoreLimitsChanged = callbacks.onIgnoreLimitsChanged;
         this.onResetJoints = callbacks.onResetJoints;
+        this.onHomeJoints = callbacks.onHomeJoints;
+        this.onSetMotorZero = callbacks.onSetMotorZero;
         this.onMujocoReset = callbacks.onMujocoReset;
         this.onMujocoToggleSimulate = callbacks.onMujocoToggleSimulate;
 

@@ -92,6 +92,10 @@ export class JointControlsUI {
 
         this.updatePositionModeLock();
         this.updateSendButtonState();
+        for (const id of ['home-joints-btn', 'set-zero-btn']) {
+            const button = document.getElementById(id);
+            if (button) button.disabled = !enabled;
+        }
     }
 
     isGripperName(name) {

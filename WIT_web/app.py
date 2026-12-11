@@ -234,6 +234,10 @@ class ArmHoldBody(BaseModel):
         return value
 
 
+class ArmSetZeroBody(BaseModel):
+    safety_confirmed: bool = False
+
+
 class ArmExitBody(BaseModel):
     policy: str = "home"
     velocity_limit: float = Field(0.2, ge=0.05, le=1.0)
@@ -1269,6 +1273,18 @@ async def hold_arm(body: ArmHoldBody) -> dict:
 async def release_arm() -> dict:
     try:
         motors = await asyncio.to_thread(controller.release_arm)
+        return {"ok": True, "arm_mode": controller.arm_mode, "motors": motors}
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/arm/set-zero")
+async def set_arm_zero(body: ArmSetZeroBody) -> dict:
+    """Atomically set the current disabled J1--J7 pose as motor zero."""
+    if not body.safety_confirmed:
+        raise HTTPException(400, "请确认全部电机已失能，并理解该操作会改变关节坐标")
+    try:
+        motors = await asyncio.to_thread(controller.set_all_motor_zeros)
         return {"ok": True, "arm_mode": controller.arm_mode, "motors": motors}
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc

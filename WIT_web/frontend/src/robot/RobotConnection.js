@@ -732,6 +732,41 @@ export class RobotConnection {
         return result;
     }
 
+    async setAllMotorZeros() {
+        if (this.connectionType !== 'witd' || !this.isConnected()) {
+            throw new Error(this.t('directConnectionRequired', 'Setting motor zero requires a direct WITD connection'));
+        }
+        if ([...this.motors.values()].some(motor => motor.enabled_hint)) {
+            throw new Error(this.t('setMotorZeroDisableFirst', 'Disable all motors before setting motor zero'));
+        }
+        const result = await this.request('/api/arm/set-zero', {
+            method: 'POST', body: JSON.stringify({ safety_confirmed: true }),
+        });
+        (result.motors || []).forEach((motor) => this.mergeMotor(motor, false));
+        this.publishState();
+        return result;
+    }
+
+    async returnHome(velocity = 0.2) {
+        if (this.connectionType === 'ros') return this.homeRos();
+        if (this.connectionType !== 'witd' || !this.isConnected()) {
+            throw new Error(this.t('directConnectionRequired', 'This operation requires a direct WITD connection'));
+        }
+        if (!this.canSendMotion()) {
+            throw new Error(this.t('enableBeforeHome', 'Enable and hold the arm before returning home'));
+        }
+        const result = await this.request('/api/arm/exit', {
+            method: 'POST',
+            body: JSON.stringify({
+                policy: 'home', velocity_limit: Number(velocity) || 0.2,
+                safety_confirmed: true,
+            }),
+        });
+        (result.motors || []).forEach((motor) => this.mergeMotor(motor, false));
+        this.publishState();
+        return result;
+    }
+
     async moveMotor(motorId, position, velocity) {
         const motor = this.motors.get(motorId);
         if (!motor?.enabled_hint) throw new Error('请先点击“使能并保持”再发送位置');
