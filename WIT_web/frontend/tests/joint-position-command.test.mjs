@@ -43,6 +43,14 @@ test('ordinary WITD control requires live feedback and enable-hold before motion
     assert.equal(connection.canSendMotion(), false);
 });
 
+test('direct arm motion requires J1-J6 but does not depend on the J7 gripper state', () => {
+    const connection = readyDirectConnection();
+    connection.motors.get(7).enabled_hint = false;
+    assert.equal(connection.canSendMotion(), true);
+    connection.motors.get(4).enabled_hint = false;
+    assert.equal(connection.canSendMotion(), false);
+});
+
 test('WebSocket telemetry publishes one complete state per message', () => {
     const connection = new RobotConnection();
     const states = [];

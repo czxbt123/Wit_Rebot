@@ -258,9 +258,9 @@ export class RobotConnection {
     canSendMotion() {
         if (!this.connected) return false;
         if (this.connectionType === 'witd') {
-            const motors = [...this.motors.values()];
-            return this.hasValidDirectFeedback() && motors.length >= 6 &&
-                motors.every((motor) => motor.online !== false && motor.enabled_hint === true);
+            const armMotors = [1, 2, 3, 4, 5, 6].map((id) => this.motors.get(id));
+            return this.hasValidDirectFeedback() &&
+                armMotors.every((motor) => motor?.online !== false && motor?.enabled_hint === true);
         }
         if (this.connectionType !== 'ros') return false;
         return Boolean(this.rosSessionId && this.rosStatus?.ros_session &&

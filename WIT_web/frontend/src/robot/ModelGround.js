@@ -106,7 +106,6 @@ export function createEnvironmentCollisionChecker(model, getEnvironment, getAtta
     const pairs = [];
     if (selfCollision) {
         // The finger slides and their mounting parts contact by design.
-        const panthera = model.threeObject.robotName === 'panthera_ht_ros_description';
         const joints = [...(model.joints?.values() || [])];
         const adjacent = new Set(joints.map(joint => [joint.parent, joint.child].sort().join('/')));
         const fixedParents = new Map(joints.filter(joint => joint.type === 'fixed')
@@ -119,7 +118,7 @@ export function createEnvironmentCollisionChecker(model, getEnvironment, getAtta
         for (const [index, first] of bodies.entries()) {
             for (const second of bodies.slice(index + 1)) {
                 if (rigidRoots.get(first.link) === rigidRoots.get(second.link) || adjacent.has([first.link, second.link].sort().join('/')) ||
-                    (panthera && grippingLinks.has(first.link) && grippingLinks.has(second.link))) continue;
+                    (grippingLinks.has(first.link) && grippingLinks.has(second.link))) continue;
                 pairs.push([first, second]);
             }
         }

@@ -98,6 +98,16 @@ test('fixed wrist attachments may overlap each other and still collide with upst
     assert.deepEqual(check(), ['camera_link ↔ link5']);
 });
 
+test('HT gripper housing and fingers are an intentional adjacent contact pair', () => {
+    const root = new Group();
+    addCollisionBody(root, 'gripper_center', 0.1);
+    addCollisionBody(root, 'L_finger', 0.04);
+    const model = { threeObject: root, joints: new Map() };
+    const check = createEnvironmentCollisionChecker(model, () => ({}), null, { selfCollision: true });
+
+    assert.deepEqual(check(), []);
+});
+
 test('a workpiece rigidly carried by the probe cannot enter the platform', () => {
     const root = new Group();
     const arm = addCollisionBody(root, 'link1', 0.02);

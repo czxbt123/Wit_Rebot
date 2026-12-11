@@ -45,6 +45,14 @@ test('panel exposes ordinary WITD and optional ROS lifecycle controls', () => {
     assert.match(uiSource, /value="mit"[^>]+translate="no">MIT<\/option>/);
 });
 
+test('the app owns translation and direct WITD TCP uses ordinary feedback and staged execution', () => {
+    assert.match(indexSource, /<html[^>]+class="notranslate"[^>]+translate="no"/);
+    assert.match(indexSource, /<meta name="google" content="notranslate">/);
+    assert.match(mainSource, /connected && this\.robotConnection\.hasValidFeedback\(\)/);
+    assert.match(mainSource, /connectionType === 'witd'[\s\S]*?'tcpDirectExecuteReady'/);
+    assert.match(mainSource, /const checked = available && preferred/);
+});
+
 test('connection panel supports floating resize and left/right docking', () => {
     assert.match(
         uiSource,

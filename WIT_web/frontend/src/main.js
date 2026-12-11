@@ -526,7 +526,7 @@ class DigitalTwinApp {
         const connected = this.robotConnection.isConnected();
         const state = this.robotConnection.getState();
         const measured = state?.measured_positions ?? state?.positions;
-        const fresh = connected && this.robotConnection.hasValidRosFeedback() &&
+        const fresh = connected && this.robotConnection.hasValidFeedback() &&
             Array.isArray(measured) && measured.length === ARM_JOINTS.length && measured.every(Number.isFinite) &&
             (!Number.isFinite(state.feedback_age_ms) || state.feedback_age_ms <= 1000) &&
             Date.now() / 1000 - state.timestamp <= 1;
@@ -577,8 +577,11 @@ class DigitalTwinApp {
             this.tcpDragReference.dataset.i18n = dragKey;
             this.tcpDragReference.textContent = i18n.t(dragKey);
         }
+        const hardwareReady = this.robotConnection.connectionType === 'witd'
+            ? this.robotConnection.hasValidDirectFeedback()
+            : Boolean(this.robotConnection.rosStatus?.hardware_ready);
         const key = !connected ? 'tcpOfflinePose' : !actualPose ? 'tcpWaitingPose'
-            : this.robotConnection.rosStatus?.hardware_ready ? 'tcpLivePose' : 'tcpRosPoseUnconfirmed';
+            : hardwareReady ? 'tcpLivePose' : 'tcpRosPoseUnconfirmed';
         if (this.tcpDataStatus.dataset.i18n !== key) {
             this.tcpDataStatus.dataset.i18n = key;
             this.tcpDataStatus.textContent = i18n.t(key);
@@ -1416,10 +1419,12 @@ class DigitalTwinApp {
             this.robotConnection.clearRosFollowState(true);
         }
         const preferred = Boolean(this.tcpLiveFollowPreferred);
-        if (this.tcpLiveFollowCheckbox.checked !== preferred) this.tcpLiveFollowCheckbox.checked = preferred;
+        const checked = available && preferred;
+        if (this.tcpLiveFollowCheckbox.checked !== checked) this.tcpLiveFollowCheckbox.checked = checked;
         if (this.tcpLiveFollowCheckbox.disabled === available) this.tcpLiveFollowCheckbox.disabled = !available;
         const key = available && this.tcpLiveFollowPreferred ? 'tcpLiveFollowReady'
-            : available ? 'tcpLiveFollowOff' : 'tcpLiveFollowUnavailable';
+            : available ? 'tcpLiveFollowOff'
+                : this.robotConnection.connectionType === 'witd' ? 'tcpDirectExecuteReady' : 'tcpLiveFollowUnavailable';
         if (this.tcpLiveFollowStatus.dataset.i18n !== key) this.tcpLiveFollowStatus.dataset.i18n = key;
         const text = i18n.t(key);
         if (this.tcpLiveFollowStatus.textContent !== text) this.tcpLiveFollowStatus.textContent = text;
