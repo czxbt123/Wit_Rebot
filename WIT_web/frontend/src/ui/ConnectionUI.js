@@ -27,6 +27,7 @@ export class ConnectionUI {
         this.witdDisconnectBtn = null;
         this.witdEnableBtn = null;
         this.witdDisableBtn = null;
+        this.witdControlMode = null;
         this.accessorySaveBtn = null;
         this.rosEnableBtn = null;
         this.rosDisableBtn = null;
@@ -60,6 +61,13 @@ export class ConnectionUI {
             <div class="connection-form">
                 <label for="witd-address" data-i18n="witdAddress">WITD 地址</label>
                 <input id="witd-address" value="127.0.0.1:8765" inputmode="url">
+            </div>
+            <div class="connection-form">
+                <label for="witd-control-mode" data-i18n="directControlMode">普通连接控制模式</label>
+                <select id="witd-control-mode">
+                    <option value="pos_vel">POS_VEL</option>
+                    <option value="mit">MIT</option>
+                </select>
             </div>
             <div class="connection-buttons witd-connection-buttons">
                 <button id="witd-connect-btn" class="control-button primary" data-i18n="connectDirect">普通连接</button>
@@ -126,6 +134,7 @@ export class ConnectionUI {
         this.witdDisconnectBtn = section.querySelector('#witd-disconnect-btn');
         this.witdEnableBtn = section.querySelector('#witd-enable-btn');
         this.witdDisableBtn = section.querySelector('#witd-disable-btn');
+        this.witdControlMode = section.querySelector('#witd-control-mode');
         this.accessorySaveBtn = section.querySelector('#web-accessory-save');
         this.rosEnableBtn = section.querySelector('#ros-enable-btn');
         this.rosDisableBtn = section.querySelector('#ros-disable-btn');
@@ -138,6 +147,14 @@ export class ConnectionUI {
         this.witdDisconnectBtn.addEventListener('click', () => this.handleDisconnectWitd());
         this.witdEnableBtn.addEventListener('click', () => this.handleEnableWitd());
         this.witdDisableBtn.addEventListener('click', () => this.handleDisableWitd());
+        this.witdControlMode.addEventListener('change', () => {
+            try {
+                this.robotConnection.setDirectMotorMode(this.witdControlMode.value);
+            } catch (error) {
+                this.witdControlMode.value = this.robotConnection.directMotorMode;
+                this.showError(error.message);
+            }
+        });
         this.accessorySaveBtn.addEventListener('click', () => this.saveAccessoryConfiguration());
         this.rosEnableBtn.addEventListener('click', () => this.handleEnableRos());
         this.rosDisableBtn.addEventListener('click', () => this.handleDisableRos());
@@ -359,7 +376,8 @@ export class ConnectionUI {
         const prompt = window.i18n?.t('directEnableConfirm') ||
             '确认机械臂已支撑、运动范围无障碍且急停可用？';
         if (!window.confirm(prompt)) return;
-        await this.runQuickAction(() => this.robotConnection.enableHold(0.2));
+        await this.runQuickAction(() => this.robotConnection.enableHold(
+            0.2, this.witdControlMode?.value || 'pos_vel'));
         this.updateConnectionStatus(this.robotConnection.isConnected());
     }
 
@@ -537,8 +555,14 @@ export class ConnectionUI {
         if (this.rosConnectBtn) this.rosConnectBtn.disabled = connected;
         if (this.witdConnectBtn) this.witdConnectBtn.disabled = connected || this.actionPending;
         if (this.witdDisconnectBtn) this.witdDisconnectBtn.disabled = !connected;
-        if (this.witdEnableBtn) this.witdEnableBtn.disabled = !connected;
-        if (this.witdDisableBtn) this.witdDisableBtn.disabled = !connected;
+        const enabled = connected && [...this.robotConnection.motors.values()]
+            .some(motor => motor.enabled_hint);
+        if (this.witdEnableBtn) this.witdEnableBtn.disabled = !connected || enabled || this.actionPending;
+        if (this.witdDisableBtn) this.witdDisableBtn.disabled = !connected || !enabled || this.actionPending;
+        if (this.witdControlMode) {
+            this.witdControlMode.disabled = enabled || this.actionPending;
+            this.witdControlMode.value = this.robotConnection.directMotorMode;
+        }
         if (robotInfo) {
             robotInfo.style.display = connected ? 'block' : 'none';
         }

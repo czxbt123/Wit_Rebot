@@ -24,13 +24,12 @@ class EventBridge {
     }
 
     emit(event, data = {}) {
-        this.owner.handleUiCommand(event, data).catch(async (error) => {
+        return this.owner.handleUiCommand(event, data).catch(async (error) => {
             // A rejected hardware command must not remain displayed as if it
             // had been accepted. Re-apply the measured state immediately.
             await this.owner.refreshStatus().catch(() => {});
             this.owner.reportError(error);
         });
-        return this;
     }
 
     dispatch(event, data = {}) {
@@ -57,6 +56,7 @@ export class RobotConnection {
         this.robotConfig = null;
         this.demoMode = false;
         this.controlMode = 'position';
+        this.directMotorMode = 'pos_vel';
         this.motors = new Map();
         this.lastCommandTime = 0;
         this.commandInterval = 20;
@@ -125,6 +125,7 @@ export class RobotConnection {
         this.robotConfig = await this.fetchConfig();
         this.demoMode = Boolean(this.robotConfig.demo_mode);
         this.controlMode = 'position';
+        this.directMotorMode = 'pos_vel';
         this.socket = new EventBridge(this);
 
         const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
@@ -513,7 +514,8 @@ export class RobotConnection {
         if (!this.rosFollowEnabled || !this.canFollowMotion()) return false;
         const target = positions?.map(Number);
         if (target?.length !== 6 || !target.every(Number.isFinite)) return false;
-        const speed = Math.max(0.05, Math.min(1, Number(velocity) || 1.0));
+        const desiredVelocity = Number(velocity) || 1.0;
+        const speed = Math.max(0.01, Math.min(1, desiredVelocity / 3.0));
         this.rosFollowLatest = {
             positions: target,
             velocity_scaling: speed,
@@ -639,10 +641,10 @@ export class RobotConnection {
             positions[index] = Number(position);
         }
         const maxVelocity = Number(velocity) || 1.0;
-        // MoveIt now carries the verified per-joint hardware limits.  The Web
-        // value is therefore a fraction of the 1.0 rad/s arm ceiling, while
-        // J2/J3 remain capped at 0.7 rad/s by their own planning limits.
-        const velocityScaling = Math.max(0.01, Math.min(1, maxVelocity));
+        // The UI expresses an absolute desired ceiling in rad/s. MoveIt uses
+        // a normalized scale, where the new 3 rad/s UI ceiling maps to 1.0;
+        // individual URDF/MoveIt joint limits remain authoritative.
+        const velocityScaling = Math.max(0.01, Math.min(1, maxVelocity / 3.0));
         const gripperPosition = gripper === null ? null
             : Math.max(0, Math.min(ROS_GRIPPER_TRAVEL_METERS,
                 Number(gripper) / WEB_GRIPPER_MAX_RADIANS * ROS_GRIPPER_TRAVEL_METERS));
@@ -704,10 +706,19 @@ export class RobotConnection {
         else this.reportError(new Error(`当前 runtime 不支持命令：${action}`));
     }
 
-    async enableHold(velocity = 0.2) {
+    setDirectMotorMode(mode) {
+        if (!['pos_vel', 'mit'].includes(mode)) throw new Error('控制模式必须是 POS_VEL 或 MIT');
+        if (this.connectionType === 'witd' && [...this.motors.values()].some(motor => motor.enabled_hint)) {
+            throw new Error('切换控制模式前请先点击“全部失能”');
+        }
+        this.directMotorMode = mode;
+    }
+
+    async enableHold(velocity = 0.2, mode = this.directMotorMode) {
+        this.setDirectMotorMode(mode);
         const result = await this.request('/api/arm/hold', {
             method: 'POST',
-            body: JSON.stringify({ velocity_limit: velocity, safety_confirmed: true }),
+            body: JSON.stringify({ mode, velocity_limit: velocity, safety_confirmed: true }),
         });
         (result.motors || []).forEach((motor) => this.mergeMotor(motor, false));
         this.publishState();
@@ -724,16 +735,18 @@ export class RobotConnection {
     async moveMotor(motorId, position, velocity) {
         const motor = this.motors.get(motorId);
         if (!motor?.enabled_hint) throw new Error('请先点击“使能并保持”再发送位置');
-        if (motor.control_mode !== 'pos_vel') {
-            await this.request(`/api/motors/${motorId}/prepare`, {
-                method: 'POST', body: JSON.stringify({ mode: 'pos_vel' }),
-            });
+        const mode = this.directMotorMode;
+        if (motor.control_mode !== mode) {
+            throw new Error(`当前电机为 ${motor.control_mode || '未知'} 模式；请先全部失能，再以 ${mode.toUpperCase()} 使能`);
         }
+        const gains = this.robotConfig?.mit_gains || {};
+        const kp = mode === 'mit' ? Number(gains.kp?.[motorId - 1] ?? 2.0) : 0;
+        const kd = mode === 'mit' ? Number(gains.kd?.[motorId - 1] ?? 1.0) : 0;
         const result = await this.request(`/api/motors/${motorId}/move`, {
             method: 'POST',
             body: JSON.stringify({
-                mode: 'pos_vel', position, velocity_limit: velocity || 0.2,
-                velocity: 0, kp: 0, kd: 0, torque: 0, safety_confirmed: true,
+                mode, position, velocity_limit: velocity || 0.2,
+                velocity: 0, kp, kd, torque: 0, safety_confirmed: true,
             }),
         });
         if (result.motor) this.mergeMotor(result.motor);

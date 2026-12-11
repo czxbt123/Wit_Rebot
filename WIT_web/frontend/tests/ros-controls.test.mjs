@@ -190,7 +190,7 @@ test('authorized target sends exactly one request only when explicitly invoked',
     assert.equal(requests.length, 1);
     assert.equal(requests[0].path, '/api/ros/move');
     assert.deepEqual(requests[0].body.positions, [0,0,.5,0,0,0]);
-    assert.equal(requests[0].body.velocity_scaling, .4);
+    assert.equal(requests[0].body.velocity_scaling, .4 / 3.0);
 });
 
 test('a J7-only edit sends no J1-J6 trajectory', async () => {
@@ -224,6 +224,7 @@ test('live drag follow rate limits requests, keeps only the latest target, and s
     const targets = requests.filter(item => item.path === '/api/ros/follow');
     assert.equal(targets.length, 1);
     assert.equal(targets[0].body.positions[0], -0.1);
+    assert.ok(Math.abs(targets[0].body.velocity_scaling - 0.1) < 1e-12);
     await connection.stopRosFollow(false);
     assert.equal(requests.at(-1).path, '/api/ros/follow/stop');
     assert.equal(connection.rosFollowLatest, null);
@@ -244,11 +245,11 @@ test('TCP live follow defaults on and drag release, blur, and stale feedback sto
     assert.equal(connection.rosFollowLatest, null);
 });
 
-test('real-robot speed input is capped at the verified 1 rad/s ceiling', () => {
+test('real-robot desired speed reaches 3 rad/s while ROS keeps normalized scaling', () => {
     assert.match(jointUiSource, /this\.commandVelocity = 1\.0/);
-    assert.match(jointUiSource, /velocitySlider\.max = '1\.0'/);
+    assert.match(jointUiSource, /velocitySlider\.max = '3\.0'/);
     assert.match(robotSource, /queueRosFollow\(positions, velocity = 1\.0\)/);
-    assert.match(robotSource, /Math\.min\(1, maxVelocity\)/);
+    assert.match(robotSource, /Math\.min\(1, maxVelocity \/ 3\.0\)/);
 });
 
 test('active disconnect passes safe-home intent only after confirmation flag', async () => {

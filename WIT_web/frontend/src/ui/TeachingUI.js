@@ -15,6 +15,7 @@ export class TeachingUI {
         this.points = this.load();
         this.status = { state: 'idle', active: false };
         this.pending = false;
+        this.directPlaybackToken = 0;
 
         this.panel = document.getElementById('floating-teaching-panel');
         this.toggle = document.getElementById('toggle-teaching');
@@ -67,7 +68,7 @@ export class TeachingUI {
     }
 
     updateConnection() {
-        if (!this.connection.isRosConnected() && this.status.active) {
+        if (!this.connection.isConnected() && this.status.active) {
             clearTimeout(this.pollTimer);
             this.status = { ...this.status, state: 'stopped', active: false };
         }
@@ -75,8 +76,11 @@ export class TeachingUI {
     }
 
     record() {
-        const positions = this.connection.rosStatus?.measured_positions;
-        if (!this.connection.isRosConnected() || !Array.isArray(positions) ||
+        const state = this.connection.getState();
+        const positions = this.connection.isRosConnected()
+            ? this.connection.rosStatus?.measured_positions
+            : state?.positions;
+        if (!this.connection.isConnected() || !Array.isArray(positions) ||
             positions.length !== 6 || !positions.every(Number.isFinite)) {
             this.showError(i18n.t('teachingFeedbackRequired'));
             return;
@@ -98,7 +102,8 @@ export class TeachingUI {
     }
 
     async start() {
-        if (!this.connection.rosSessionId || !this.points.length) return;
+        if (!this.connection.isConnected() || !this.points.length) return;
+        if (!this.connection.isRosConnected()) return this.startDirect();
         this.pending = true;
         this.renderControls();
         try {
@@ -122,7 +127,13 @@ export class TeachingUI {
     }
 
     async stop() {
-        if (!this.connection.rosSessionId) return;
+        if (!this.connection.isConnected()) return;
+        if (!this.connection.isRosConnected()) {
+            this.directPlaybackToken += 1;
+            this.status = { state: 'stopped', active: false };
+            this.renderControls();
+            return;
+        }
         this.pending = true;
         this.renderControls();
         try {
@@ -143,6 +154,53 @@ export class TeachingUI {
         clearTimeout(this.pollTimer);
         if (!this.status.active) return;
         this.pollTimer = setTimeout(() => this.refreshStatus(), 150);
+    }
+
+    async startDirect() {
+        const token = ++this.directPlaybackToken;
+        const repeats = Math.max(1, Math.floor(this.repeats.valueAsNumber || 1));
+        const velocity = Math.max(0.05, Math.min(3, this.speed.valueAsNumber || 0.2));
+        this.pending = true;
+        this.status = { state: 'starting', active: true, repeat: 1, repeats, point: 0, points: this.points.length };
+        this.renderControls();
+        try {
+            for (let repeat = 1; repeat <= repeats && token === this.directPlaybackToken; repeat++) {
+                for (let index = 0; index < this.points.length && token === this.directPlaybackToken; index++) {
+                    this.status = { state: 'running', active: true, repeat, repeats,
+                        point: index + 1, points: this.points.length };
+                    this.renderControls();
+                    const targets = Object.fromEntries(this.points[index].positions.map((value, joint) => [joint, value]));
+                    await this.connection.moveJoints(targets, velocity, null);
+                    await this.waitForDirectTarget(this.points[index].positions, token);
+                }
+            }
+            if (token === this.directPlaybackToken) this.status = {
+                state: 'completed', active: false, repeat: repeats, repeats,
+                point: this.points.length, points: this.points.length,
+            };
+        } catch (error) {
+            if (token !== this.directPlaybackToken) {
+                this.status = { state: 'stopped', active: false };
+            } else {
+                this.status = { state: 'failed', active: false, error: error.message };
+                this.showError(error.message);
+            }
+        } finally {
+            this.pending = false;
+            this.renderControls();
+        }
+    }
+
+    async waitForDirectTarget(target, token) {
+        const started = performance.now();
+        while (token === this.directPlaybackToken && performance.now() - started < 12000) {
+            const actual = this.connection.getState()?.positions;
+            if (Array.isArray(actual) && actual.length >= 6 &&
+                target.every((value, index) => Math.abs(actual[index] - value) <= 0.02)) return;
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        if (token !== this.directPlaybackToken) throw new Error(i18n.t('teachingStopped'));
+        throw new Error('示教点在 12 秒内未到位');
     }
 
     async refreshStatus() {
@@ -194,11 +252,14 @@ export class TeachingUI {
 
     renderControls() {
         const ros = this.connection.rosStatus || {};
-        const connected = this.connection.isRosConnected();
-        const feedback = connected && ros.feedback_valid &&
-            Array.isArray(ros.measured_positions) && ros.measured_positions.length === 6;
-        const ready = feedback && ros.control_ready && ros.control_allowed &&
-            ros.motors_enabled && ros.control_lease_valid;
+        const connected = this.connection.isConnected();
+        const directPositions = this.connection.getState()?.positions;
+        const feedback = this.connection.isRosConnected()
+            ? connected && ros.feedback_valid && Array.isArray(ros.measured_positions) && ros.measured_positions.length === 6
+            : connected && Array.isArray(directPositions) && directPositions.length === 6 && directPositions.every(Number.isFinite);
+        const ready = this.connection.isRosConnected()
+            ? feedback && ros.control_ready && ros.control_allowed && ros.motors_enabled && ros.control_lease_valid
+            : feedback && this.connection.canSendMotion();
         const active = Boolean(this.status.active || ACTIVE_STATES.has(this.status.state));
         this.recordButton.disabled = this.pending || active || !feedback || this.points.length >= 100;
         this.clearButton.disabled = this.pending || active || !this.points.length;

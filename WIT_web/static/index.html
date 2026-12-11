@@ -1626,7 +1626,7 @@
             #floating-joints-panel { max-height: calc(100dvh - var(--workspace-top) - var(--workspace-inset)); }
         }
     </style>
-  <script type="module" crossorigin src="/static/assets/main-Ch9bNGs_.js"></script>
+  <script type="module" crossorigin src="/static/assets/main-pPmtA8_r.js"></script>
   <link rel="stylesheet" crossorigin href="/static/assets/main-Cb7zjfhl.css">
 </head>
 <body>
@@ -1669,7 +1669,7 @@
                 </div>
 
                 <div class="control-bar-section">
-                    <button class="tool-button" id="toggle-files-panel">
+                    <button class="tool-button" id="toggle-files-panel" hidden aria-hidden="true" tabindex="-1">
                         <span data-i18n="structure">Structure</span>
                     </button>
                     <!-- Model Tree entry is intentionally hidden in Motion Studio.
@@ -1701,7 +1701,7 @@
                     <button type="button" data-open-tool="connection-indicator"><span aria-hidden="true">↔</span><span class="workspace-sr-only" data-i18n="robotConnection">Robot Connection</span></button>
                     <button type="button" data-open-tool="toggle-joints-panel"><span aria-hidden="true">☷</span><span class="workspace-sr-only" data-i18n="joints">Joints</span></button>
                     <button type="button" data-open-tool="toggle-tcp-control"><span aria-hidden="true">⌖</span><span class="workspace-sr-only" data-i18n="tcpControl">TCP Control</span></button>
-                    <button type="button" data-open-tool="toggle-files-panel"><span aria-hidden="true">⌘</span><span class="workspace-sr-only" data-i18n="structure">Structure</span></button>
+                    <button type="button" data-open-tool="toggle-files-panel" hidden aria-hidden="true" tabindex="-1"><span aria-hidden="true">⌘</span><span class="workspace-sr-only" data-i18n="structure">Structure</span></button>
                     <button type="button" data-open-tool="toggle-terminal"><span aria-hidden="true">&gt;_</span><span class="workspace-sr-only">终端</span></button>
                     <!-- Model Tree rail shortcut is hidden with the top-level entry.
                     <button type="button" data-open-tool="toggle-model-tree"><span aria-hidden="true">◇</span><span class="workspace-sr-only" data-i18n="modelStructure">Model Tree</span></button>
@@ -1766,7 +1766,7 @@
                     <div id="robot-viewport">
                         <canvas id="canvas"></canvas>
                     <div id="tcp-gizmo-options" role="group" aria-label="Robot interaction controls / 机械臂交互控制栏" hidden>
-                        <strong id="gizmo-title" data-i18n="gizmoJointMode">Single-joint control</strong>
+                        <strong id="gizmo-title" data-i18n="gizmoJointMode">Robot interaction</strong>
                         <select id="gizmo-tcp-frame" class="tool-button" aria-label="TCP reference frame / TCP 参考系">
                             <option value="tcp-tool" data-i18n="gizmoTcpTool">TCP · Tool frame</option>
                             <option value="tcp-base" data-i18n="gizmoTcpBase" selected>TCP · Base frame</option>
@@ -1776,7 +1776,7 @@
                             <strong id="gizmo-current-joint-name"></strong>
                         </span>
                         <label id="gizmo-snap-label">
-                            <span data-i18n="gizmoSnapLabel">Angle snap</span>
+                            <span data-i18n="gizmoSnapLabel">Joint rotation step</span>
                             <select id="joint-gizmo-snap" class="tool-button">
                                 <option value="0" data-i18n="gizmoSnapOff">Off</option>
                                 <option value="1">1°</option>
@@ -1788,10 +1788,8 @@
                             <span data-i18n="gizmoAllRings">Show all joint rings</span>
                         </label>
                         <span id="tcp-gizmo-status" role="status"></span>
-                        <label><input id="tcp-debug-toggle" type="checkbox" checked>
-                            <span data-i18n="tcpPoseDebug">TCP debug</span>
-                        </label>
-                        <span id="tcp-debug-readout" title="Target error: position / rotation"></span>
+                        <input id="tcp-debug-toggle" type="checkbox" hidden aria-hidden="true">
+                        <span id="tcp-debug-readout" hidden title="Target error: position / rotation"></span>
                     </div>
                         <div class="viewport-tools">
                             <button type="button" data-view-action="fit"><span aria-hidden="true">⌂</span><span class="workspace-sr-only" data-i18n="fitModel">Fit model</span></button>

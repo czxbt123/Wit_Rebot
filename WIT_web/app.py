@@ -26,7 +26,7 @@ from backend.witd_client import (
     TRANSPORT_NAME,
     WitdClientController,
 )
-from backend.profile import joint_config
+from backend.profile import controller_config, joint_config
 from backend.runtime_registry import RuntimeRegistry
 from backend.services.batch_control import BatchControlService
 from backend.services.ros_control import (
@@ -169,7 +169,15 @@ class LimitsBody(BaseModel):
 
 class ArmHoldBody(BaseModel):
     velocity_limit: float = Field(0.2, ge=0.05, le=1.0)
+    mode: str = "pos_vel"
     safety_confirmed: bool = False
+
+    @field_validator("mode")
+    @classmethod
+    def validate_mode(cls, value: str) -> str:
+        if value not in {"pos_vel", "mit"}:
+            raise ValueError("mode must be pos_vel or mit")
+        return value
 
 
 class ArmExitBody(BaseModel):
@@ -422,6 +430,7 @@ def official_joint_config() -> list[dict]:
 @app.get("/api/config")
 async def official_config() -> dict:
     """Compatibility surface for the official Panthera-HT Host frontend."""
+    mit = controller_config("mit")
     return {
         "robot_name": "Panthera-HT",
         "joints": official_joint_config(),
@@ -431,6 +440,8 @@ async def official_config() -> dict:
         "control_freq": controller.runtime_control_hz,
         "control_mode": "position",
         "supported_modes": ["position"],
+        "direct_control_modes": ["pos_vel", "mit"],
+        "mit_gains": {"kp": mit["kp"], "kd": mit["kd"]},
         "keyboard_control": False,
         "end_effector_link": "tcp_link",
         "end_effector_offset": 0.170100805,
@@ -1173,7 +1184,20 @@ async def hold_arm(body: ArmHoldBody) -> dict:
     if not body.safety_confirmed:
         raise HTTPException(400, "请先确认机械臂已支撑、范围无障碍且急停可用")
     try:
-        motors = await asyncio.to_thread(controller.hold_arm, body.velocity_limit)
+        if body.mode == "pos_vel":
+            motors = await asyncio.to_thread(controller.hold_arm, body.velocity_limit)
+        else:
+            result = await asyncio.to_thread(
+                batch_service.command,
+                range(1, 8),
+                "enable",
+                mode="mit",
+                velocity_limit=body.velocity_limit,
+                rollback_on_error=True,
+            )
+            if not result["ok"]:
+                raise RuntimeError("MIT enable failed")
+            motors = result["motors"]
         return {"ok": True, "arm_mode": controller.arm_mode, "motors": motors}
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc

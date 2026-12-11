@@ -32,9 +32,8 @@ export class JointControlsUI {
         this.isUpdatingFromRobot = false;  // Prevent feedback loops
         this.jointIndexMap = new Map();  // joint name -> index mapping
         this.pendingJointValues = new Map(); // joint index -> staged value
-        // Start at the highest hardware speed that has been validated for the
-        // Panthera-HT Web path. MoveIt still applies the lower 0.7 rad/s limit
-        // to the load-bearing J2/J3 axes.
+        // Desired ceiling exposed by Motion Studio. Per-joint runtime and
+        // URDF/MoveIt limits remain authoritative and may reduce this value.
         this.commandVelocity = 1.0;
         this.velocityInput = null;
         this.velocityValue = null;
@@ -57,6 +56,7 @@ export class JointControlsUI {
         this.previewCameraLocked = false;
         this.motionAnimationFrame = null;
         this.offlineDrag = null;
+        this.pendingCollisionContacts = [];
 
     }
 
@@ -807,10 +807,7 @@ export class JointControlsUI {
         velocitySlider.type = 'range';
         velocitySlider.className = 'joint-velocity-slider';
         velocitySlider.min = '0.1';
-        // The Panthera-HT runtime is validated up to 1.0 rad/s (J2/J3 are
-        // further limited to 0.7 rad/s by MoveIt).  Do not offer the old
-        // simulation-only 2.0 rad/s range while controlling real hardware.
-        velocitySlider.max = '1.0';
+        velocitySlider.max = '3.0';
         velocitySlider.step = '0.05';
         velocitySlider.value = this.commandVelocity.toString();
 
@@ -1221,13 +1218,20 @@ export class JointControlsUI {
                 (this.controlMode === 'position' && this.pendingJointValues.size > 0) ||
                 (this.isGripperManualMode() && hasGripperPending)
             );
-        const canSend = canApplyOffline || canSendHardware;
+        const collision = this.hasPendingArmTargets()
+            ? this.validatePendingMotion(false) : { ok: true, contacts: [] };
+        this.pendingCollisionContacts = collision.contacts || [];
+        const canSend = (canApplyOffline || canSendHardware) && collision.ok;
 
         this.sendPositionsButton.disabled = !canSend;
         this.sendPositionsButton.classList.toggle('active', canSend);
-        const hintKey = this.isControlLocked() ? 'positionModeOnly' : 'sendPositionNoTarget';
+        const hintKey = !collision.ok ? 'collisionCommandBlocked'
+            : this.isControlLocked() ? 'positionModeOnly' : 'sendPositionNoTarget';
         this.sendPositionHint.hidden = canSend;
-        if (!canSend) this.sendPositionHint.textContent = window.i18n.t(hintKey);
+        if (!canSend) {
+            const contact = this.pendingCollisionContacts[0];
+            this.sendPositionHint.textContent = `${window.i18n.t(hintKey)}${contact ? ` · ${contact}` : ''}`;
+        }
     }
 
     hasPendingArmTargets() {
@@ -1272,6 +1276,51 @@ export class JointControlsUI {
             if (jointName && Number.isFinite(value)) targets.set(jointName, value);
         }
         return targets;
+    }
+
+    /** Validate the staged J1-J6 target against the same collision model used by TCP. */
+    validatePendingMotion(swept = true) {
+        const model = this.sceneManager?.currentModel;
+        if (!model?.threeObject) return { ok: true, contacts: [] };
+        const targets = this.getPendingTargets(model);
+        for (const name of [...targets.keys()]) {
+            if (!/^joint[1-6]$/.test(name)) targets.delete(name);
+        }
+        if (!targets.size) return { ok: true, contacts: [] };
+
+        const { probe, frame, check } = this.createFrameProbe(model, true);
+        this.alignFrameProbe(model, frame);
+        const starts = new Map();
+        let maxDelta = 0;
+        for (const [name, source] of model.joints) {
+            const value = Number(source.currentValue);
+            if (probe.joints.has(name) && Number.isFinite(value)) {
+                this.applyJointToModel(probe, name, value, true, false);
+            }
+        }
+        const baseline = new Set(check());
+        for (const [name, target] of targets) {
+            const start = Number(model.joints.get(name)?.currentValue);
+            if (!Number.isFinite(start) || !Number.isFinite(target)) {
+                return { ok: false, contacts: ['invalid joint target'] };
+            }
+            starts.set(name, start);
+            maxDelta = Math.max(maxDelta, Math.abs(target - start));
+        }
+        const count = swept ? Math.max(1, Math.ceil(maxDelta / (Math.PI / 180))) : 1;
+        for (let sample = 1; sample <= count; sample++) {
+            const fraction = sample / count;
+            for (const [name, target] of targets) {
+                const start = starts.get(name);
+                this.applyJointToModel(
+                    probe, name, sample === count ? target : start + (target - start) * fraction,
+                    true, false,
+                );
+            }
+            const contacts = check().filter(contact => !baseline.has(contact));
+            if (contacts.length) return { ok: false, contacts, fraction };
+        }
+        return { ok: true, contacts: [] };
     }
 
     syncOfflineSliders(model, targets, refreshPreview = true) {
@@ -1633,6 +1682,14 @@ export class JointControlsUI {
         const canSendArm = this.controlMode === 'position';
         const canSendGripper = canSendArm || this.isGripperManualMode();
         if (!canSendArm && !canSendGripper) return;
+        const collision = this.validatePendingMotion(true);
+        if (!collision.ok) {
+            this.pendingCollisionContacts = collision.contacts || [];
+            this.updateSendButtonState();
+            this.robotConnection.reportError(new Error(
+                `${window.i18n.t('collisionCommandBlocked')}${collision.contacts?.[0] ? ` · ${collision.contacts[0]}` : ''}`));
+            return;
+        }
 
         const sliders = Array.from(document.querySelectorAll('.joint-slider'))
             .sort((a, b) => {

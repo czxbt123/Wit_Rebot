@@ -1350,11 +1350,11 @@ class DigitalTwinApp {
         const idle = this.jointControlsUI.motionAnimationFrame === null;
         if (!idle) return false;
         if (!this.robotConnection.isConnected()) return !this.isConnectedMode;
-        return this.robotConnection.isRosConnected() && this.robotConnection.hasValidRosFeedback();
+        return this.robotConnection.hasValidFeedback();
     }
 
     syncConnectedTcpPreviewModel() {
-        if (!this.robotConnection.isRosConnected() || !this.currentModel) return;
+        if (!this.robotConnection.isConnected() || !this.currentModel) return;
         const state = this.robotConnection.getState();
         const positions = state?.measured_positions ?? state?.positions;
         if (!Array.isArray(positions) || positions.length !== ARM_JOINTS.length || !positions.every(Number.isFinite)) return;
@@ -1526,7 +1526,7 @@ class DigitalTwinApp {
                 const failure = drag.retry?.failure;
                 this.setGizmoStatus(failure ? this.tcpFailureKey(failure) : 'tcpIkNotConverged', failure?.contacts?.[0]);
             }
-            if (this.tcpDebugToggle.checked && this.tcpGizmoReport) {
+            if (this.tcpDebugToggle?.checked && this.tcpGizmoReport) {
                 const { requested, accepted, actual, error, requestError } = this.tcpGizmoReport;
                 console.info('[TCP] Drag result', {
                     status: this.gizmoStatus.dataset.status,
@@ -1547,7 +1547,7 @@ class DigitalTwinApp {
             this.setGizmoStatus('gizmoReady');
             this.sceneManager.redraw();
         });
-        for (const checkbox of [this.gizmoAllRings, this.tcpDebugToggle]) {
+        for (const checkbox of [this.gizmoAllRings, this.tcpDebugToggle].filter(Boolean)) {
             checkbox.addEventListener('change', redraw);
         }
         this.gizmoSnap.addEventListener('change', () => this.jointGizmo.finish());
@@ -1759,7 +1759,7 @@ class DigitalTwinApp {
     }
 
     updateTcpDebug(tcp, displayTarget) {
-        const visible = Boolean(tcp && this.tcpDebugToggle.checked);
+        const visible = Boolean(tcp && this.tcpDebugToggle?.checked);
         for (const axes of [this.targetTcpAxes, this.actualTcpAxes]) {
             if (axes.visible !== visible) {
                 axes.visible = visible;

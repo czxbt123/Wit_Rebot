@@ -66,7 +66,7 @@ export class SceneManager {
         // Set mouse buttons
         if (this.controls.mouseButtons) {
             this.controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
-            this.controls.mouseButtons.MIDDLE = THREE.MOUSE.DOLLY;
+            this.controls.mouseButtons.MIDDLE = THREE.MOUSE.PAN;
             this.controls.mouseButtons.RIGHT = THREE.MOUSE.PAN;
         }
 
@@ -1000,7 +1000,7 @@ export class SceneManager {
             this.axesManager.showAxesEnabled && (isSingleMesh || (
                 Boolean(this.axesManager.selectedLinkAxes) && !this.isTcpAxis?.(this.currentModel.links?.get('tcp_link')?.threeObject)
             )),
-            this.axesManager.showJointAxesEnabled && !this.axesManager.showAxesEnabled,
+            false,
             isSingleMesh
         );
     }

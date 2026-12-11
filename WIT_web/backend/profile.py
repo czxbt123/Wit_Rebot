@@ -52,3 +52,18 @@ def joint_config(motor_id: int) -> dict:
     result["direction"] = int(calibration.get("direction", 1))
     result["zero_offset"] = float(calibration.get("zero_offset_rad", 0.0))
     return result
+
+
+def controller_config(name: str) -> dict:
+    """Return one controller selected by configs/active.yaml.
+
+    Web controls must consume the same controller facts as commissioning and
+    the runtime generator; keeping a second set of MIT gains in JavaScript
+    would silently diverge after tuning.
+    """
+    profile = active_profile()
+    controllers = profile["_active"].get("controllers", {})
+    path = controllers.get(name)
+    if not path:
+        raise KeyError(f"active controller is not configured: {name}")
+    return deepcopy(_yaml((REPOSITORY_ROOT / str(path)).resolve()))
