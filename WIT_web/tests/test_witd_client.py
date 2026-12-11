@@ -43,6 +43,9 @@ class _RpcHandler(socketserver.StreamRequestHandler):
             elif command == "SNAPSHOT" and self.server.transient_snapshot_failures > 0:
                 self.server.transient_snapshot_failures -= 1
                 response = {"ok": False, "error": "can timed out from timeout object"}
+            elif command == "ZERO_ALL":
+                time.sleep(self.server.zero_delay_s)
+                response = {"ok": True, "state": "ready", "fault": "", "motors": [_motor()]}
             elif command.startswith("PREPARE"):
                 response = {"ok": True, "motor": _motor(mode="pos_vel")}
             elif command.startswith("MOVE"):
@@ -58,6 +61,7 @@ def _server():
     server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _RpcHandler)
     server.commands = []
     server.transient_snapshot_failures = 0
+    server.zero_delay_s = 0.0
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, thread
@@ -131,6 +135,26 @@ def test_polling_tolerates_a_transient_can_timeout():
         time.sleep(0.20)
         assert controller.connected
         assert not any(message.get("type") == "error" for message in messages)
+    finally:
+        controller.disconnect()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=1)
+
+
+def test_zero_uses_a_maintenance_timeout_without_poisoning_the_reader():
+    server, thread = _server()
+    controller = WitdClientController()
+    try:
+        controller.connect("witd", f"127.0.0.1:{server.server_address[1]}")
+        # Stop background polling so this test isolates the serialized RPC.
+        controller._stop.set()
+        controller._poller.join(timeout=1)
+        controller._socket.settimeout(0.05)
+        server.zero_delay_s = 0.10
+        motors = controller.set_all_motor_zeros()
+        assert motors
+        assert controller._socket.gettimeout() == 0.05
     finally:
         controller.disconnect()
         server.shutdown()

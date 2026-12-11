@@ -14,6 +14,8 @@ from backend.profile import joint_config
 
 PROTOCOL_NAME = "WIT_RPC/1"
 TRANSPORT_NAME = "witd"
+DEFAULT_RPC_TIMEOUT_S = 3.0
+ZERO_MAINTENANCE_TIMEOUT_S = 30.0
 
 BACKEND_LABELS = {
     "dm": "DM",
@@ -105,7 +107,7 @@ class WitdClientController:
         self.disconnect()
         host, port = self._endpoint(channel)
         sock = socket.create_connection((host, port), timeout=2.0)
-        sock.settimeout(3.0)
+        sock.settimeout(DEFAULT_RPC_TIMEOUT_S)
         self._socket = sock
         self._reader = sock.makefile("r", encoding="utf-8", newline="\n")
         self._stream = sock.makefile("w", encoding="utf-8", newline="\n")
@@ -168,6 +170,26 @@ class WitdClientController:
             if not response.get("ok"):
                 raise RuntimeError(response.get("error", "witd 请求失败"))
             return response
+
+    def _rpc_with_timeout(self, command: str, timeout_s: float) -> dict:
+        """Run one serialized RPC with an operation-specific socket timeout.
+
+        Python's buffered socket reader cannot be reused after a read timeout.
+        Maintenance commands therefore need enough time for the runtime to
+        finish hardware recovery and readback instead of relying on retries
+        after the normal short status timeout has already poisoned the stream.
+        """
+        with self._lock:
+            sock = self._socket
+            if sock is None:
+                raise RuntimeError("尚未连接 witd")
+            previous_timeout = sock.gettimeout()
+            sock.settimeout(float(timeout_s))
+            try:
+                return self._rpc(command)
+            finally:
+                if self._socket is sock:
+                    sock.settimeout(previous_timeout)
 
     def _normalise_motor(self, raw: dict) -> dict:
         motor_id = int(raw["motor_id"])
@@ -376,7 +398,9 @@ class WitdClientController:
         """Set the current disabled J1--J7 pose as the drive zero atomically."""
         if self.arm_mode:
             raise RuntimeError("设置电机零位前必须先将全部电机失能")
-        return self._apply_snapshot(self._rpc("ZERO_ALL"))
+        return self._apply_snapshot(
+            self._rpc_with_timeout("ZERO_ALL", ZERO_MAINTENANCE_TIMEOUT_S)
+        )
 
     def safe_exit(self, policy: str = "home", velocity_limit: float = 0.2) -> dict:
         """Request an explicit controlled exit from the hardware-owning runtime.
