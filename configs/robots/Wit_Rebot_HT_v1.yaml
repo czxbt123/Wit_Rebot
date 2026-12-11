@@ -16,7 +16,7 @@ description:
   gripper_mapping:
     motor_joint: joint7
     motor_closed: 0.0
-    motor_open: 2.0
+    motor_open: 1.78
     # 2026-12-05 soft-banana grasp: physical contact repeatedly occurred at
     # J7=0.564 rad and 0.247 N·m, about 0.10 rad before the nominal
     # width-to-angle estimate. Keep a conservative 0.12 rad lead while the
@@ -59,7 +59,7 @@ joints:
   - {motor_id: 4, feedback_id: 4, name: J4 腕部关节, joint_name: joint4, motor_model: "5047_36_2", position_min: -1.6, position_max: 1.6, velocity_max: 1.0, rated_torque_nm: 21.0, wire_limits: {position_abs_max: 20.54, velocity_abs_max: 51.36, torque_abs_max: 21.0}}
   - {motor_id: 5, feedback_id: 5, name: J5 腕部关节, joint_name: joint5, motor_model: "4438_30", position_min: -1.7, position_max: 1.7, velocity_max: 1.0, rated_torque_nm: 10.0, wire_limits: {position_abs_max: 20.54, velocity_abs_max: 51.36, torque_abs_max: 10.0}}
   - {motor_id: 6, feedback_id: 6, name: J6 末端旋转, joint_name: joint6, motor_model: "4438_30", position_min: -2.5, position_max: 2.5, velocity_max: 1.0, rated_torque_nm: 10.0, wire_limits: {position_abs_max: 20.54, velocity_abs_max: 51.36, torque_abs_max: 10.0}}
-  - {motor_id: 7, feedback_id: 7, name: J7 夹爪, joint_name: joint7, motor_model: "3536_32", position_min: 0.0, position_max: 2.0, velocity_max: 1.0, rated_torque_nm: 5.0, wire_limits: {position_abs_max: 20.54, velocity_abs_max: 51.36, torque_abs_max: 5.0}}
+  - {motor_id: 7, feedback_id: 7, name: J7 夹爪, joint_name: joint7, motor_model: "3536_32", position_min: 0.0, position_max: 1.78, velocity_max: 1.0, rated_torque_nm: 5.0, wire_limits: {position_abs_max: 20.54, velocity_abs_max: 51.36, torque_abs_max: 5.0}}
 
 hardware_profile:
   validated: false

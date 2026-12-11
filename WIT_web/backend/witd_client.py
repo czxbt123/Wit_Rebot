@@ -395,7 +395,7 @@ class WitdClientController:
         return self._apply_snapshot(self._rpc("RELEASE"))
 
     def set_all_motor_zeros(self) -> list[dict]:
-        """Set the current disabled J1--J7 pose as the drive zero atomically."""
+        """Set the current disabled J1--J7 pose after J7 is fully closed."""
         if self.arm_mode:
             raise RuntimeError("设置电机零位前必须先将全部电机失能")
         return self._apply_snapshot(

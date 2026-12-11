@@ -260,11 +260,11 @@ test('virtual J7 animates the canonical fixed HT fingers without accumulating of
     ui.applyJointToModel(model, 'gripper', 2.0);
     assert.equal(left.threeObject.position.y, 0.04);
     assert.equal(right.threeObject.position.y, -0.04);
-    assert.equal(ui.getModelGripperAngle(model), 2.0);
+    assert.equal(ui.getModelGripperAngle(model), 1.78);
 
     ui.applyJointToModel(model, 'gripper', 1.0);
-    assert.equal(left.threeObject.position.y, 0.02);
-    assert.equal(right.threeObject.position.y, -0.02);
+    assert.ok(Math.abs(left.threeObject.position.y - 0.04 / 1.78) < 1e-12);
+    assert.ok(Math.abs(right.threeObject.position.y + 0.04 / 1.78) < 1e-12);
     assert.equal(ui.getModelGripperAngle(model), 1.0);
 });
 

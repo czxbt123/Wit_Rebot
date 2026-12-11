@@ -230,7 +230,7 @@ test('a J7-only edit sends no J1-J6 trajectory', async () => {
     assert.equal(requests.length, 1);
     assert.equal(requests[0].path, '/api/ros/move');
     assert.equal(requests[0].body.positions, null);
-    assert.equal(requests[0].body.gripper_position, .02);
+    assert.ok(Math.abs(requests[0].body.gripper_position - .04 / 1.78) < 1e-12);
 });
 
 test('live drag follow rate limits requests, keeps only the latest target, and stops explicitly', async () => {

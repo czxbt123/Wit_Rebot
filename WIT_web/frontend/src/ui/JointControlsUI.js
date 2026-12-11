@@ -49,7 +49,7 @@ export class JointControlsUI {
         this.sendPositionsButton = null;
         this.robotJointConfigs = [];
         this.gripperConfig = null;
-        this.gripperUiLimits = { min: 0, max: 2.0 };
+        this.gripperUiLimits = { min: 0, max: 1.78 };
         this.dragPreview = null;
         this.dragPreviewHideTimer = null;
         this.previewRenderer = null;

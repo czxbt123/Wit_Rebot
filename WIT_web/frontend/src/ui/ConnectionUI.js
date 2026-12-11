@@ -617,6 +617,18 @@ export class ConnectionUI {
         }, 3000);
     }
 
+    showSuccess(message) {
+        console.info('[ConnectionUI]', message);
+        const toast = document.createElement('div');
+        toast.className = 'error-toast success-toast';
+        toast.textContent = message;
+        document.body.appendChild(toast);
+        setTimeout(() => {
+            toast.classList.add('fade-out');
+            setTimeout(() => toast.remove(), 300);
+        }, 3000);
+    }
+
     togglePanel() {
         if (this.panel) {
             let visible;

@@ -497,6 +497,17 @@ std::string WitdService::dispatch(
     }
     std::vector<std::uint8_t> ids;
     for (const auto& joint : witAllJointProfiles()) ids.push_back(joint.motor_id);
+    const auto before = runtime_.probeDisabledFeedback(
+        ids, std::chrono::milliseconds(1200));
+    const auto gripper = before.find(7);
+    constexpr double kGripperClosedToleranceRad = 0.10;
+    if (gripper == before.end() ||
+        !std::isfinite(gripper->second.motion.position) ||
+        std::abs(gripper->second.motion.position -
+                 witGripperClosedPositionRad()) > kGripperClosedToleranceRad) {
+      throw std::logic_error(
+          "七轴设零前必须先将 J7 夹爪完全闭合到 0 rad 机械基准");
+    }
     std::string reset_timeout;
     try {
       runtime_.setAllMotorZeros(ids);

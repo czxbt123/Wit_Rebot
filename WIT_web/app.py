@@ -504,7 +504,7 @@ async def official_config() -> dict:
         "keyboard_control": False,
         "end_effector_link": "tcp_link",
         "end_effector_offset": 0.170100805,
-        "gripper_limits": [0.0, 2.0],
+        "gripper_limits": [0.0, 1.78],
         "backend": controller.backend,
         "backend_label": controller.backend_label,
         "runtime_name": controller.runtime_name,
@@ -1280,12 +1280,17 @@ async def release_arm() -> dict:
 
 @app.post("/api/arm/set-zero")
 async def set_arm_zero(body: ArmSetZeroBody) -> dict:
-    """Atomically set the current disabled J1--J7 pose as motor zero."""
+    """Set J1--J7 together at the prescribed mechanical reference pose."""
     if not body.safety_confirmed:
         raise HTTPException(400, "请确认全部电机已失能，并理解该操作会改变关节坐标")
     try:
         motors = await asyncio.to_thread(controller.set_all_motor_zeros)
-        return {"ok": True, "arm_mode": controller.arm_mode, "motors": motors}
+        return {
+            "ok": True,
+            "message": "J1～J7 机械零位校准并回读成功",
+            "arm_mode": controller.arm_mode,
+            "motors": motors,
+        }
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc
 

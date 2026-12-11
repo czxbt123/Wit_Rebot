@@ -495,8 +495,8 @@ Options parseOptions(int argc, char** argv) {
       options.mode = Mode::probe_disabled;
     } else if (argument == "--set-motor-zero") {
       const auto joint = requireValue(argc, argv, index);
-      if (joint.size() != 1 || joint.front() < '1' || joint.front() > '6') {
-        throw std::invalid_argument("set-motor-zero requires one joint in J1..J6");
+      if (joint.size() != 1 || joint.front() < '1' || joint.front() > '7') {
+        throw std::invalid_argument("set-motor-zero requires one joint in J1..J7");
       }
       options.mode = Mode::motor_zero;
       options.zero_motor_id = static_cast<std::uint8_t>(joint.front() - '0');
@@ -2110,10 +2110,10 @@ int runMotorZero(const Options& options)
 {
   const auto motor_id = options.zero_motor_id;
   const auto label = "J" + std::to_string(motor_id);
-  const auto arm_profiles = wit::runtime::witArmJointProfiles();
-  const auto joint = std::find_if(arm_profiles.begin(), arm_profiles.end(),
+  const auto joint_profiles = wit::runtime::witAllJointProfiles();
+  const auto joint = std::find_if(joint_profiles.begin(), joint_profiles.end(),
       [motor_id](const auto& profile) { return profile.motor_id == motor_id; });
-  if (joint == arm_profiles.end()) {
+  if (joint == joint_profiles.end()) {
     throw std::invalid_argument(label + " 不在当前机械臂配置中");
   }
   if (!options.zero_preview && joint->zero_offset_rad != 0.0) {

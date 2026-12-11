@@ -957,7 +957,8 @@ class DigitalTwinApp {
         }
         if (!window.confirm(i18n.t('setMotorZeroConfirm'))) return;
         try {
-            await this.robotConnection.setAllMotorZeros();
+            const result = await this.robotConnection.setAllMotorZeros();
+            this.connectionUI?.showSuccess(result?.message || i18n.t('setMotorZeroSuccess'));
         } catch (error) {
             this.robotConnection.reportError(error);
         }
