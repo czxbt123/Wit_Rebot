@@ -35,6 +35,10 @@ const WORKPIECE_JOG_CLEARANCE = 0.035;
 const WORKPIECE_JOG_TRAVEL = 0.008;
 const TCP_PREVIEW_RETRY_BUDGET_MS = 8;
 const TCP_PREVIEW_MIN_STEP_SCALE = 1 / 32;
+// IK and swept-mesh collision checks run on the browser main thread.  Running
+// them at the display refresh rate starves pointer and render events on large
+// meshes.  Keep accepting the newest pointer pose, but solve at a stable 30 Hz.
+const TCP_PREVIEW_INTERVAL_MS = 1000 / 30;
 const ARM_JOINTS = Array.from({ length: 6 }, (_, index) => `joint${index + 1}`);
 const ARM_JOINT_NAMES = new Set(ARM_JOINTS);
 
@@ -1551,6 +1555,9 @@ class DigitalTwinApp {
         };
         this.tcpGizmo.onRelease = drag => {
             if (!this.canEditTcpPose()) return;
+            // Do not lose the last pointer sample merely because it arrived
+            // inside the preview rate-limit window.
+            this.trackTcpGizmo(drag, this.sceneTcp.frame, { force: true });
             if (!drag.complete && this.gizmoStatus.dataset.status === 'tcpIkTracking') {
                 const failure = drag.retry?.failure;
                 this.setGizmoStatus(failure ? this.tcpFailureKey(failure) : 'tcpIkNotConverged', failure?.contacts?.[0]);
@@ -1747,10 +1754,14 @@ class DigitalTwinApp {
         return { step: drag.requestedAmount - current, targetAt: delta => this.tcpDragTarget(drag, current + delta) };
     }
 
-    trackTcpGizmo(drag, tcp) {
+    trackTcpGizmo(drag, tcp, { force = false } = {}) {
         if (!drag.moved) return;
         this.updateTcpGizmoRequest(drag);
         if (drag.complete) return;
+
+        const now = performance.now();
+        if (!force && now < (drag.nextPreviewAt ?? 0)) return;
+        drag.nextPreviewAt = now + TCP_PREVIEW_INTERVAL_MS;
 
         let actual = this.readTcpPose(tcp);
         let requestError = this.tcpPoseError(drag.requested, actual);

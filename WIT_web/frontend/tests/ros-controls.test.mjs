@@ -122,6 +122,13 @@ test('TCP free drag, axis translation, tool rotation and joint-ring rotation sha
     assert.match(mainSource, /getTcpPoseForJointPositions\(targetPositions, 'target'\)/);
 });
 
+test('TCP preview coalesces pointer samples and flushes the final pose on release', () => {
+    assert.match(mainSource, /const TCP_PREVIEW_INTERVAL_MS = 1000 \/ 30/);
+    assert.match(mainSource, /now < \(drag\.nextPreviewAt \?\? 0\)/);
+    assert.match(mainSource, /drag\.nextPreviewAt = now \+ TCP_PREVIEW_INTERVAL_MS/);
+    assert.match(mainSource, /trackTcpGizmo\(drag, this\.sceneTcp\.frame, \{ force: true \}\)/);
+});
+
 test('enable submits directly without opening the safety confirmation dialog', () => {
     const enableHandler = uiSource.split('async handleEnableRos()', 2)[1]
         .split('async handleDisableRos()', 1)[0];
