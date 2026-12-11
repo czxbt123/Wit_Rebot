@@ -10,6 +10,7 @@ const mainSource = await readFile(new URL('../src/main.js', import.meta.url), 'u
 const indexSource = await readFile(new URL('../index.html', import.meta.url), 'utf8');
 const visionSource = await readFile(new URL('../src/ui/VisionUI.js', import.meta.url), 'utf8');
 const terminalSource = await readFile(new URL('../src/ui/TerminalUI.js', import.meta.url), 'utf8');
+const sceneSource = await readFile(new URL('../src/renderer/SceneManager.js', import.meta.url), 'utf8');
 
 function readyConnection() {
     const connection = new RobotConnection();
@@ -55,6 +56,14 @@ test('terminal inserts SDK demo commands for review instead of auto executing th
     assert.match(terminalSource, /fetch\('\/api\/sdk\/demos'\)/);
     assert.match(terminalSource, /type: 'input', data: command/);
     assert.doesNotMatch(terminalSource, /type: 'input', data: command \+ ['"]\\n/);
+});
+
+test('former Structure entry is an X-ray toggle and joint inset refits every pose', () => {
+    assert.match(indexSource, /id="toggle-xray-mode"/);
+    assert.match(indexSource, /data-i18n="xrayMode"/);
+    assert.match(mainSource, /sceneManager\.xrayEnabled/);
+    assert.match(sceneSource, /showCOM \|\| this\.xrayEnabled/);
+    assert.match(jointUiSource, /this\.fitPreviewCamera\(model\);/);
 });
 
 test('TCP Data and Axes are merged into one TCP Control entry with actual and target poses', () => {

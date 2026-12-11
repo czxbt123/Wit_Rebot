@@ -72,7 +72,17 @@ local_runtime = LocalRuntime(REPOSITORY)
 batch_service = BatchControlService(controller)
 camera_preview = CameraPreview(REPOSITORY)
 vision_algorithms = VisionAlgorithmControl(REPOSITORY)
-diagnostic_recording = DiagnosticRecording(REPOSITORY)
+
+
+def direct_diagnostic_snapshot() -> dict[str, Any]:
+    """Return a coherent, dependency-free snapshot for Web CSV recording."""
+    return {
+        "state": "enabled" if controller.arm_mode else "connected",
+        "motors": controller.motors() if controller.connected else [],
+    }
+
+
+diagnostic_recording = DiagnosticRecording(REPOSITORY, direct_diagnostic_snapshot)
 ros_control: RosControlSession
 teaching: TeachingPlayback
 demo_tasks: DemoTaskService

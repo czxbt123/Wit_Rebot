@@ -1668,8 +1668,8 @@
                 </div>
 
                 <div class="control-bar-section">
-                    <button class="tool-button" id="toggle-files-panel" hidden aria-hidden="true" tabindex="-1">
-                        <span data-i18n="structure">Structure</span>
+                    <button class="tool-button" id="toggle-xray-mode" aria-pressed="false">
+                        <span data-i18n="xrayMode">X-ray</span>
                     </button>
                     <!-- Model Tree entry is intentionally hidden in Motion Studio.
                     <button class="tool-button" id="toggle-model-tree">
@@ -1700,7 +1700,7 @@
                     <button type="button" data-open-tool="connection-indicator"><span aria-hidden="true">↔</span><span class="workspace-sr-only" data-i18n="robotConnection">Robot Connection</span></button>
                     <button type="button" data-open-tool="toggle-joints-panel"><span aria-hidden="true">☷</span><span class="workspace-sr-only" data-i18n="joints">Joints</span></button>
                     <button type="button" data-open-tool="toggle-tcp-control"><span aria-hidden="true">⌖</span><span class="workspace-sr-only" data-i18n="tcpControl">TCP Control</span></button>
-                    <button type="button" data-open-tool="toggle-files-panel" hidden aria-hidden="true" tabindex="-1"><span aria-hidden="true">⌘</span><span class="workspace-sr-only" data-i18n="structure">Structure</span></button>
+                    <button type="button" data-xray-toggle aria-pressed="false"><span aria-hidden="true">◫</span><span class="workspace-sr-only" data-i18n="xrayMode">X-ray</span></button>
                     <button type="button" data-open-tool="toggle-terminal"><span aria-hidden="true">&gt;_</span><span class="workspace-sr-only">终端</span></button>
                     <!-- Model Tree rail shortcut is hidden with the top-level entry.
                     <button type="button" data-open-tool="toggle-model-tree"><span aria-hidden="true">◇</span><span class="workspace-sr-only" data-i18n="modelStructure">Model Tree</span></button>
@@ -2025,7 +2025,7 @@
             </section>
 
             <!-- Structure Panel -->
-            <div id="floating-files-panel" class="floating-panel" style="display: none;">
+            <div id="floating-files-panel" class="floating-panel" style="display: none !important;" hidden aria-hidden="true">
                 <div class="floating-panel-header">
                     <span data-i18n="structure">Structure</span>
                     <button class="panel-close-btn" data-panel="floating-files-panel">×</button>

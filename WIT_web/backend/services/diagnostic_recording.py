@@ -1,17 +1,25 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 from datetime import datetime
+import math
 import os
 from pathlib import Path
-import signal
+import sys
+import time
 from typing import Any
+from collections.abc import Callable
 
 
 class DiagnosticRecording:
     """Own one ROS/witd CSV recorder and create offline PNG reports."""
 
-    def __init__(self, repository: Path):
+    def __init__(
+        self,
+        repository: Path,
+        snapshot_provider: Callable[[], dict[str, Any]] | None = None,
+    ):
         self.repository = repository
         configured_directory = os.environ.get("WIT_WEB_RECORD_DIRECTORY", "").strip()
         self.record_directory = (
@@ -19,9 +27,10 @@ class DiagnosticRecording:
             if configured_directory
             else repository / "logs" / "WIT_web"
         )
-        self.recorder = repository / "WIT_ros2/wit_ros2/Wit_Rebot_record_tracking.py"
         self.plotter = repository / "WIT_commissioning/analysis/Wit_Rebot_plot_motion_csv.py"
-        self.process: asyncio.subprocess.Process | None = None
+        self.snapshot_provider = snapshot_provider
+        self.task: asyncio.Task[None] | None = None
+        self.stop_event: asyncio.Event | None = None
         self.current_csv: Path | None = None
         self.last_csv: Path | None = None
         self.last_png: Path | None = None
@@ -29,7 +38,7 @@ class DiagnosticRecording:
         self._lock = asyncio.Lock()
 
     def status(self) -> dict[str, Any]:
-        active = self.process is not None and self.process.returncode is None
+        active = self.task is not None and not self.task.done()
         return {
             "active": active,
             "directory": str(self.record_directory),
@@ -41,61 +50,107 @@ class DiagnosticRecording:
 
     async def start(self) -> dict[str, Any]:
         async with self._lock:
-            if self.process is not None and self.process.returncode is None:
+            if self.task is not None and not self.task.done():
                 raise RuntimeError("CSV 正在记录，请先停止并保存")
-            if not self.recorder.is_file():
-                raise RuntimeError("ROS CSV 记录脚本不存在")
+            if self.snapshot_provider is None:
+                raise RuntimeError("当前 Web 没有可用的实机反馈记录源")
+            snapshot = self.snapshot_provider()
+            if not snapshot.get("motors"):
+                raise RuntimeError("请先使用普通连接连接机械臂，再开始 CSV 记录")
             self.record_directory.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             self.current_csv = self.record_directory / f"wit_web_{stamp}.csv"
             self.last_error = None
-            setups = (
-                Path("/opt/ros/humble/setup.bash"),
-                self.repository / "WIT_ros2/workspaces/common/install/setup.bash",
-                self.repository / "WIT_ros2/workspaces/Wit_Rebot_HT/install/setup.bash",
+            self.stop_event = asyncio.Event()
+            self.task = asyncio.create_task(
+                self._record_direct(self.current_csv, self.stop_event),
+                name="wit-web-csv-recorder",
             )
-            command = (
-                'source "$1" && source "$2" && source "$3" && '
-                'exec /usr/bin/python3 "$4" "$5" --rate-hz 20'
-            )
-            self.process = await asyncio.create_subprocess_exec(
-                "bash", "-c", command, "wit-web-record",
-                *(str(path) for path in setups),
-                str(self.recorder), str(self.current_csv),
-                cwd=self.repository,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
-            )
-            await asyncio.sleep(0.35)
-            if self.process.returncode is not None:
-                _, error = await self.process.communicate()
-                message = error.decode("utf-8", "replace").strip() or "CSV 记录器启动失败"
-                self.last_error = message
-                self.process = None
-                raise RuntimeError(message)
+            await asyncio.sleep(0)
             return self.status()
+
+    @staticmethod
+    def _number(value: Any) -> float:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return math.nan
+        return number if math.isfinite(number) else math.nan
+
+    async def _record_direct(self, output: Path, stop_event: asyncio.Event) -> None:
+        signals = (
+            "target_rad", "command_rad", "actual_rad",
+            "target_velocity_rad_s", "actual_velocity_rad_s",
+            "feedback_age_ms", "torque_nm",
+        )
+        header = ["elapsed_s", "stamp_s", "state", "rpc_ms", *(
+            f"j{axis}_{signal}" for axis in range(1, 8) for signal in signals
+        )]
+        started = time.monotonic()
+        rows = 0
+        try:
+            with output.open("x", newline="", encoding="utf-8") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(header)
+                while not stop_event.is_set():
+                    sample_started = time.monotonic()
+                    snapshot = self.snapshot_provider() if self.snapshot_provider else {}
+                    motors = {
+                        int(item.get("motor_id", 0)): item
+                        for item in snapshot.get("motors", [])
+                    }
+                    if motors:
+                        now = time.time()
+                        row: list[Any] = [
+                            time.monotonic() - started,
+                            now,
+                            snapshot.get("state", "witd"),
+                            (time.monotonic() - sample_started) * 1000.0,
+                        ]
+                        for axis in range(1, 8):
+                            motor = motors.get(axis, {})
+                            target = self._number(motor.get("target_position"))
+                            actual = self._number(motor.get("position"))
+                            row.extend((
+                                target,
+                                target,
+                                actual,
+                                self._number(motor.get("target_velocity")),
+                                self._number(motor.get("velocity")),
+                                self._number(motor.get("feedback_age_ms")),
+                                self._number(motor.get("torque")),
+                            ))
+                        writer.writerow(row)
+                        rows += 1
+                        if rows == 1 or rows % 20 == 0:
+                            stream.flush()
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=0.05)
+                    except asyncio.TimeoutError:
+                        pass
+                stream.flush()
+        except Exception as exc:
+            self.last_error = str(exc)
+            raise
 
     async def stop(self) -> dict[str, Any]:
         async with self._lock:
-            process = self.process
-            if process is None or process.returncode is not None:
-                self.process = None
+            task = self.task
+            if task is None:
                 return self.status()
+            if self.stop_event is not None:
+                self.stop_event.set()
             try:
-                os.killpg(process.pid, signal.SIGINT)
-                stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=8.0)
+                await asyncio.wait_for(task, timeout=2.0)
             except asyncio.TimeoutError:
-                process.terminate()
-                stdout, stderr = await process.communicate()
-            self.process = None
-            if process.returncode not in (0, 130, -signal.SIGINT):
-                self.last_error = (
-                    stderr.decode("utf-8", "replace").strip()
-                    or stdout.decode("utf-8", "replace").strip()
-                    or f"CSV 记录器异常退出：{process.returncode}"
-                )
-                raise RuntimeError(self.last_error)
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            except Exception as exc:
+                self.last_error = str(exc)
+                raise RuntimeError(self.last_error) from exc
+            finally:
+                self.task = None
+                self.stop_event = None
             if self.current_csv and self.current_csv.is_file():
                 self.last_csv = self.current_csv
             self.current_csv = None
@@ -113,14 +168,14 @@ class DiagnosticRecording:
         return path
 
     async def plot(self, csv_name: str | None = None) -> dict[str, Any]:
-        if self.process is not None and self.process.returncode is None:
+        if self.task is not None and not self.task.done():
             raise RuntimeError("请先停止记录并保存 CSV，再生成分析图")
         source = self.resolve(csv_name, ".csv") if csv_name else self.last_csv
         if source is None or not source.is_file():
             raise FileNotFoundError("还没有可分析的 CSV 记录")
         output = source.with_name(f"{source.stem}_motion.png")
         process = await asyncio.create_subprocess_exec(
-            "/usr/bin/python3", str(self.plotter), str(source),
+            sys.executable, str(self.plotter), str(source),
             "--output", str(output), "--joint-unit", "rad",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -144,7 +199,7 @@ class DiagnosticRecording:
         }
 
     async def shutdown(self) -> None:
-        if self.process is not None and self.process.returncode is None:
+        if self.task is not None and not self.task.done():
             try:
                 await self.stop()
             except RuntimeError:

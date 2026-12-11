@@ -1263,6 +1263,23 @@ class DigitalTwinApp {
             this.exitPartObservation();
         }, true);
 
+        const xrayButtons = [
+            document.getElementById('toggle-xray-mode'),
+            ...document.querySelectorAll('[data-xray-toggle]'),
+        ].filter(Boolean);
+        const setXray = (enabled) => {
+            this.sceneManager.xrayEnabled = Boolean(enabled);
+            for (const button of xrayButtons) {
+                button.classList.toggle('active', Boolean(enabled));
+                button.setAttribute('aria-pressed', String(Boolean(enabled)));
+            }
+            this.sceneManager.updateVisualTransparency();
+            this.sceneManager.redraw();
+        };
+        for (const button of xrayButtons) {
+            button.addEventListener('click', () => setXray(!this.sceneManager.xrayEnabled));
+        }
+
         for (const button of document.querySelectorAll('[data-open-tool]')) {
             const tool = document.getElementById(button.dataset.openTool);
             const sync = () => {

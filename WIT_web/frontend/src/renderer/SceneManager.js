@@ -110,6 +110,7 @@ export class SceneManager {
         this.partPreview = null;
         this.fileSelectedLink = null;
         this.ignoreLimits = false;
+        this.xrayEnabled = false;
 
         // Drag controls
         this.dragControls = null;
@@ -996,7 +997,7 @@ export class SceneManager {
         const isSingleMesh = !this.currentModel || !this.currentModel.joints || this.currentModel.joints.size === 0;
 
         this.visualizationManager.updateVisualTransparency(
-            this.inertialVisualization.showCOM,
+            this.inertialVisualization.showCOM || this.xrayEnabled,
             this.axesManager.showAxesEnabled && (isSingleMesh || (
                 Boolean(this.axesManager.selectedLinkAxes) && !this.isTcpAxis?.(this.currentModel.links?.get('tcp_link')?.threeObject)
             )),

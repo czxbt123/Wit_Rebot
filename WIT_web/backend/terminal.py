@@ -9,12 +9,16 @@ from pathlib import Path
 import pty
 import signal
 import struct
+import sys
 import termios
 from urllib.parse import urlsplit
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-PROJECT_PYTHON_BIN = REPOSITORY_ROOT / "miniforge3" / "envs" / "wit-rebot" / "bin"
+# Use the exact interpreter that runs Motion Studio.  The installer creates
+# WIT_web/.venv, whereas a user's interactive .bashrc may automatically select
+# Conda ``base`` and hide that environment again.
+PROJECT_PYTHON_BIN = Path(sys.executable).absolute().parent
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -69,9 +73,18 @@ class TerminalSession:
                 "TERM": "xterm-256color",
                 "COLORTERM": "truecolor",
                 "PWD": str(self.cwd),
+                "VIRTUAL_ENV": str(PROJECT_PYTHON_BIN.parent),
+                "PS1": "(wit-rebot-web) \\u@\\h:\\w\\$ ",
             })
             environment.update(self.extra_environment)
-            os.execvpe("/bin/bash", ["/bin/bash", "-i"], environment)
+            # Do not source ~/.bashrc here: Conda's automatic ``base`` hook
+            # would overwrite PATH and make repository demos miss PyYAML and
+            # the SDK packages installed by Wit_Rebot_setup_ubuntu.sh.
+            os.execvpe(
+                "/bin/bash",
+                ["/bin/bash", "--noprofile", "--norc", "-i"],
+                environment,
+            )
         self.pid = pid
         self.master_fd = master_fd
         self.resize(columns, rows)

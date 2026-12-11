@@ -1031,7 +1031,6 @@ export class JointControlsUI {
         this.previewModelSource = sourceModel;
         this.previewScene.add(previewRoot);
         this.fitPreviewCamera(this.previewModel);
-        this.previewCameraLocked = true;
         return this.previewModel;
     }
 
@@ -1094,21 +1093,30 @@ export class JointControlsUI {
                 this.applyJointToModel(model, name, value, true);
             }
         });
+        // The arm's world-space bounds change substantially across poses.
+        // Re-fit after every staged update so the inset never crops a link.
+        this.fitPreviewCamera(model);
     }
 
     fitPreviewCamera(model) {
         const object3d = model?.previewRoot || model?.threeObject;
-        if (!this.previewCamera || !object3d || this.previewCameraLocked) return;
+        if (!this.previewCamera || !object3d) return;
 
         object3d.updateMatrixWorld(true);
         const bbox = new THREE.Box3().setFromObject(object3d);
         if (bbox.isEmpty()) return;
 
-        const size = bbox.getSize(new THREE.Vector3());
-        const maxDim = Math.max(size.x, size.y, size.z, 0.1);
-        const lookAt = this.getBaseTowardLink1Focus(model, bbox, size);
-
-        const distance = maxDim * 1.5;
+        const sphere = bbox.getBoundingSphere(new THREE.Sphere());
+        const lookAt = sphere.center;
+        const verticalFov = THREE.MathUtils.degToRad(this.previewCamera.fov);
+        const horizontalFov = 2 * Math.atan(
+            Math.tan(verticalFov / 2) * this.previewCamera.aspect
+        );
+        const limitingFov = Math.min(verticalFov, horizontalFov);
+        const distance = Math.max(
+            0.25,
+            sphere.radius / Math.max(Math.sin(limitingFov / 2), 0.1) * 1.12,
+        );
         const direction = new THREE.Vector3(1.35, 1.0, 1.2).normalize();
 
         this.previewCamera.position.copy(lookAt).add(direction.multiplyScalar(distance));
