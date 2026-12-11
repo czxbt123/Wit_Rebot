@@ -72,6 +72,7 @@ test('Vision panel uses the configured URDF camera and keeps preview independent
         assert.match(indexSource, new RegExp(`id="${id}"`));
     }
     assert.doesNotMatch(indexSource, /id="vision-camera-image"[^>]+src=/);
+    assert.match(indexSource, /id="vision-model-toggle"[^>]*checked/);
     assert.doesNotMatch(visionSource, /fetch\('\/api\/vision\/model\/camera\.stl'/);
     assert.match(visionSource, /camera_link/);
     assert.match(visionSource, /frame\.visible = visible/);
