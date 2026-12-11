@@ -415,9 +415,41 @@
         .joints-panel-controls {
             display: flex;
             align-items: center;
-            gap: 8px;
             margin-left: auto;
             margin-right: 32px;
+        }
+
+        .joint-zero-actions {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(82px, 1fr));
+            gap: 6px;
+            margin-bottom: 10px;
+        }
+
+        .joint-zero-actions button {
+            min-width: 0;
+            min-height: 30px;
+            padding: 5px 8px;
+            border: 1px solid var(--glass-border);
+            border-radius: 6px;
+            background: rgba(255, 255, 255, 0.06);
+            color: var(--text-secondary);
+            font-size: 11px;
+            font-weight: 500;
+            line-height: 1.2;
+            white-space: nowrap;
+            cursor: pointer;
+        }
+
+        .joint-zero-actions button:hover:not(:disabled) {
+            border-color: rgba(255, 255, 255, 0.2);
+            background: rgba(255, 255, 255, 0.12);
+            color: var(--text-primary);
+        }
+
+        .joint-zero-actions button:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
         }
 
         #unit-toggle {
@@ -487,25 +519,6 @@
             color: var(--text-tertiary);
             font-size: 12px;
             pointer-events: none;
-        }
-
-        #reset-joints-btn {
-            width: auto !important;
-            padding: 4px 12px !important;
-            font-size: 11px;
-            font-weight: 500;
-            background: rgba(255, 255, 255, 0.06);
-            color: var(--text-secondary);
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            border-radius: 6px;
-            cursor: pointer;
-            transition: all 0.2s;
-        }
-
-        #reset-joints-btn:hover {
-            background: rgba(255, 255, 255, 0.12);
-            color: var(--text-primary);
-            border-color: rgba(255, 255, 255, 0.2);
         }
 
         .floating-panel-content {
@@ -1719,13 +1732,15 @@
                             <button id="unit-rad" class="active" data-unit="rad" data-i18n="radian">rad</button>
                             <button id="unit-deg" data-unit="deg" data-i18n="degree">deg</button>
                         </div>
-                        <button id="reset-joints-btn" data-i18n="resetPreview">Reset preview</button>
-                        <button id="home-joints-btn" data-i18n="homePosition" disabled>Home</button>
-                        <button id="set-zero-btn" data-i18n="setMotorZero" disabled>Set zero</button>
                     </div>
                     <button class="panel-close-btn" data-panel="floating-joints-panel">×</button>
                 </div>
                 <div class="floating-panel-content">
+                    <div class="joint-zero-actions" role="group" aria-label="Joint zero controls / 关节零位操作">
+                        <button id="reset-joints-btn" data-i18n="resetPreview">Reset preview</button>
+                        <button id="home-joints-btn" data-i18n="homePosition" disabled>Home</button>
+                        <button id="set-zero-btn" data-i18n="setMotorZero" disabled>Set zero</button>
+                    </div>
                     <div id="joint-frame-dock">
                     <div id="scene-joint-controls" hidden>
                         <div id="scene-joint-readout"></div>
