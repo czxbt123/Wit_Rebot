@@ -988,9 +988,11 @@ export class SceneManager {
     // ==================== Visual Transparency Update ====================
 
     /**
-     * Update visual model transparency
-     * When COM, axes, or joint axes enabled, set model to semi-transparent
-     * Note: Only affects robot models with joints, not single meshes
+     * Update visual model transparency.
+     * Selecting a joint/TCP axis must never change the whole robot material:
+     * it made an ordinary TCP click look like X-ray mode and the material
+     * could remain translucent after the selection changed.  Transparency is
+     * now controlled only by the explicit COM/X-ray tools.
      */
     updateVisualTransparency() {
         // Check if single mesh model (no joints)
@@ -998,9 +1000,7 @@ export class SceneManager {
 
         this.visualizationManager.updateVisualTransparency(
             this.inertialVisualization.showCOM || this.xrayEnabled,
-            this.axesManager.showAxesEnabled && (isSingleMesh || (
-                Boolean(this.axesManager.selectedLinkAxes) && !this.isTcpAxis?.(this.currentModel.links?.get('tcp_link')?.threeObject)
-            )),
+            false,
             false,
             isSingleMesh
         );

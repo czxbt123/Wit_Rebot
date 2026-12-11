@@ -199,6 +199,23 @@ class WitRebotClient:
         values = " ".join(f"{value:.12g}" for value in (*q, *limits))
         self.request(f"MOVE_ARM_POSVEL {values}")
 
+    def move_joints_mit(
+        self,
+        positions: Iterable[float],
+        kp: Iterable[float],
+        kd: Iterable[float],
+    ) -> None:
+        """Latch one synchronized J1..J6 MIT target."""
+        q = tuple(float(value) for value in positions)
+        gains_kp = tuple(float(value) for value in kp)
+        gains_kd = tuple(float(value) for value in kd)
+        if len(q) != 6 or len(gains_kp) != 6 or len(gains_kd) != 6:
+            raise ValueError("positions, kp and kd must each contain J1..J6")
+        values = " ".join(
+            f"{value:.12g}" for value in (*q, *gains_kp, *gains_kd)
+        )
+        self.request(f"MOVE_ARM_MIT {values}")
+
     def start_gravity(
         self, mode: str = "damped", joints: Iterable[int] = range(1, 7),
         *, record_csv: bool = False,

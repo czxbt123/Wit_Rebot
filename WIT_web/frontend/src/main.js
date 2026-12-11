@@ -338,6 +338,13 @@ class DigitalTwinApp {
         if (!this.pendingRobotState || !this.isConnectedMode || !this.robotConnection.isConnected()) return;
         const state = this.pendingRobotState;
         this.pendingRobotState = null;
+        // A TCP preview owns the model only while an unsent arm target still
+        // exists.  Once Send succeeds (or the preview is cleared), immediately
+        // resume rendering measured feedback; otherwise the robot can appear
+        // frozen and teaching no longer looks like live hardware following.
+        if (this.tcpTargetPreviewActive && !this.jointControlsUI.hasPendingArmTargets()) {
+            this.tcpTargetPreviewActive = false;
+        }
         this.robotStatusLog.sampleHardware(this.robotConnection.motors);
         if (this.currentModel) this.jointControlsUI.updateFromRobotState(state, {
             updateModel: !this.robotConnection.isRosMirrorEnabled() && !this.tcpTargetPreviewActive,

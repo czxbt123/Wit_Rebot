@@ -721,6 +721,48 @@ std::string WitdService::dispatch(
     }
     return "{\"ok\":true}";
   }
+  if (method == "MOVE_ARM_MIT") {
+    ensureNoDemoTask("arm motion");
+    claimControl(client_id);
+    // Keep all six MIT set-points in one RPC request.  Apart from avoiding
+    // six Web/HTTP round trips, this preserves the currently latched command
+    // until the complete next arm target has been validated.
+    if (args.size() != 19) {
+      throw std::invalid_argument(
+          "MOVE_ARM_MIT q1 q2 q3 q4 q5 q6 kp1 kp2 kp3 kp4 kp5 kp6 kd1 kd2 kd3 kd4 kd5 kd6");
+    }
+    const auto active = runtime_.activeMotorIds();
+    std::vector<wit::core::JointCommand> commands(6);
+    for (std::size_t index = 0; index < 6; ++index) {
+      const auto motor_id = static_cast<std::uint8_t>(index + 1);
+      auto& session = sessions_.at(motor_id);
+      if (session.mode != "mit") {
+        throw std::logic_error("arm motor is not prepared for MIT");
+      }
+      if (std::find(active.begin(), active.end(), motor_id) == active.end()) {
+        throw std::logic_error("arm motor is not active");
+      }
+      auto& command = commands[index];
+      command.motor_id = motor_id;
+      command.mode = wit::core::ControlMode::mit;
+      command.position = number(args[index + 1]);
+      command.velocity = 0.0;
+      command.kp = number(args[index + 7]);
+      command.kd = number(args[index + 13]);
+      command.torque_ff = 0.0;
+      if (command.position < session.software_min ||
+          command.position > session.software_max) {
+        throw std::invalid_argument("MIT arm command exceeds software limits");
+      }
+    }
+    for (std::size_t index = 0; index < commands.size(); ++index) {
+      const auto motor_id = static_cast<std::uint8_t>(index + 1);
+      runtime_.sendMit(motor_id, commands[index], profile(motor_id).wire_limits);
+      sessions_.at(motor_id).target_position = commands[index].position;
+    }
+    runtime_.heartbeat();
+    return "{\"ok\":true}";
+  }
   if (method == "SCAN") {
     if (args.size() != 4) throw std::invalid_argument("SCAN start end timeout_ms");
     if (runtime_.state() != RuntimeState::ready) throw std::logic_error("scan requires all motors disabled");

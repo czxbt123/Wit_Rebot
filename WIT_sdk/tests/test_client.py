@@ -51,10 +51,16 @@ def test_state_and_motion_use_wit_rpc_without_ros(endpoint):
         assert robot.state().motor(1)["position"] == 0.1
         robot.enable_hold(0.3, safety_confirmed=True)
         robot.move_joints_posvel([0, 0.1, 0.2, 0.3, 0.4, 0.5], 0.4)
+        robot.move_joints_mit(
+            [0, 0.1, 0.2, 0.3, 0.4, 0.5],
+            [1, 2, 3, 4, 5, 6],
+            [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        )
         assert robot.grasp()["success"] is True
     assert commands[0] == "HELLO"
     assert "HOLD 0.3" in commands
     assert any(command.startswith("MOVE_ARM_POSVEL ") for command in commands)
+    assert any(command.startswith("MOVE_ARM_MIT ") for command in commands)
 
 
 def test_enabling_requires_explicit_safety_confirmation(endpoint):

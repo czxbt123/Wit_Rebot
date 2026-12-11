@@ -307,6 +307,36 @@ class WitdClientController:
         self._motors[int(motor_id)] = motor
         return {"motor": motor, "arbitration_id": None}
 
+    def move_arm(
+        self,
+        positions: list[float],
+        *,
+        mode: str,
+        velocity_limit: float,
+        kp: list[float] | None = None,
+        kd: list[float] | None = None,
+    ) -> dict:
+        """Send one validated J1..J6 target through a single witd RPC."""
+        q = [float(value) for value in positions]
+        if len(q) != 6:
+            raise ValueError("整臂目标必须包含 J1～J6")
+        if mode == "pos_vel":
+            limits = [float(velocity_limit)] * 6
+            values = " ".join(f"{value:.12g}" for value in (*q, *limits))
+            self._rpc(f"MOVE_ARM_POSVEL {values}")
+        elif mode == "mit":
+            gains_kp = [float(value) for value in (kp or [])]
+            gains_kd = [float(value) for value in (kd or [])]
+            if len(gains_kp) != 6 or len(gains_kd) != 6:
+                raise ValueError("MIT 整臂目标需要 J1～J6 的 Kp/Kd")
+            values = " ".join(
+                f"{value:.12g}" for value in (*q, *gains_kp, *gains_kd)
+            )
+            self._rpc(f"MOVE_ARM_MIT {values}")
+        else:
+            raise ValueError("整臂控制模式必须是 POS_VEL 或 MIT")
+        return {"ok": True, "mode": mode, "positions": q}
+
     def set_software_limits(self, motor_id: int, minimum: float, maximum: float) -> dict:
         response = self._rpc(f"LIMIT {int(motor_id)} {float(minimum):.12g} {float(maximum):.12g}")
         motor = self._normalise_motor(response["motor"])

@@ -200,6 +200,22 @@ class MoveBody(BaseModel):
     safety_confirmed: bool = False
 
 
+class ArmMoveBody(BaseModel):
+    mode: str
+    positions: list[float] = Field(min_length=6, max_length=6)
+    velocity_limit: float = Field(0.5, gt=0.0, le=3.0)
+    kp: list[float] | None = Field(None, min_length=6, max_length=6)
+    kd: list[float] | None = Field(None, min_length=6, max_length=6)
+    safety_confirmed: bool = False
+
+    @field_validator("mode")
+    @classmethod
+    def validate_arm_mode(cls, value: str) -> str:
+        if value not in {"pos_vel", "mit"}:
+            raise ValueError("mode must be pos_vel or mit")
+        return value
+
+
 class LimitsBody(BaseModel):
     minimum: float
     maximum: float
@@ -1202,6 +1218,24 @@ async def move(motor_id: int, body: MoveBody) -> dict:
     try:
         result = await asyncio.to_thread(controller.move, motor_id, body.mode, body.model_dump())
         return {"ok": True, **result}
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/arm/move")
+async def move_arm(body: ArmMoveBody) -> dict:
+    if not body.safety_confirmed:
+        raise HTTPException(400, "请先确认机械结构、限位和急停均已准备")
+    try:
+        async with motion_request_lock:
+            return await asyncio.to_thread(
+                controller.move_arm,
+                body.positions,
+                mode=body.mode,
+                velocity_limit=body.velocity_limit,
+                kp=body.kp,
+                kd=body.kd,
+            )
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc
 

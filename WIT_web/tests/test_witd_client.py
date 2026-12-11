@@ -80,6 +80,13 @@ def test_client_preserves_web_controller_surface_over_rpc():
         result = controller.move(4, "pos_vel", {"position": 0.2, "velocity_limit": 0.1})
         assert result["motor"]["position"] == 0.2
         assert any(command.startswith("MOVE 4 pos_vel") for command in server.commands)
+        controller.move_arm([0, 0.1, 0.2, 0.3, 0.4, 0.5], mode="pos_vel", velocity_limit=0.7)
+        assert "MOVE_ARM_POSVEL 0 0.1 0.2 0.3 0.4 0.5 0.7 0.7 0.7 0.7 0.7 0.7" in server.commands
+        controller.move_arm(
+            [0, 0.1, 0.2, 0.3, 0.4, 0.5], mode="mit", velocity_limit=0.7,
+            kp=[1, 2, 3, 4, 5, 6], kd=[0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        )
+        assert any(command.startswith("MOVE_ARM_MIT 0 0.1 0.2 0.3 0.4 0.5 1 2 3 4 5 6") for command in server.commands)
         response = controller.safe_exit("home", 0.15)
         assert response["ok"]
         assert "EXIT home 0.15" in server.commands

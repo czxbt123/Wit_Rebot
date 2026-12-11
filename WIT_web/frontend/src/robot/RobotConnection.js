@@ -759,17 +759,42 @@ export class RobotConnection {
             data.positions.slice(0, 6).forEach((position, index) => { selected[index] = position; });
         }
         Object.assign(selected, data.joint_positions || {});
-        const commands = [];
+        const armEntries = [];
         for (const [indexText, position] of Object.entries(selected)) {
             const index = Number(indexText);
             if (Number.isInteger(index) && index >= 0 && index < 6) {
-                commands.push(this.moveMotor(index + 1, Number(position), velocity));
+                armEntries.push([index, Number(position)]);
             }
         }
-        if (data.gripper != null) {
-            commands.push(this.moveMotor(7, Number(data.gripper), velocity));
+        if (armEntries.length) {
+            if (!this.canSendMotion()) throw new Error('请先点击“使能并保持”并等待 J1～J6 完整反馈');
+            const measured = [1, 2, 3, 4, 5, 6].map((id) =>
+                Number(this.motors.get(id)?.position));
+            if (!Array.isArray(measured) || measured.length < 6 ||
+                !measured.slice(0, 6).every(Number.isFinite)) {
+                throw new Error('缺少完整 J1～J6 实测反馈，不能生成连续整臂目标');
+            }
+            // Every command starts from the latest measured arm state and is
+            // delivered as one J1..J6 request.  Unedited joints keep their
+            // measured values instead of receiving six independent HTTP/RPC
+            // commands at different times.
+            const positions = measured.slice(0, 6);
+            for (const [index, position] of armEntries) positions[index] = position;
+            const mode = this.directMotorMode;
+            const gains = this.robotConfig?.mit_gains || {};
+            const payload = {
+                mode, positions, velocity_limit: Math.max(0.01, Math.min(3, velocity)),
+                safety_confirmed: true,
+            };
+            if (mode === 'mit') {
+                payload.kp = Array.from({ length: 6 }, (_, index) => Number(gains.kp?.[index] ?? 2.0));
+                payload.kd = Array.from({ length: 6 }, (_, index) => Number(gains.kd?.[index] ?? 1.0));
+            }
+            await this.request('/api/arm/move', {
+                method: 'POST', body: JSON.stringify(payload),
+            });
         }
-        await Promise.all(commands);
+        if (data.gripper != null) await this.moveMotor(7, Number(data.gripper), velocity);
         return { ok: true };
     }
 

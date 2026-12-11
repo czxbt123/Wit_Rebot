@@ -156,9 +156,8 @@ test('Send Position sends edits only despite feedback drift, including repeated 
     }
 });
 
-test('arm targets are sent to the selected WIT motors', async () => {
-    const connection = new RobotConnection();
-    connection.motors.set(2, { motor_id: 2, enabled_hint: true, control_mode: 'pos_vel' });
+test('arm targets are merged with measured feedback and sent as one WITD arm command', async () => {
+    const connection = readyDirectConnection();
     const requests = [];
     connection.request = async (path, options) => {
         requests.push({ path, payload: JSON.parse(options.body) });
@@ -168,12 +167,36 @@ test('arm targets are sent to the selected WIT motors', async () => {
     await connection.moveSelected({ joint_positions: { 1: 0.5 }, velocity: 0.3 });
 
     assert.deepEqual(requests, [{
-        path: '/api/motors/2/move',
+        path: '/api/arm/move',
         payload: {
-            mode: 'pos_vel', position: 0.5, velocity_limit: 0.3,
-            velocity: 0, kp: 0, kd: 0, torque: 0, safety_confirmed: true,
+            mode: 'pos_vel', positions: [0.01, 0.5, 0.03, 0.04, 0.05, 0.06],
+            velocity_limit: 0.3, safety_confirmed: true,
         },
     }]);
+});
+
+test('MIT arm targets also use one synchronized request with six tuned gains', async () => {
+    const connection = readyDirectConnection();
+    connection.directMotorMode = 'mit';
+    connection.robotConfig = { mit_gains: {
+        kp: [1, 2, 3, 4, 5, 6], kd: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+    } };
+    for (const motor of connection.motors.values()) motor.control_mode = 'mit';
+    const requests = [];
+    connection.request = async (path, options) => {
+        requests.push({ path, payload: JSON.parse(options.body) });
+        return { ok: true };
+    };
+
+    await connection.moveSelected({ joint_positions: { 3: -0.4 }, velocity: 1.0 });
+
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].path, '/api/arm/move');
+    assert.deepEqual(requests[0].payload, {
+        mode: 'mit', positions: [0.01, 0.02, 0.03, -0.4, 0.05, 0.06],
+        velocity_limit: 1.0, safety_confirmed: true,
+        kp: [1, 2, 3, 4, 5, 6], kd: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+    });
 });
 
 test('rad/deg conversion also applies to the gripper motor value', () => {
