@@ -37,8 +37,9 @@ const TCP_PREVIEW_RETRY_BUDGET_MS = 8;
 const TCP_PREVIEW_MIN_STEP_SCALE = 1 / 32;
 // IK and swept-mesh collision checks run on the browser main thread.  Running
 // them at the display refresh rate starves pointer and render events on large
-// meshes.  Keep accepting the newest pointer pose, but solve at a stable 30 Hz.
-const TCP_PREVIEW_INTERVAL_MS = 1000 / 30;
+// meshes. Keep accepting only the newest pointer pose, but solve at 100 Hz so
+// TCP dragging remains responsive without accumulating stale pointer events.
+const TCP_PREVIEW_INTERVAL_MS = 1000 / 100;
 const ARM_JOINTS = Array.from({ length: 6 }, (_, index) => `joint${index + 1}`);
 const ARM_JOINT_NAMES = new Set(ARM_JOINTS);
 
