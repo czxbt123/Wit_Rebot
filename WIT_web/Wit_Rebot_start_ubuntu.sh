@@ -17,7 +17,9 @@ if [[ ! -x "${VENV_DIR}/bin/python" ]]; then
 fi
 
 PYTHON="${VENV_DIR}/bin/python"
-if ! "${PYTHON}" -c 'import fastapi, uvicorn, yaml' >/dev/null 2>&1; then
+if ! "${PYTHON}" -c \
+    'import fastapi, uvicorn, yaml, xacro, wit_core, wit_rebot_sdk' \
+    >/dev/null 2>&1; then
     log "项目依赖不完整，开始修复……"
     "${PROJECT_DIR}/Wit_Rebot_setup_ubuntu.sh"
 fi
