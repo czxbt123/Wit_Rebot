@@ -9,7 +9,8 @@ const jointUiSource = await readFile(new URL('../src/ui/JointControlsUI.js', imp
 const mainSource = await readFile(new URL('../src/main.js', import.meta.url), 'utf8');
 const indexSource = await readFile(new URL('../index.html', import.meta.url), 'utf8');
 const visionSource = await readFile(new URL('../src/ui/VisionUI.js', import.meta.url), 'utf8');
-const terminalSource = await readFile(new URL('../src/ui/TerminalUI.js', import.meta.url), 'utf8');
+const sdkSource = await readFile(new URL('../src/ui/SdkUI.js', import.meta.url), 'utf8');
+const teachingSource = await readFile(new URL('../src/ui/TeachingUI.js', import.meta.url), 'utf8');
 const sceneSource = await readFile(new URL('../src/renderer/SceneManager.js', import.meta.url), 'utf8');
 
 function readyConnection() {
@@ -60,12 +61,22 @@ test('connection panel supports floating resize and left/right docking', () => {
     );
 });
 
-test('terminal inserts SDK demo commands for review instead of auto executing them', () => {
-    assert.match(indexSource, /id="terminal-demo-command"/);
-    assert.match(indexSource, /id="terminal-insert-command"/);
-    assert.match(terminalSource, /fetch\('\/api\/sdk\/demos'\)/);
-    assert.match(terminalSource, /type: 'input', data: command/);
-    assert.doesNotMatch(terminalSource, /type: 'input', data: command \+ ['"]\\n/);
+test('managed SDK panel uses the active robot connection without a shell', () => {
+    assert.match(indexSource, /id="toggle-sdk"/);
+    assert.match(indexSource, /id="floating-sdk-panel"/);
+    assert.match(sdkSource, /\/api\/sdk\/gravity\/start/);
+    assert.match(sdkSource, /\/api\/sdk\/gravity\/stop/);
+    assert.doesNotMatch(indexSource, /floating-terminal|terminal-container/);
+    assert.doesNotMatch(mainSource, /TerminalUI/);
+});
+
+test('teaching explicitly records simulation targets or measured feedback', () => {
+    assert.match(indexSource, /id="teaching-record-source"/);
+    assert.match(indexSource, /value="target"/);
+    assert.match(indexSource, /value="measured"/);
+    assert.match(teachingSource, /this\.targetProvider\?\.\(\)/);
+    assert.match(teachingSource, /this\.connection\.rosStatus\?\.measured_positions/);
+    assert.match(jointUiSource, /getTeachingTargetPositions/);
 });
 
 test('former Structure entry is an X-ray toggle and joint inset refits every pose', () => {
@@ -103,14 +114,14 @@ test('Vision panel uses the configured URDF camera and keeps preview independent
     assert.match(indexSource, /id="toggle-vision"[\s\S]*?data-i18n="visual"/);
 });
 
-test('Vision panel omits algorithm launch controls in favor of the Web terminal', () => {
+test('Vision panel omits unmanaged algorithm launch controls and keeps SDK Apps separate', () => {
     for (const id of ['vision-algorithm-mode', 'vision-target-class', 'vision-extra-classes',
         'vision-algorithm-start', 'vision-algorithm-stop', 'vision-algorithm-status']) {
         assert.doesNotMatch(indexSource, new RegExp(`id="${id}"`));
     }
     assert.doesNotMatch(indexSource, /visionAlgorithmControl|Algorithm control|算法控制/);
     assert.doesNotMatch(visionSource, /\/api\/vision\/algorithm\//);
-    assert.match(indexSource, /id="toggle-terminal"/);
+    assert.match(indexSource, /id="toggle-sdk"/);
     assert.match(indexSource, /id="vision-camera-image"/);
 });
 

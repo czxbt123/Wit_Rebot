@@ -21,7 +21,7 @@ import { ConnectionUI } from './ui/ConnectionUI.js';
 import { RobotStatusLog } from './ui/RobotStatusLog.js';
 import { VisionUI } from './ui/VisionUI.js';
 import { TeachingUI } from './ui/TeachingUI.js';
-import { TerminalUI } from './ui/TerminalUI.js';
+import { SdkUI } from './ui/SdkUI.js';
 import { RosMirrorFeedback } from './robot/RosMirrorFeedback.js';
 import { findParentJoint } from './utils/JointDragControls.js';
 
@@ -82,7 +82,7 @@ class DigitalTwinApp {
         this.connectionUI = null;
         this.visionUI = null;
         this.teachingUI = null;
-        this.terminalUI = null;
+        this.sdkUI = null;
         this.robotConfig = null;
         this.isConnectedMode = false;
         this.pendingRobotState = null;
@@ -219,8 +219,13 @@ class DigitalTwinApp {
             this.connectionUI = new ConnectionUI(this.robotConnection, this.panelManager);
             this.connectionUI.onError = (message) => this.robotStatusLog.add('robotLogError', message);
             this.connectionUI.createUI();
-            this.teachingUI = new TeachingUI(this.robotConnection, this.panelManager);
-            this.terminalUI = new TerminalUI(this.panelManager, this.robotConnection);
+            this.sdkUI = new SdkUI(this.panelManager, this.robotConnection);
+            this.teachingUI = new TeachingUI(
+                this.robotConnection,
+                this.panelManager,
+                () => this.jointControlsUI.getTeachingTargetPositions(this.currentModel),
+                this.sdkUI,
+            );
             this.setupWorkspaceControls();
 
             this.connectionUI.onModeChanged = (mode) => {
@@ -296,7 +301,7 @@ class DigitalTwinApp {
             this.isConnectedMode = true;
             this.requestFrame();
             this.endEffectorOffset = config.end_effector_offset || 0;
-            this.terminalUI?.syncRosSession();
+            this.sdkUI?.updateConnection();
 
             // Enable connected mode in joint controls
             this.jointControlsUI.setConnectedMode(true);
@@ -321,7 +326,7 @@ class DigitalTwinApp {
             this.tcpFeedbackProbes?.clear();
             this.stopTcpLiveFollow(true);
             this.teachingUI?.updateConnection();
-            this.terminalUI?.syncRosSession();
+            this.sdkUI?.updateConnection();
 
             // Disable connected mode
             this.jointControlsUI.setConnectedMode(false);
@@ -1225,22 +1230,6 @@ class DigitalTwinApp {
                 value => grid.style.setProperty(splitter.dataset.panelSize, `${Math.max(0, value * direction)}px`), false);
         }
 
-        const bottomDock = document.getElementById('workspace-bottom');
-        const bottomSplitter = bottomDock?.querySelector('.workspace-bottom-splitter');
-        if (bottomDock && bottomSplitter) {
-            this.bindWorkspaceSplitter(
-                bottomSplitter,
-                () => -bottomDock.getBoundingClientRect().height,
-                value => {
-                    const minimum = 160;
-                    const maximum = Math.max(minimum, grid.clientHeight - 160);
-                    const height = THREE.MathUtils.clamp(-value, minimum, maximum);
-                    grid.style.setProperty('--terminal-dock-size', `${height}px`);
-                },
-                true,
-            );
-        }
-
         const sidebars = [...grid.querySelectorAll('[data-panel-dock]')];
         let previous = [];
         const update = () => {
@@ -1282,7 +1271,7 @@ class DigitalTwinApp {
         const observer = new MutationObserver(update);
         for (const sidebar of sidebars) observer.observe(sidebar, { childList: true });
         for (const id of ['floating-joints-panel', 'floating-files-panel', 'floating-connection-panel',
-            'robot-log-panel', 'floating-fk-panel', 'floating-terminal-panel']) {
+            'robot-log-panel', 'floating-fk-panel', 'floating-sdk-panel']) {
             const panel = document.getElementById(id);
             if (panel) observer.observe(panel, { attributes: true, attributeFilter: ['class'] });
         }

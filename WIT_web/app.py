@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import codecs
 import json
 import logging
 from pathlib import Path
@@ -53,7 +52,6 @@ from backend.services.active_robot_model import (
     selected_camera_mesh,
     update_accessory_configuration,
 )
-from backend.terminal import TerminalRegistry, same_loopback_origin
 from wit_rebot_sdk import LocalRuntime
 
 
@@ -114,7 +112,6 @@ diagnostic_recording = DiagnosticRecording(REPOSITORY, direct_diagnostic_snapsho
 ros_control: RosControlSession
 teaching: TeachingPlayback
 demo_tasks: DemoTaskService
-terminals = TerminalRegistry()
 control_connection_lock = asyncio.Lock()
 motion_request_lock = asyncio.Lock()
 urdf_lock = asyncio.Lock()
@@ -319,6 +316,20 @@ class GravityDemoBody(RosSessionBody):
     safety_confirmed: bool = False
 
 
+class DirectGravityDemoBody(BaseModel):
+    mode: str
+    motor_ids: list[int] = Field(default_factory=lambda: [1, 2, 3, 4, 5, 6], min_length=1, max_length=6)
+    csv_enabled: bool = False
+    safety_confirmed: bool = False
+
+    @field_validator("mode")
+    @classmethod
+    def validate_mode(cls, value: str) -> str:
+        if value not in {"free", "damped", "velocity_lock"}:
+            raise ValueError("mode must be free, damped, or velocity_lock")
+        return value
+
+
 class DemoStopBody(RosSessionBody):
     pass
 
@@ -449,7 +460,6 @@ async def startup() -> None:
 async def shutdown() -> None:
     global event_loop
     event_loop = None
-    await terminals.shutdown()
     await teaching.shutdown()
     await demo_tasks.close_session()
     await ros_control.shutdown()
@@ -530,6 +540,73 @@ async def sdk_demos() -> dict:
         return {"demos": await asyncio.to_thread(demo_catalog, REPOSITORY)}
     except (OSError, RuntimeError) as exc:
         raise HTTPException(500, str(exc)) from exc
+
+
+@app.get("/api/sdk/runtime/status")
+async def sdk_runtime_status() -> dict:
+    """Expose only managed runtime state; never create a second hardware owner."""
+    if controller.connected:
+        try:
+            remote = await asyncio.to_thread(controller.rpc, "DEMO STATUS")
+        except Exception as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return {
+            "ok": True,
+            "connection": "witd",
+            "task": remote.get("task", controller.current_task),
+            "motors": controller.motors(),
+        }
+    ros = ros_control.status()
+    if ros.get("connected"):
+        return {**demo_tasks.status(), "connection": "ros"}
+    return {"ok": True, "connection": "offline", "task": {"active": False}, "motors": []}
+
+
+@app.post("/api/sdk/gravity/start", status_code=202)
+async def sdk_gravity_start(body: DirectGravityDemoBody) -> dict:
+    """Start gravity compensation through the already-connected ordinary WITD."""
+    if not body.safety_confirmed:
+        raise HTTPException(400, "请托住机械臂、清空工作区并确认急停可用")
+    if not controller.connected:
+        raise HTTPException(409, "请先使用普通 WITD 连接机械臂")
+    if not body.motor_ids or len(set(body.motor_ids)) != len(body.motor_ids) or any(
+        motor < 1 or motor > 6 for motor in body.motor_ids
+    ):
+        raise HTTPException(422, "请选择不重复的 J1～J6")
+    async with motion_request_lock:
+        if teaching.active:
+            raise HTTPException(409, "示教回放正在运行，请先停止回放")
+        try:
+            remote = await asyncio.to_thread(controller.rpc, "DEMO STATUS")
+            if remote.get("task", {}).get("active"):
+                raise HTTPException(409, "已有受控 SDK 任务正在运行")
+            command = "DEMO START GRAVITY {} {} {}".format(
+                body.mode,
+                ",".join(map(str, body.motor_ids)),
+                int(body.csv_enabled),
+            )
+            result = await asyncio.to_thread(controller.rpc, command)
+            return {"ok": True, "connection": "witd", **result}
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/sdk/gravity/stop")
+async def sdk_gravity_stop() -> dict:
+    """Stop the direct gravity task; runtime finishes in the disabled state."""
+    if not controller.connected:
+        raise HTTPException(409, "普通 WITD 未连接")
+    async with motion_request_lock:
+        try:
+            remote = await asyncio.to_thread(controller.rpc, "DEMO STATUS")
+            if not remote.get("task", {}).get("active"):
+                return {"ok": True, "connection": "witd", "task": remote.get("task", {})}
+            result = await asyncio.to_thread(controller.rpc, "DEMO STOP disable")
+            return {"ok": True, "connection": "witd", **result}
+        except Exception as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 @app.put("/api/web/accessories")
@@ -1325,90 +1402,6 @@ async def batch_command(body: BatchCommandBody) -> dict:
         )
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc
-
-
-@app.websocket("/ws/terminal")
-async def terminal_websocket(websocket: WebSocket) -> None:
-    """Bridge one same-origin browser connection to an interactive Bash PTY."""
-    if not same_loopback_origin(
-        websocket.headers.get("origin"), websocket.headers.get("host")
-    ):
-        await websocket.close(code=1008, reason="loopback same-origin required")
-        return
-
-    await websocket.accept()
-    session = None
-    try:
-        requested_ros_session = websocket.query_params.get("ros_session_id")
-        terminal_ros_session = (
-            requested_ros_session
-            if requested_ros_session and ros_control.owns(requested_ros_session)
-            else None
-        )
-        session = terminals.create(terminal_ros_session, controller.channel)
-        await websocket.send_json({
-            "type": "ready",
-            "cwd": str(REPOSITORY),
-            "pid": session.pid,
-            "ros_control": bool(terminal_ros_session),
-        })
-
-        async def send_output() -> None:
-            decoder = codecs.getincrementaldecoder("utf-8")("replace")
-            while True:
-                chunk = await session.read()
-                if not chunk:
-                    tail = decoder.decode(b"", final=True)
-                    if tail:
-                        await websocket.send_json({"type": "output", "data": tail})
-                    await websocket.send_json({"type": "exit"})
-                    return
-                text = decoder.decode(chunk)
-                if text:
-                    await websocket.send_json({"type": "output", "data": text})
-
-        async def receive_input() -> None:
-            while True:
-                message = await websocket.receive()
-                if message["type"] == "websocket.disconnect":
-                    return
-                raw = message.get("text")
-                if raw is None or len(raw) > 131072:
-                    await websocket.close(code=1009)
-                    return
-                try:
-                    payload = json.loads(raw)
-                except json.JSONDecodeError:
-                    await websocket.close(code=1003)
-                    return
-                if payload.get("type") == "input":
-                    data = payload.get("data")
-                    if not isinstance(data, str):
-                        await websocket.close(code=1003)
-                        return
-                    session.write(data)
-                elif payload.get("type") == "resize":
-                    session.resize(payload.get("cols", 120), payload.get("rows", 32))
-                else:
-                    await websocket.close(code=1003)
-                    return
-
-        sender = asyncio.create_task(send_output())
-        receiver = asyncio.create_task(receive_input())
-        done, pending = await asyncio.wait(
-            (sender, receiver), return_when=asyncio.FIRST_COMPLETED
-        )
-        for task in pending:
-            task.cancel()
-        for task in done:
-            if not task.cancelled():
-                task.result()
-        await asyncio.gather(*pending, return_exceptions=True)
-    except (OSError, RuntimeError, ValueError, WebSocketDisconnect):
-        pass
-    finally:
-        if session is not None:
-            await terminals.discard(session)
 
 
 @app.websocket("/ws")

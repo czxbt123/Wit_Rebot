@@ -8,6 +8,32 @@ from backend.services.demo_tasks import DemoSafetyError, DemoTaskService
 from backend.services.ros_control import RosUnavailableError
 
 
+def test_direct_sdk_gravity_reuses_connected_witd(monkeypatch):
+    async def exercise():
+        controller = FakeController()
+
+        class Teaching:
+            active = False
+
+        monkeypatch.setattr(app, "controller", controller)
+        monkeypatch.setattr(app, "teaching", Teaching())
+        monkeypatch.setattr(app, "motion_request_lock", asyncio.Lock())
+        started = await app.sdk_gravity_start(app.DirectGravityDemoBody(
+            mode="damped", motor_ids=[1, 2, 3, 4, 5, 6],
+            csv_enabled=True, safety_confirmed=True,
+        ))
+        assert started["task"]["active"] is True
+        assert controller.commands[-1] == "DEMO START GRAVITY damped 1,2,3,4,5,6 1"
+        status = await app.sdk_runtime_status()
+        assert status["connection"] == "witd"
+        assert status["motors"][0]["position"] == 0.12
+        stopped = await app.sdk_gravity_stop()
+        assert stopped["task"]["active"] is False
+        assert controller.commands[-1] == "DEMO STOP disable"
+
+    asyncio.run(exercise())
+
+
 class FakeController:
     def __init__(self):
         self.connected = True
@@ -60,6 +86,9 @@ class FakeController:
             }
             return {"ok": True, "gripper": dict(self.gripper_response)}
         raise AssertionError(command)
+
+    def motors(self):
+        return [{"motor_id": 1, "position": 0.12}]
 
 
 class FakeRos:

@@ -9,9 +9,11 @@ function validPoint(point) {
 }
 
 export class TeachingUI {
-    constructor(connection, panels) {
+    constructor(connection, panels, targetProvider = null, sdkUI = null) {
         this.connection = connection;
         this.panels = panels;
+        this.targetProvider = targetProvider;
+        this.sdkUI = sdkUI;
         this.points = this.load();
         this.status = { state: 'idle', active: false };
         this.pending = false;
@@ -29,6 +31,10 @@ export class TeachingUI {
         this.empty = document.getElementById('teaching-empty');
         this.message = document.getElementById('teaching-status');
         this.progress = document.getElementById('teaching-progress');
+        this.recordSource = document.getElementById('teaching-record-source');
+        this.gravityMode = document.getElementById('teaching-gravity-mode');
+        this.gravityStartButton = document.getElementById('teaching-gravity-start');
+        this.gravityStopButton = document.getElementById('teaching-gravity-stop');
 
         this.toggle.addEventListener('click', () => {
             const open = this.panels.togglePanel(this.panel.id, 'flex', {
@@ -51,6 +57,25 @@ export class TeachingUI {
         });
         this.playButton.addEventListener('click', () => this.start());
         this.stopButton.addEventListener('click', () => this.stop());
+        this.recordSource?.addEventListener('change', () => this.renderControls());
+        this.gravityMode?.addEventListener('change', () => this.renderControls());
+        this.gravityStartButton?.addEventListener('click', async () => {
+            try {
+                await this.sdkUI?.startGravity(this.gravityMode?.value || 'damped');
+                if (this.sdkUI?.active && this.recordSource) this.recordSource.value = 'measured';
+            } catch (error) {
+                this.showError(error.message);
+            }
+            this.renderControls();
+        });
+        this.gravityStopButton?.addEventListener('click', async () => {
+            try {
+                await this.sdkUI?.stopGravity();
+            } catch (error) {
+                this.showError(error.message);
+            }
+            this.renderControls();
+        });
         this.render();
     }
 
@@ -76,20 +101,24 @@ export class TeachingUI {
     }
 
     record() {
+        const source = this.recordSource?.value || 'target';
         const state = this.connection.getState();
-        const positions = this.connection.isRosConnected()
-            ? this.connection.rosStatus?.measured_positions
-            : state?.positions;
-        if (!this.connection.isConnected() || !Array.isArray(positions) ||
+        const positions = source === 'target'
+            ? this.targetProvider?.()
+            : this.connection.isRosConnected()
+                ? this.connection.rosStatus?.measured_positions
+                : state?.positions;
+        const sourceReady = source === 'target' || this.connection.isConnected();
+        if (!sourceReady || !Array.isArray(positions) ||
             positions.length !== 6 || !positions.every(Number.isFinite)) {
-            this.showError(i18n.t('teachingFeedbackRequired'));
+            this.showError(i18n.t(source === 'target' ? 'teachingTargetRequired' : 'teachingFeedbackRequired'));
             return;
         }
         if (this.points.length >= 100) {
             this.showError(i18n.t('teachingPointLimit'));
             return;
         }
-        this.points.push({ positions: [...positions], recordedAt: new Date().toISOString() });
+        this.points.push({ positions: [...positions], source, recordedAt: new Date().toISOString() });
         this.save();
         this.render();
     }
@@ -103,6 +132,10 @@ export class TeachingUI {
 
     async start() {
         if (!this.connection.isConnected() || !this.points.length) return;
+        if (this.sdkUI?.active) {
+            this.showError(i18n.t('teachingStopGravityBeforePlayback'));
+            return;
+        }
         if (!this.connection.isRosConnected()) return this.startDirect();
         this.pending = true;
         this.renderControls();
@@ -233,7 +266,9 @@ export class TeachingUI {
             const title = document.createElement('strong');
             title.textContent = i18n.format('teachingPointName', { index: index + 1 });
             const values = document.createElement('span');
-            values.textContent = point.positions
+            const source = point.source === 'measured'
+                ? i18n.t('teachingSourceMeasured') : i18n.t('teachingSourceTarget');
+            values.textContent = `${source} · ` + point.positions
                 .map((value, joint) => `J${joint + 1} ${(value * 180 / Math.PI).toFixed(1)}°`)
                 .join(' · ');
             const remove = document.createElement('button');
@@ -261,11 +296,22 @@ export class TeachingUI {
             ? feedback && ros.control_ready && ros.control_allowed && ros.motors_enabled && ros.control_lease_valid
             : feedback && this.connection.canSendMotion();
         const active = Boolean(this.status.active || ACTIVE_STATES.has(this.status.state));
-        this.recordButton.disabled = this.pending || active || !feedback || this.points.length >= 100;
+        const target = this.targetProvider?.();
+        const recordingTarget = (this.recordSource?.value || 'target') === 'target';
+        const recordReady = recordingTarget
+            ? Array.isArray(target) && target.length === 6 && target.every(Number.isFinite)
+            : feedback;
+        this.recordButton.disabled = this.pending || active || !recordReady || this.points.length >= 100;
         this.clearButton.disabled = this.pending || active || !this.points.length;
         this.playButton.disabled = this.pending || active || !ready || !this.points.length;
         this.stopButton.disabled = this.pending || !active;
         this.speed.disabled = this.repeats.disabled = this.pending || active;
+        if (this.recordSource) this.recordSource.disabled = this.pending || active;
+        const gravityActive = Boolean(this.sdkUI?.active);
+        if (this.gravityMode) this.gravityMode.disabled = this.pending || gravityActive;
+        if (this.gravityStartButton) this.gravityStartButton.disabled = this.pending || gravityActive ||
+            !connected || this.gravityMode?.value === 'off';
+        if (this.gravityStopButton) this.gravityStopButton.disabled = this.pending || !gravityActive || !connected;
         for (const button of this.list.querySelectorAll('.teaching-remove')) button.disabled = active;
 
         const { state = 'idle', repeat = 0, repeats = 0, point = 0, points = 0 } = this.status;

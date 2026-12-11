@@ -73,39 +73,35 @@ def test_connection_card_only_renders_ros_controls():
     assert 'id="ros-connect-btn"' in connection_ui
 
 
-def test_teaching_panel_records_feedback_and_uses_session_scoped_playback():
+def test_teaching_panel_selects_target_or_feedback_and_uses_session_scoped_playback():
     root = Path(__file__).resolve().parents[1]
     html = (root / "frontend/index.html").read_text(encoding="utf-8")
     teaching = (root / "frontend/src/ui/TeachingUI.js").read_text(encoding="utf-8")
     assert 'id="toggle-teaching"' in html
     assert 'id="teaching-record"' in html
     assert 'id="teaching-play"' in html
+    assert 'id="teaching-record-source"' in html
+    assert 'value="target"' in html
+    assert 'value="measured"' in html
+    assert "this.targetProvider?.()" in teaching
     assert "measured_positions" in teaching
     assert "/api/teaching/playback" in teaching
     assert "session_id: this.connection.rosSessionId" in teaching
 
 
-def test_terminal_remains_the_only_demo_command_surface():
+def test_managed_sdk_apps_replace_the_interactive_terminal():
     root = Path(__file__).resolve().parents[1]
     html = (root / "frontend/index.html").read_text(encoding="utf-8")
-    terminal = (root / "frontend/src/ui/TerminalUI.js").read_text(encoding="utf-8")
+    sdk = (root / "frontend/src/ui/SdkUI.js").read_text(encoding="utf-8")
     backend = (root / "app.py").read_text(encoding="utf-8")
-    assert 'id="toggle-terminal"' in html
-    assert 'id="floating-terminal-panel"' in html
-    assert 'id="workspace-bottom" data-panel-dock="bottom"' in html
-    assert 'data-dock-preview="bottom"' in html
-    assert 'id="terminal-dock-center"' in html
-    assert 'id="terminal-dock-full"' in html
-    assert 'id="terminal-undock"' in html
-    assert 'id="toggle-demos"' not in html
-    assert 'id="floating-demo-panel"' not in html
-    assert 'id="demo-gravity-start"' not in html
-    assert "/ws/terminal" in terminal
-    assert "dockBottom('center')" in terminal
-    assert "dockBottom('full')" in terminal
-    assert "dockPanel('floating-terminal-panel', 'bottom')" in terminal
-    assert "undockPanel('floating-terminal-panel')" in terminal
-    assert '@app.websocket("/ws/terminal")' in backend
+    assert 'id="toggle-sdk"' in html
+    assert 'id="floating-sdk-panel"' in html
+    assert 'id="sdk-gravity-start"' in html
+    assert 'id="sdk-gravity-stop"' in html
+    assert 'id="floating-terminal-panel"' not in html
+    assert "/api/sdk/gravity/start" in sdk
+    assert "/api/sdk/gravity/stop" in sdk
+    assert '@app.websocket("/ws/terminal")' not in backend
 
 
 def test_rendering_uses_one_fixed_balanced_configuration():

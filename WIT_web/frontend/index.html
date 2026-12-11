@@ -1669,8 +1669,8 @@
                     <button type="button" class="tool-button" id="toggle-teaching" aria-controls="floating-teaching-panel" aria-expanded="false">
                         <span data-i18n="teaching">Teaching</span>
                     </button>
-                    <button type="button" class="tool-button" id="toggle-terminal" aria-controls="floating-terminal-panel" aria-expanded="false">
-                        <span>终端</span>
+                    <button type="button" class="tool-button" id="toggle-sdk" aria-controls="floating-sdk-panel" aria-expanded="false">
+                        <span data-i18n="sdkApplications">SDK 应用</span>
                     </button>
                 </div>
 
@@ -1713,13 +1713,13 @@
 
 
 
-            <div id="workspace-grid" data-bottom-dock-mode="full">
+            <div id="workspace-grid">
                 <nav class="workspace-rail" aria-label="Workspace">
                     <button type="button" data-open-tool="connection-indicator"><span aria-hidden="true">↔</span><span class="workspace-sr-only" data-i18n="robotConnection">Robot Connection</span></button>
                     <button type="button" data-open-tool="toggle-joints-panel"><span aria-hidden="true">☷</span><span class="workspace-sr-only" data-i18n="joints">Joints</span></button>
                     <button type="button" data-open-tool="toggle-tcp-control"><span aria-hidden="true">⌖</span><span class="workspace-sr-only" data-i18n="tcpControl">TCP Control</span></button>
                     <button type="button" data-xray-toggle aria-pressed="false"><span aria-hidden="true">◫</span><span class="workspace-sr-only" data-i18n="xrayMode">X-ray</span></button>
-                    <button type="button" data-open-tool="toggle-terminal"><span aria-hidden="true">&gt;_</span><span class="workspace-sr-only">终端</span></button>
+                    <button type="button" data-open-tool="toggle-sdk"><span aria-hidden="true">▶</span><span class="workspace-sr-only" data-i18n="sdkApplications">SDK 应用</span></button>
                     <!-- Model Tree rail shortcut is hidden with the top-level entry.
                     <button type="button" data-open-tool="toggle-model-tree"><span aria-hidden="true">◇</span><span class="workspace-sr-only" data-i18n="modelStructure">Model Tree</span></button>
                     -->
@@ -1828,6 +1828,25 @@
                 </div>
                 <div class="floating-panel-content teaching-content">
                     <p class="teaching-safety" data-i18n="teachingSafety">Record measured J1-J6 feedback from WITD or ROS.</p>
+                    <div class="teaching-options">
+                        <label><span data-i18n="teachingRecordSource">Record source</span>
+                            <select id="teaching-record-source">
+                                <option value="target" data-i18n="teachingSourceTarget">Simulation target</option>
+                                <option value="measured" data-i18n="teachingSourceMeasured">Measured feedback</option>
+                            </select>
+                        </label>
+                        <label><span data-i18n="teachingGravityMode">Gravity teaching</span>
+                            <select id="teaching-gravity-mode">
+                                <option value="off" data-i18n="teachingGravityOff">Off</option>
+                                <option value="free" data-i18n="teachingGravityFree">Free</option>
+                                <option value="damped" data-i18n="teachingGravityDamped">Damped</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="teaching-actions">
+                        <button type="button" id="teaching-gravity-start" class="control-button" data-i18n="teachingGravityStart">Start gravity teaching</button>
+                        <button type="button" id="teaching-gravity-stop" class="control-button danger" data-i18n="teachingGravityStop" disabled>Stop gravity teaching</button>
+                    </div>
                     <div class="teaching-actions">
                         <button type="button" id="teaching-record" class="control-button" data-i18n="teachingRecord">Record current pose</button>
                         <button type="button" id="teaching-clear" class="control-button" data-i18n="teachingClear">Clear</button>
@@ -1985,38 +2004,33 @@
                 </div>
             </div>
             </aside>
-            <section id="workspace-bottom" data-panel-dock="bottom" aria-label="Bottom dock / 底部停靠区">
-                <div class="workspace-bottom-splitter" role="separator" aria-orientation="horizontal"
-                    aria-controls="workspace-bottom" aria-label="Resize bottom dock / 调整底部终端高度"
-                    tabindex="0"></div>
-            </section>
             <div class="workspace-dock-preview" data-dock-preview="left" aria-hidden="true"></div>
             <div class="workspace-dock-preview" data-dock-preview="right" aria-hidden="true"></div>
-            <div class="workspace-dock-preview" data-dock-preview="bottom" aria-hidden="true"></div>
 
             </div>
-            <section id="floating-terminal-panel" class="floating-panel hidden" aria-labelledby="terminal-panel-title">
+            <section id="floating-sdk-panel" class="floating-panel hidden" aria-labelledby="sdk-panel-title">
                 <div class="floating-panel-header">
-                    <div class="terminal-header-info">
-                        <span id="terminal-panel-title">交互式终端</span>
-                        <span id="terminal-status" title="未启动">未启动</span>
-                    </div>
-                    <div class="terminal-header-controls">
-                        <div class="terminal-demo-actions" role="group" aria-label="SDK Demo 快捷命令">
-                            <select id="terminal-demo-command" aria-label="选择 SDK Demo">
-                                <option value="">SDK Demo…</option>
-                            </select>
-                            <button type="button" id="terminal-insert-command" title="插入命令，不会自动执行" disabled>插入命令</button>
-                        </div>
-                        <div class="terminal-layout-actions" role="group" aria-label="终端布局">
-                            <button type="button" id="terminal-dock-center" aria-label="停靠到画布底部" title="停靠到画布底部">画布底部</button>
-                            <button type="button" id="terminal-dock-full" aria-label="全宽停靠到底部" title="全宽停靠到底部">全宽底部</button>
-                            <button type="button" id="terminal-undock" aria-label="恢复浮动终端" title="恢复浮动终端">浮动</button>
-                        </div>
-                        <button type="button" class="panel-close-btn" aria-label="关闭终端">×</button>
-                    </div>
+                    <span id="sdk-panel-title" data-i18n="sdkApplications">SDK 应用</span>
+                    <button type="button" class="panel-close-btn" aria-label="关闭 SDK 应用">×</button>
                 </div>
-                <div id="terminal-container" aria-label="Bash 终端"></div>
+                <div class="floating-panel-content sdk-content">
+                    <p data-i18n="sdkManagedDescription">Web 连接机械臂后，可直接启动重力补偿并查看关节反馈。</p>
+                    <label><span data-i18n="sdkGravityMode">Gravity mode</span>
+                        <select id="sdk-gravity-mode">
+                            <option value="damped" data-i18n="teachingGravityDamped">Damped</option>
+                            <option value="free" data-i18n="teachingGravityFree">Free</option>
+                            <option value="velocity_lock" data-i18n="sdkGravityLock">Velocity lock</option>
+                        </select>
+                    </label>
+                    <label class="sdk-checkbox"><input id="sdk-gravity-csv" type="checkbox"><span data-i18n="sdkRecordCsv">Record CSV</span></label>
+                    <div class="teaching-actions">
+                        <button type="button" id="sdk-gravity-start" class="control-button" data-i18n="sdkStartGravity">Start gravity compensation</button>
+                        <button type="button" id="sdk-gravity-stop" class="control-button danger" data-i18n="sdkStopTask" disabled>Stop</button>
+                    </div>
+                    <button type="button" id="sdk-refresh-state" class="control-button" data-i18n="sdkRefreshState">Refresh feedback</button>
+                    <pre id="sdk-joint-state" class="sdk-joint-state" data-i18n="sdkNoFeedback">No joint feedback</pre>
+                    <div id="sdk-task-status" class="teaching-status" data-i18n="sdkIdle">Idle</div>
+                </div>
             </section>
             <footer class="workspace-footer">
                 <span class="workspace-hint" data-i18n="workspaceHint">Drag to orbit. Scroll to zoom. Right-drag to pan.</span>

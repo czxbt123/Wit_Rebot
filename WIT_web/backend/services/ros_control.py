@@ -369,7 +369,7 @@ class RosControlSession:
         return status
 
     async def reserve_demo(self, session_id: str) -> dict[str, Any]:
-        """Move browser authorization into an internal, terminal-owned lease."""
+        """Move browser authorization into an internal managed-task lease."""
         self._require_owner(session_id)
         status = self.status(session_id)
         if self._demo_active:

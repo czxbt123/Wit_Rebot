@@ -58,7 +58,7 @@ with socket.socket() as sock:
 PY
 then
     log "端口 ${HOST}:${PORT} 已被旧版或其他 Web 进程占用。"
-    log "请先在原 Web 终端按 Ctrl+C，再重新运行本脚本。"
+    log "请先在启动旧 Web 的系统终端按 Ctrl+C，再重新运行本脚本。"
     log "不要改用 8089，否则浏览器可能继续连接旧版后端。"
     exit 1
 fi

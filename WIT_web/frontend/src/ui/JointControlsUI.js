@@ -1341,6 +1341,29 @@ export class JointControlsUI {
         return targets;
     }
 
+    /**
+     * Return the pose currently shown as the arm target. Pending slider/TCP
+     * edits override measured feedback so teaching can record an offline or
+     * not-yet-sent simulation target explicitly.
+     */
+    getTeachingTargetPositions(model = this.sceneManager?.currentModel) {
+        let values = model
+            ? Array.from({ length: 6 }, (_, index) =>
+                Number(model.joints.get(`joint${index + 1}`)?.currentValue))
+            : null;
+        if (!values?.every(Number.isFinite)) {
+            const state = this.robotConnection?.getState();
+            const feedback = state?.measured_positions ?? state?.positions;
+            values = Array.isArray(feedback) && feedback.length >= 6
+                ? feedback.slice(0, 6) : null;
+        }
+        if (!values?.every(Number.isFinite)) return null;
+        for (const [index, value] of this.pendingJointValues.entries()) {
+            if (index >= 0 && index < 6 && Number.isFinite(value)) values[index] = value;
+        }
+        return values;
+    }
+
     /** Validate the staged J1-J6 target against the same collision model used by TCP. */
     validatePendingMotion(swept = true) {
         const model = this.sceneManager?.currentModel;

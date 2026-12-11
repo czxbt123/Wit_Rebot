@@ -515,7 +515,7 @@ export class PanelManager {
         this.registerPanel('floating-fk-panel', undefined, true);
         this.registerPanel('floating-vision-panel', undefined, true);
         this.registerPanel('floating-teaching-panel', undefined, true);
-        this.registerPanel('floating-terminal-panel', undefined, true);
+        this.registerPanel('floating-sdk-panel');
         this.registerPanel('code-editor-panel', '.code-editor-header');
         if (window.matchMedia('(max-width: 700px)').matches) {
             document.getElementById('floating-joints-panel')?.classList.add('hidden');
