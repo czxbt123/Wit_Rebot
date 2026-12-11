@@ -1,6 +1,17 @@
 from pathlib import Path
+import sys
 
 from backend.services.camera_preview import CameraPreview
+
+
+def test_uvc_preview_uses_the_web_python_environment():
+    source = Path(CameraPreview.__module__.replace(".", "/") + ".py")
+    if not source.is_file():
+        source = Path(__file__).parents[1] / "backend/services/camera_preview.py"
+    text = source.read_text(encoding="utf-8")
+    assert "sys.executable, str(self.helper)" in text
+    assert '"/usr/bin/python3", str(self.helper)' not in text
+    assert sys.executable
 
 
 def test_scan_falls_back_to_sdk_device(monkeypatch, tmp_path):

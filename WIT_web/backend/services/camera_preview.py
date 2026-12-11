@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import threading
 import time
 from typing import AsyncIterator
@@ -323,7 +324,7 @@ class CameraPreview:
                 ]
             else:
                 command = [
-                    "/usr/bin/python3", str(self.helper),
+                    sys.executable, str(self.helper),
                     "--backend", "uvc", "--device", str(device["path"]),
                 ]
             command.extend([

@@ -240,8 +240,27 @@ export class RobotConnection {
     isDemoMode() { return this.demoMode; }
     isRosConnected() { return this.connected && this.connectionType === 'ros'; }
     hasValidRosFeedback() { return this.isRosConnected() && Boolean(this.rosStatus?.feedback_valid); }
+    hasValidDirectFeedback() {
+        if (!this.connected || this.connectionType !== 'witd') return false;
+        return [1, 2, 3, 4, 5, 6].every((id) => {
+            const motor = this.motors.get(id);
+            const age = Number(motor?.feedback_age_ms);
+            return Boolean(motor && motor.online !== false && Number.isFinite(Number(motor.position)) &&
+                (!Number.isFinite(age) || age <= 1000));
+        });
+    }
+    hasValidFeedback() {
+        return this.connectionType === 'ros'
+            ? this.hasValidRosFeedback()
+            : this.hasValidDirectFeedback();
+    }
     canSendMotion() {
         if (!this.connected) return false;
+        if (this.connectionType === 'witd') {
+            const motors = [...this.motors.values()];
+            return this.hasValidDirectFeedback() && motors.length >= 6 &&
+                motors.every((motor) => motor.online !== false && motor.enabled_hint === true);
+        }
         if (this.connectionType !== 'ros') return false;
         return Boolean(this.rosSessionId && this.rosStatus?.ros_session &&
             this.rosStatus?.feedback_valid && this.rosStatus?.hardware_ready &&

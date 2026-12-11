@@ -12,6 +12,37 @@ async function loadClass(path) {
 const { JointControlsUI } = await loadClass('../src/ui/JointControlsUI.js');
 const { RobotConnection } = await loadClass('../src/robot/RobotConnection.js');
 
+function readyDirectConnection({ enabled = true } = {}) {
+    const connection = new RobotConnection();
+    connection.connected = true;
+    connection.connectionType = 'witd';
+    for (let id = 1; id <= 7; id++) {
+        connection.motors.set(id, {
+            motor_id: id,
+            online: true,
+            position: id / 100,
+            feedback_age_ms: 10,
+            enabled_hint: enabled,
+            control_mode: 'pos_vel',
+        });
+    }
+    return connection;
+}
+
+test('ordinary WITD control requires live feedback and enable-hold before motion', () => {
+    const connection = readyDirectConnection({ enabled: false });
+    assert.equal(connection.hasValidDirectFeedback(), true);
+    assert.equal(connection.hasValidFeedback(), true);
+    assert.equal(connection.canSendMotion(), false);
+
+    for (const motor of connection.motors.values()) motor.enabled_hint = true;
+    assert.equal(connection.canSendMotion(), true);
+
+    connection.motors.get(3).feedback_age_ms = 1500;
+    assert.equal(connection.hasValidDirectFeedback(), false);
+    assert.equal(connection.canSendMotion(), false);
+});
+
 test('WebSocket telemetry publishes one complete state per message', () => {
     const connection = new RobotConnection();
     const states = [];
