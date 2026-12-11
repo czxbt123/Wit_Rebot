@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from xml.etree import ElementTree as ET
 
 try:
@@ -88,6 +89,7 @@ def _xacro_executable() -> Path:
     configured = os.environ.get("WIT_XACRO_EXECUTABLE")
     candidates = [
         Path(configured).expanduser() if configured else None,
+        Path(sys.executable).resolve().parent / "xacro",
         Path(found) if (found := shutil.which("xacro")) else None,
         Path("/opt/ros/humble/bin/xacro"),
     ]
@@ -95,7 +97,7 @@ def _xacro_executable() -> Path:
         if candidate is not None and candidate.is_file():
             return candidate
     raise RuntimeError(
-        "未找到 xacro；请安装 ros-humble-xacro 或设置 WIT_XACRO_EXECUTABLE"
+        "未找到 xacro；请重新运行 Web 安装脚本，或设置 WIT_XACRO_EXECUTABLE"
     )
 
 
