@@ -1,6 +1,7 @@
 import json
 import socketserver
 import threading
+import time
 
 from backend.witd_client import WitdClientController
 
@@ -39,6 +40,9 @@ class _RpcHandler(socketserver.StreamRequestHandler):
             self.server.commands.append(command)
             if command == "HELLO":
                 response = {"ok": True, "service": "witd", "protocol": "WIT_RPC/1"}
+            elif command == "SNAPSHOT" and self.server.transient_snapshot_failures > 0:
+                self.server.transient_snapshot_failures -= 1
+                response = {"ok": False, "error": "can timed out from timeout object"}
             elif command.startswith("PREPARE"):
                 response = {"ok": True, "motor": _motor(mode="pos_vel")}
             elif command.startswith("MOVE"):
@@ -53,6 +57,7 @@ class _RpcHandler(socketserver.StreamRequestHandler):
 def _server():
     server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _RpcHandler)
     server.commands = []
+    server.transient_snapshot_failures = 0
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, thread
@@ -110,6 +115,27 @@ def test_client_refuses_remote_runtime_endpoint():
         assert "本机" in str(exc)
     else:
         raise AssertionError("remote hardware-owner endpoint must be rejected")
+
+
+def test_polling_tolerates_a_transient_can_timeout():
+    server, thread = _server()
+    controller = WitdClientController()
+    messages = []
+    controller.add_listener(messages.append)
+    try:
+        controller.connect("witd", f"127.0.0.1:{server.server_address[1]}")
+        server.transient_snapshot_failures = 1
+        deadline = time.monotonic() + 1.0
+        while server.transient_snapshot_failures and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.20)
+        assert controller.connected
+        assert not any(message.get("type") == "error" for message in messages)
+    finally:
+        controller.disconnect()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=1)
 
 
 def test_runtime_product_metadata_overrides_default_dm_profile():

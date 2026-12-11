@@ -256,10 +256,21 @@ class WitdClientController:
         return response
 
     def _poll_loop(self) -> None:
+        consecutive_failures = 0
         while not self._stop.wait(0.05):
             try:
                 self._apply_snapshot(self._rpc("SNAPSHOT"))
+                consecutive_failures = 0
             except Exception as exc:
+                # Maintenance operations such as writing the Panthera-HT
+                # encoder zero reset the shared CAN board briefly.  One or
+                # two status requests can therefore time out even though the
+                # local witd process and the disabled drives are healthy.
+                # Do not turn that expected recovery window into a Web
+                # disconnect; a persistent failure is still reported.
+                consecutive_failures += 1
+                if consecutive_failures < 3 and not self._stop.wait(0.10):
+                    continue
                 if self._lifecycle.acquire(blocking=False):
                     try:
                         if not self._stop.is_set():

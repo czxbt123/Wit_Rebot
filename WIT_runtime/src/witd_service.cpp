@@ -3,6 +3,7 @@
 #include "wit/runtime/controlled_exit.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -496,8 +497,57 @@ std::string WitdService::dispatch(
     }
     std::vector<std::uint8_t> ids;
     for (const auto& joint : witAllJointProfiles()) ids.push_back(joint.motor_id);
-    runtime_.setAllMotorZeros(ids);
-    observed_.clear();
+    std::string reset_timeout;
+    try {
+      runtime_.setAllMotorZeros(ids);
+    } catch (const std::exception& error) {
+      std::string message = error.what();
+      std::transform(message.begin(), message.end(), message.begin(),
+          [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+      if (message.find("timeout") == std::string::npos &&
+          message.find("timed out") == std::string::npos) {
+        throw;
+      }
+      // The vendor's broadcast zero routine can report a CAN timeout while
+      // its final reset/recovery packet is in flight, after the drives have
+      // already accepted the zero.  Treat it as indeterminate until the same
+      // disabled-state readback used by the maintenance Demo verifies it.
+      reset_timeout = error.what();
+    }
+
+    std::map<std::uint8_t, RuntimeFeedback> verified;
+    std::string verification_error;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+      if (attempt != 0) std::this_thread::sleep_for(std::chrono::milliseconds(150));
+      try {
+        verified = runtime_.probeDisabledFeedback(
+            ids, std::chrono::milliseconds(1200));
+        verification_error.clear();
+        break;
+      } catch (const std::exception& error) {
+        verification_error = error.what();
+      }
+    }
+    if (verified.size() != ids.size()) {
+      std::ostringstream message;
+      message << "设零后未能恢复七轴反馈";
+      if (!reset_timeout.empty()) message << "；写零阶段: " << reset_timeout;
+      if (!verification_error.empty()) message << "；回读阶段: " << verification_error;
+      throw std::runtime_error(message.str());
+    }
+    constexpr double kZeroReadbackToleranceRad = 0.01;
+    for (const auto motor_id : ids) {
+      const auto found = verified.find(motor_id);
+      if (found == verified.end() ||
+          !std::isfinite(found->second.motor_position_rad) ||
+          std::abs(found->second.motor_position_rad) > kZeroReadbackToleranceRad) {
+        std::ostringstream message;
+        message << 'J' << static_cast<int>(motor_id)
+                << " 设零回读超差，请保持整机失能后重试";
+        throw std::runtime_error(message.str());
+      }
+    }
+    observed_ = std::move(verified);
     for (auto& [id, session] : sessions_) {
       (void)id;
       session.target_position = 0.0;

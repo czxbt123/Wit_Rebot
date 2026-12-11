@@ -213,6 +213,10 @@ class FakeTransport final : public wit::core::ICanTransport {
                std::all_of(frame.data.begin(), frame.data.end() - 1,
                            [](std::uint8_t value) { return value == 0xFF; })) {
       enabled[motor_id] = false;
+    } else if (frame.data.back() == 0xFE &&
+               std::all_of(frame.data.begin(), frame.data.end() - 1,
+                           [](std::uint8_t value) { return value == 0xFF; })) {
+      positions[motor_id] = 0.0;
     }
     const auto limits = motion_limits.find(motor_id);
     if (limits != motion_limits.end()) {
@@ -310,6 +314,12 @@ void testFullArmProtectiveHold(bool disconnect) {
   runtime::WitdService service(arm);
   require(service.handle(1, "ZERO_ALL").find("\"ok\":true") != std::string::npos,
           "atomic all-motor zero failed while disabled");
+  // Continue the protective-hold scenario from its intended measured pose;
+  // the preceding ZERO_ALL check correctly reset the transport's encoder.
+  {
+    std::lock_guard<std::mutex> lock(bus->mutex);
+    bus->positions[4] = measured_position;
+  }
   require(service.handle(1, "HOLD 0.5").find("\"ok\":true") != std::string::npos,
           "full-arm POS_VEL activation failed");
   const auto waitForState = [&arm, &service](runtime::RuntimeState state) {
