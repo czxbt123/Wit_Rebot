@@ -15,6 +15,11 @@ demos:
     name_en: Kinematics console
     command: python WIT_commissioning/demos/02_Wit_rebot_kinematics.py
     motion: true
+  - id: safe_home
+    name_zh: 安全回零并失能
+    name_en: Safe home and disable
+    command: python WIT_commissioning/demos/05_Wit_rebot_safe_home.py
+    motion: true
   - id: banana
     name_zh: 香蕉抓取
     name_en: Banana pick

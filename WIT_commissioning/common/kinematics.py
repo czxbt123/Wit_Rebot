@@ -6,6 +6,7 @@ import argparse
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -35,6 +36,17 @@ def _environment_six_axis(name: str, fallback: list[float]) -> list[float]:
     if len(result) != 6 or any(item <= 0.0 for item in result):
         raise ValueError(f"{name} 必须是六个逗号分隔的正数")
     return result
+
+
+def _endpoint_is_listening(value: str, default_port: int) -> bool:
+    parsed = urlsplit(value if "://" in value else f"tcp://{value}")
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or default_port
+    try:
+        with socket.create_connection((host, port), timeout=0.2):
+            return True
+    except OSError:
+        return False
 
 
 def load_console_config(payload_override: Path | None = None) -> dict:
@@ -78,6 +90,16 @@ def run_real(
     *,
     two_point_target_rad: tuple[float, ...] | None = None,
 ) -> int:
+    runtime_url = str(config.get("runtime_url", "http://127.0.0.1:8765"))
+    if _endpoint_is_listening(runtime_url, 8765):
+        print(
+            "启动失败：已有 witd 正在占用机械臂，不能再启动第二个实机控制进程。\n"
+            "若 Motion Studio 已连接实机，请直接使用网页控制；需要安全回零时运行：\n"
+            "  python WIT_commissioning/demos/05_Wit_rebot_safe_home.py\n"
+            "若要使用本运动学终端，请先在网页中执行受控回零，等待状态变为未连接后再运行。",
+            file=sys.stderr,
+        )
+        return 2
     witd = verify_witd(config.get("witd"))
     defaults = config.get("real_arm_defaults", {})
     runtime = config.get("deployment", {}).get("runtime", {})
