@@ -106,6 +106,16 @@ export class SdkUI {
                 this.appendOutput('[ScriptRunner] Script finished');
                 return;
             }
+            if (demo.web_action === 'open_panel') {
+                if (demo.control_mode) this.connection.setDirectMotorMode(demo.control_mode);
+                const target = document.getElementById(demo.target);
+                if (!target) throw new Error(i18n.t('demoPanelUnavailable'));
+                target.click();
+                this.appendOutput(`[Demo] ${i18n.t('demoPanelOpened')}`);
+                this.setStatus(i18n.t('demoPanelOpened'), 'success');
+                this.close();
+                return;
+            }
             if (!this.connection.isConnected()) throw new Error(i18n.t('sdkConnectFirst'));
             if (demo.web_action === 'gravity') {
                 await this.startGravity(this.gravityMode?.value || 'damped');

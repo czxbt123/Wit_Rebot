@@ -1074,7 +1074,19 @@ RuntimeCore::probeDisabledFeedbackLocked(
   }
   hardware_->flushCommands();
   const auto deadline = Clock::now() + timeout;
+  // The Panthera status request is transported over the same shared CAN
+  // packet as the preceding stop command.  Immediately after leaving an
+  // active POS_VEL/MIT group, the first status-only request can be consumed
+  // by the mode transition without refreshing every motor.  Retry at a low
+  // rate until the requested set is complete instead of turning one missed
+  // packet into a gravity-start failure.
+  auto next_feedback_request = Clock::now() + std::chrono::milliseconds(50);
   while (Clock::now() < deadline) {
+    const auto now = Clock::now();
+    if (now >= next_feedback_request) {
+      hardware_->requestFeedback();
+      next_feedback_request = now + std::chrono::milliseconds(50);
+    }
     const auto feedback =
         hardware_->receiveFeedback(std::chrono::milliseconds(1));
     if (feedback.has_value()) {
@@ -1093,7 +1105,10 @@ RuntimeCore::probeDisabledFeedbackLocked(
   for (const auto motor_id : motor_ids) {
     const auto found = feedback_.find(motor_id);
     if (found == feedback_.end()) {
-      throw std::runtime_error("disabled-state motion feedback probe timed out");
+      std::ostringstream message;
+      message << "disabled-state motion feedback probe timed out at J"
+              << static_cast<int>(motor_id);
+      throw std::runtime_error(message.str());
     }
     const auto& sample = found->second;
     const auto& safety = safety_limits_.at(motor_id);
