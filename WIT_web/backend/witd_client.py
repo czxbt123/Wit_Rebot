@@ -271,7 +271,11 @@ class WitdClientController:
     def rpc(self, command: str) -> dict:
         """Run one guarded high-level witd RPC on the shared Web connection."""
         response = self._rpc(command)
-        if "motors" in response:
+        # HARDWARE_INFO also contains a ``motors`` list, but those entries are
+        # firmware records (motor_id + version), not live motor states.  Treating
+        # them as a SNAPSHOT used to erase position, velocity and enable feedback
+        # immediately after the user opened the firmware Demo.
+        if "motors" in response and "state" in response:
             self._apply_snapshot(response)
         elif isinstance(response.get("task"), dict):
             self.current_task = dict(response["task"])

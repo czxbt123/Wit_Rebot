@@ -65,6 +65,8 @@ test('managed SDK panel uses the active robot connection without a shell', () =>
     assert.match(indexSource, /id="floating-sdk-panel"/);
     assert.match(sdkSource, /\/api\/sdk\/gravity\/start/);
     assert.match(sdkSource, /\/api\/sdk\/gravity\/stop/);
+    assert.match(sdkSource, /只读查询：未使能电机，也未发送运动命令/);
+    assert.match(sdkSource, /motorId <= 7/);
     assert.match(indexSource, /id="sdk-script-list"/);
     assert.match(indexSource, /id="sdk-output"/);
     assert.doesNotMatch(indexSource, /floating-terminal|terminal-container/);

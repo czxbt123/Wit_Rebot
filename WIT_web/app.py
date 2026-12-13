@@ -577,6 +577,11 @@ async def sdk_firmware() -> dict:
     try:
         return await asyncio.to_thread(controller.rpc, "HARDWARE_INFO")
     except Exception as exc:
+        if "unknown" in str(exc).lower() or "HARDWARE_INFO" in str(exc):
+            raise HTTPException(
+                409,
+                "当前 witd 版本过旧，不支持固件查询；请停止 Web，更新代码后重新启动以自动重编译 Runtime",
+            ) from exc
         raise HTTPException(400, str(exc)) from exc
 
 

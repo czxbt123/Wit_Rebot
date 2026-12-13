@@ -111,10 +111,25 @@ prepare_ruckig() {
 
 [[ -x "${PYTHON}" ]] || fail "未找到 Web Python 环境：${PYTHON}"
 
-if [[ -x "${WITD}" && "${WTZN_REBUILD_RUNTIME:-0}" != "1" ]]; then
+runtime_sources_are_newer() {
+    find \
+        "${REPOSITORY_DIR}/WIT_core" \
+        "${REPOSITORY_DIR}/WIT_runtime" \
+        "${REPOSITORY_DIR}/configs" \
+        "${REPOSITORY_DIR}/CMakeLists.txt" \
+        "${PROJECT_DIR}/Wit_Rebot_build_runtime_ubuntu.sh" \
+        -type f -newer "${WITD}" -print -quit 2>/dev/null | grep -q .
+}
+
+if [[ -x "${WITD}" && "${WTZN_REBUILD_RUNTIME:-0}" != "1" ]] \
+    && ! runtime_sources_are_newer; then
     log "复用已经编译的 Wit_Rebot_HT Runtime：${WITD}"
     "${WITD}" --self-test
     exit 0
+fi
+
+if [[ -x "${WITD}" ]]; then
+    log "检测到 Runtime 源码或配置已更新，将重新编译 witd……"
 fi
 
 install_system_dependencies

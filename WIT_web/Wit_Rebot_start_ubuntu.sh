@@ -24,6 +24,12 @@ if ! "${PYTHON}" -c \
     "${PROJECT_DIR}/Wit_Rebot_setup_ubuntu.sh"
 fi
 
+# A Git update may change WITD RPC capabilities while leaving the existing
+# Web virtual environment intact.  The build helper performs a cheap freshness
+# check and rebuilds only when runtime sources or active configuration changed.
+WTZN_VENV="${VENV_DIR}" WTZN_PYTHON="${PYTHON}" \
+    "${PROJECT_DIR}/Wit_Rebot_build_runtime_ubuntu.sh"
+
 cd "${PROJECT_DIR}"
 
 if "${PYTHON}" - "${URL}/api/status" <<'PY' >/dev/null 2>&1

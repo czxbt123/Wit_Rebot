@@ -46,6 +46,12 @@ class _RpcHandler(socketserver.StreamRequestHandler):
             elif command == "ZERO_ALL":
                 time.sleep(self.server.zero_delay_s)
                 response = {"ok": True, "state": "ready", "fault": "", "motors": [_motor()]}
+            elif command == "HARDWARE_INFO":
+                response = {
+                    "ok": True,
+                    "sdk_version": "4.6.0",
+                    "motors": [{"motor_id": 4, "version": "4.14.1"}],
+                }
             elif command.startswith("PREPARE"):
                 response = {"ok": True, "motor": _motor(mode="pos_vel")}
             elif command.startswith("MOVE"):
@@ -89,6 +95,10 @@ def test_client_preserves_web_controller_surface_over_rpc():
         result = controller.move(4, "pos_vel", {"position": 0.2, "velocity_limit": 0.1})
         assert result["motor"]["position"] == 0.2
         assert any(command.startswith("MOVE 4 pos_vel") for command in server.commands)
+        before_firmware = controller.motors()
+        firmware = controller.rpc("HARDWARE_INFO")
+        assert firmware["motors"] == [{"motor_id": 4, "version": "4.14.1"}]
+        assert controller.motors() == before_firmware
         controller.move_arm([0, 0.1, 0.2, 0.3, 0.4, 0.5], mode="pos_vel", velocity_limit=0.7)
         assert "MOVE_ARM_POSVEL 0 0.1 0.2 0.3 0.4 0.5 0.7 0.7 0.7 0.7 0.7 0.7" in server.commands
         controller.move_arm(

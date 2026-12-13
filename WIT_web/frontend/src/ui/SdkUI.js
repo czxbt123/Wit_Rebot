@@ -96,6 +96,8 @@ export class SdkUI {
     async runSelected() {
         const demo = this.selected;
         if (!demo?.web_runnable || this.pending) return;
+        this.pending = true;
+        this.renderControls();
         this.appendOutput(`[ScriptRunner] Starting ${demo.command}`, true);
         try {
             if (demo.web_action === 'state') {
@@ -106,10 +108,21 @@ export class SdkUI {
             if (demo.web_action === 'firmware') {
                 if (!this.connection.isConnected()) throw new Error(i18n.t('sdkConnectFirst'));
                 const value = await this.connection.request('/api/sdk/firmware', { cache: 'no-store' });
-                const lines = [`Panthera-HT SDK: v${value.sdk_version || '—'}`];
-                for (const motor of value.motors || []) {
-                    lines.push(`J${motor.motor_id}: v${motor.version}`);
+                const versions = new Map((value.motors || []).map((motor) => [
+                    Number(motor.motor_id), String(motor.version || ''),
+                ]));
+                const lines = [
+                    'Wit_Rebot_HT 固件版本',
+                    '================================',
+                    `高擎 SDK             v${value.sdk_version || '未读取'}`,
+                    '--------------------------------',
+                ];
+                for (let motorId = 1; motorId <= 7; motorId += 1) {
+                    const label = motorId === 7 ? 'J7 夹爪' : `J${motorId}`;
+                    lines.push(`${label.padEnd(12, ' ')}电机 ${motorId}    v${versions.get(motorId) || '未读取'}`);
                 }
+                lines.push('================================');
+                lines.push('只读查询：未使能电机，也未发送运动命令。');
                 this.appendOutput(lines.join('\n'));
                 this.setStatus(i18n.t('sdkCompleted'), 'success');
                 return;
