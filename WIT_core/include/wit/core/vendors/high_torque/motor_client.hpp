@@ -21,6 +21,7 @@ class HighTorqueMotorClient final : public IMotorBackend
 
   bool isOpen() const noexcept override;
   MotorBackendCapabilities capabilities() const override;
+  std::optional<HardwareVersionInfo> hardwareVersionInfo() const override;
   void configureMotor(
       std::uint8_t motor_id,
       std::uint16_t feedback_id,

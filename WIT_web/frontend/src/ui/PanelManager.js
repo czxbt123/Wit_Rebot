@@ -513,7 +513,6 @@ export class PanelManager {
         this.registerPanel('floating-joints-panel', undefined, true);
         this.registerPanel('floating-help-panel');
         this.registerPanel('floating-fk-panel', undefined, true);
-        this.registerPanel('floating-vision-panel', undefined, true);
         this.registerPanel('floating-teaching-panel', undefined, true);
         this.registerPanel('floating-sdk-panel');
         this.registerPanel('code-editor-panel', '.code-editor-header');

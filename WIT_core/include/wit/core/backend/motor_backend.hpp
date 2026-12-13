@@ -25,6 +25,20 @@ struct MotorBackendCapabilities
   bool posvel_torque_limit{false};
 };
 
+struct MotorFirmwareVersion
+{
+  std::uint8_t motor_id{};
+  int major{};
+  int minor{};
+  int patch{};
+};
+
+struct HardwareVersionInfo
+{
+  std::string sdk_version;
+  std::vector<MotorFirmwareVersion> motors;
+};
+
 // Common motor-bus boundary. One backend owns exactly one physical adapter.
 // Vendor-specific parameter access is intentionally kept outside this generic
 // motion boundary.
@@ -35,6 +49,12 @@ class IMotorBackend
 
   virtual bool isOpen() const noexcept = 0;
   virtual MotorBackendCapabilities capabilities() const = 0;
+  // Hardware-owning backends may expose versions already cached by their
+  // driver.  This must not open another serial/CAN session.
+  virtual std::optional<HardwareVersionInfo> hardwareVersionInfo() const
+  {
+    return std::nullopt;
+  }
 
   // Registers the feedback identifier and wire limits needed by a vendor
   // encoder/decoder. Runtime calls this once per joint before motion starts.

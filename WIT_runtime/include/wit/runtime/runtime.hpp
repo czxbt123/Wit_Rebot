@@ -149,6 +149,7 @@ class RuntimeCore final {
   std::string fault() const;
   bool hardwareEnabled() const noexcept;
   wit::core::MotorBackendCapabilities backendCapabilities() const;
+  std::optional<wit::core::HardwareVersionInfo> hardwareVersionInfo() const;
   PeriodicLoopMetrics loopMetrics() const;
   bool loopRunning() const noexcept;
   std::vector<std::uint8_t> activeMotorIds() const;

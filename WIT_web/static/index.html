@@ -784,62 +784,6 @@
             width: var(--telemetry-width);
         }
 
-        #floating-vision-panel {
-            top: var(--workspace-top);
-            right: var(--workspace-inset);
-            width: 390px;
-            min-width: 300px;
-            min-height: 300px;
-        }
-
-        .vision-content { display: flex; flex-direction: column; gap: 10px; }
-        .vision-model-toggle {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            font-size: 12px;
-        }
-        .vision-model-status, .vision-camera-status {
-            color: var(--text-tertiary);
-            font-size: 11px;
-        }
-        .vision-preview {
-            position: relative;
-            width: 100%;
-            aspect-ratio: 4 / 3;
-            overflow: hidden;
-            border: 1px solid var(--glass-border);
-            border-radius: 8px;
-            background: #0d1218;
-        }
-        .vision-preview img {
-            width: 100%;
-            height: 100%;
-            display: block;
-            object-fit: contain;
-        }
-        .vision-placeholder {
-            position: absolute;
-            inset: 0;
-            display: grid;
-            place-items: center;
-            padding: 20px;
-            color: var(--text-tertiary);
-            font-size: 12px;
-            text-align: center;
-        }
-        .vision-placeholder[hidden] { display: none; }
-        .vision-device-select {
-            width: 100%;
-            padding: 7px 9px;
-            color: var(--text-primary);
-            background: var(--glass-bg);
-            border: 1px solid var(--glass-border);
-            border-radius: 6px;
-        }
-        .vision-device-select[hidden] { display: none; }
-        .vision-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-        .vision-actions button { width: 100%; }
         .fk-display {
             display: grid;
             grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1644,8 +1588,8 @@
             #floating-joints-panel { max-height: calc(100dvh - var(--workspace-top) - var(--workspace-inset)); }
         }
     </style>
-  <script type="module" crossorigin src="/static/assets/main-DBbyLe3I.js"></script>
-  <link rel="stylesheet" crossorigin href="/static/assets/main-Cq-53ZCq.css">
+  <script type="module" crossorigin src="/static/assets/main-eZFAleO1.js"></script>
+  <link rel="stylesheet" crossorigin href="/static/assets/main-DfJhj-D1.css">
 </head>
 <body>
     <div id="container">
@@ -1663,9 +1607,6 @@
                     <button type="button" class="tool-button" id="toggle-tcp-control"
                         aria-controls="floating-fk-panel" aria-expanded="false" aria-pressed="false" disabled>
                         <span data-i18n="tcpControl">TCP Control</span>
-                    </button>
-                    <button type="button" class="tool-button" id="toggle-vision" aria-controls="floating-vision-panel" aria-expanded="false">
-                        <span data-i18n="visual">Visual</span>
                     </button>
                     <button type="button" class="tool-button" id="toggle-teaching" aria-controls="floating-teaching-panel" aria-expanded="false">
                         <span data-i18n="teaching">Teaching</span>
@@ -1856,29 +1797,6 @@
                     <div id="teaching-status" class="teaching-status" data-i18n="teachingIdle">Idle</div>
                 </div>
             </section>
-            <section id="floating-vision-panel" class="floating-panel hidden" aria-labelledby="vision-panel-title">
-                <div class="floating-panel-header">
-                    <span id="vision-panel-title" data-i18n="visionPanel">Vision</span>
-                    <button type="button" class="panel-close-btn" aria-label="Close Vision / 关闭视觉">×</button>
-                </div>
-                <div class="floating-panel-content vision-content">
-                    <label class="vision-model-toggle">
-                        <input type="checkbox" id="vision-model-toggle" checked>
-                        <span data-i18n="visionModelToggle">Load 3D camera model</span>
-                    </label>
-                    <div id="vision-model-status" class="vision-model-status" data-i18n="visionModelOff">3D camera model is off</div>
-                    <div class="vision-preview">
-                        <img id="vision-camera-image" alt="Gemini live color preview" hidden>
-                        <div id="vision-camera-placeholder" class="vision-placeholder" aria-hidden="true"></div>
-                    </div>
-                    <div id="vision-camera-status" class="vision-camera-status" data-i18n="visionDisconnected">Camera disconnected</div>
-                    <select id="vision-device-select" class="vision-device-select" hidden aria-label="Camera device"></select>
-                    <div class="vision-actions">
-                        <button type="button" id="vision-rescan" class="control-button" data-i18n="visionRescan">Rescan</button>
-                        <button type="button" id="vision-disconnect" class="control-button" data-i18n="visionDisconnect" disabled>Disconnect camera</button>
-                    </div>
-                </div>
-            </section>
             <div id="floating-fk-panel" class="floating-panel hidden" aria-labelledby="tcp-data-title">
                 <div class="floating-panel-header">
                     <span id="tcp-data-title" data-i18n="tcpControl">TCP Control</span>
@@ -2012,14 +1930,6 @@
                             <pre id="sdk-output" class="sdk-output" data-i18n="sdkSelectScript">请选择一个示例脚本。</pre>
                         </div>
                     </div>
-                    <label id="sdk-gravity-options" class="sdk-gravity-options" hidden>
-                        <span data-i18n="sdkGravityMode">重力补偿模式</span>
-                        <select id="sdk-gravity-mode">
-                            <option value="free" data-i18n="sdkGravityFree">普通重力补偿</option>
-                            <option value="damped" data-i18n="sdkGravityDamped" selected>带阻尼重力补偿</option>
-                            <option value="velocity_lock" data-i18n="sdkGravityLock">速度锁止</option>
-                        </select>
-                    </label>
                     <div class="sdk-runner-actions">
                         <button type="button" id="sdk-run" class="control-button" data-i18n="sdkRun">▶ 运行</button>
                         <button type="button" id="sdk-stop" class="control-button danger" data-i18n="sdkStopTask" disabled>■ 停止</button>

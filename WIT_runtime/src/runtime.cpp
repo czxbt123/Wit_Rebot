@@ -1196,6 +1196,13 @@ wit::core::MotorBackendCapabilities RuntimeCore::backendCapabilities() const
   return hardware_->capabilities();
 }
 
+std::optional<wit::core::HardwareVersionInfo>
+RuntimeCore::hardwareVersionInfo() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return hardware_ ? hardware_->hardwareVersionInfo() : std::nullopt;
+}
+
 PeriodicLoopMetrics RuntimeCore::loopMetrics() const {
   return control_loop_.metrics();
 }

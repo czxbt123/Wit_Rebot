@@ -19,7 +19,6 @@ import { getFileDisplayType, normalizePath } from './utils/FileUtils.js';
 import { RobotConnection, robotConnection } from './robot/RobotConnection.js';
 import { ConnectionUI } from './ui/ConnectionUI.js';
 import { RobotStatusLog } from './ui/RobotStatusLog.js';
-import { VisionUI } from './ui/VisionUI.js';
 import { TeachingUI } from './ui/TeachingUI.js';
 import { SdkUI } from './ui/SdkUI.js';
 import { RosMirrorFeedback } from './robot/RosMirrorFeedback.js';
@@ -80,7 +79,6 @@ class DigitalTwinApp {
         // Robot connection
         this.robotConnection = robotConnection;
         this.connectionUI = null;
-        this.visionUI = null;
         this.teachingUI = null;
         this.sdkUI = null;
         this.robotConfig = null;
@@ -149,7 +147,6 @@ class DigitalTwinApp {
             this.panelManager = new PanelManager();
             this.panelManager.initAllPanels();
             this.panelManager.setModelGraphView(this.modelGraphView);
-            this.visionUI = new VisionUI(this, this.panelManager);
 
             // Initialize UI controller
             this.uiController = new UIController(this.sceneManager);
@@ -393,7 +390,6 @@ class DigitalTwinApp {
         }
 
         this.currentModel = model;
-        this.visionUI?.onModelLoaded();
         this.tcpFeedbackProbes.clear();
         this.tcpTargetPreviewActive = false;
 

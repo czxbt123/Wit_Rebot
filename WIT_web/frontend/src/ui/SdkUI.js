@@ -13,8 +13,6 @@ export class SdkUI {
         this.statusText = this.status?.querySelector('span:last-child');
         this.runButton = document.getElementById('sdk-run');
         this.stopButton = document.getElementById('sdk-stop');
-        this.gravityOptions = document.getElementById('sdk-gravity-options');
-        this.gravityMode = document.getElementById('sdk-gravity-mode');
         this.pending = false;
         this.active = false;
         this.demos = [];
@@ -87,7 +85,6 @@ export class SdkUI {
 
     showSelection(replace = true) {
         if (!this.selected || !this.output) return;
-        if (this.gravityOptions) this.gravityOptions.hidden = this.selected.id !== 'gravity';
         const title = i18n.getCurrentLanguage() === 'zh-CN'
             ? this.selected.name_zh : this.selected.name_en;
         const lines = [title, `$ ${this.selected.command}`];
@@ -106,28 +103,21 @@ export class SdkUI {
                 this.appendOutput('[ScriptRunner] Script finished');
                 return;
             }
-            if (demo.web_action === 'open_panel') {
-                if (demo.control_mode) this.connection.setDirectMotorMode(demo.control_mode);
-                const target = document.getElementById(demo.target);
-                if (!target) throw new Error(i18n.t('demoPanelUnavailable'));
-                target.click();
-                this.appendOutput(`[Demo] ${i18n.t('demoPanelOpened')}`);
-                this.setStatus(i18n.t('demoPanelOpened'), 'success');
-                this.close();
+            if (demo.web_action === 'firmware') {
+                if (!this.connection.isConnected()) throw new Error(i18n.t('sdkConnectFirst'));
+                const value = await this.connection.request('/api/sdk/firmware', { cache: 'no-store' });
+                const lines = [`Panthera-HT SDK: v${value.sdk_version || '—'}`];
+                for (const motor of value.motors || []) {
+                    lines.push(`J${motor.motor_id}: v${motor.version}`);
+                }
+                this.appendOutput(lines.join('\n'));
+                this.setStatus(i18n.t('sdkCompleted'), 'success');
                 return;
             }
             if (!this.connection.isConnected()) throw new Error(i18n.t('sdkConnectFirst'));
             if (demo.web_action === 'gravity') {
-                await this.startGravity(this.gravityMode?.value || 'damped');
+                await this.startGravity(demo.gravity_mode);
                 return;
-            }
-            if (demo.web_action === 'safe_home') {
-                if (!window.confirm(i18n.t('sdkHomeConfirm'))) return;
-                this.pending = true;
-                this.renderControls();
-                await this.connection.returnHome(0.2);
-                this.appendOutput('[ScriptRunner] Safe home completed');
-                this.setStatus(i18n.t('sdkCompleted'), 'success');
             }
         } catch (error) {
             this.appendOutput(`[ERROR] ${error.message}`);

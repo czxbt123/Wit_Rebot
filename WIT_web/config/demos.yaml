@@ -1,96 +1,39 @@
 schema_version: 1
 demos:
   - id: state
-    name_zh: 查看电机状态
+    name_zh: 获取电机状态
     name_en: Read motor state
     command: 00_Wit_rebot_get_state.py
     motion: false
     web_action: state
 
-  - id: set_zero
-    name_zh: 设置七轴机械零位
-    name_en: Set seven-axis mechanical zero
-    command: 00_Wit_rebot_set_zero.py
+  - id: firmware
+    name_zh: 查看固件版本
+    name_en: Read firmware versions
+    command: 01_Wit_rebot_get_firmware.py
     motion: false
-    web_action: open_panel
-    target: toggle-joints-panel
+    web_action: firmware
 
-  - id: joint_posvel
-    name_zh: 关节 POS_VEL 控制
-    name_en: Joint POS_VEL control
-    command: 01_Wit_rebot_joint_posvel.py
-    motion: true
-    web_action: open_panel
-    target: toggle-joints-panel
-    control_mode: pos_vel
-
-  - id: joint_mit
-    name_zh: 关节 MIT/PD 控制
-    name_en: Joint MIT/PD control
-    command: 02_Wit_rebot_joint_mit.py
-    motion: true
-    web_action: open_panel
-    target: toggle-joints-panel
-    control_mode: mit
-
-  - id: movej
-    name_zh: MoveJ 同步关节运动
-    name_en: MoveJ synchronized joint motion
-    command: 03_Wit_rebot_movej.py
-    motion: true
-    web_action: open_panel
-    target: toggle-joints-panel
-
-  - id: forward_kinematics
-    name_zh: 正运动学查看
-    name_en: Forward kinematics
-    command: 04_Wit_rebot_forward_kinematics.py
-    motion: false
-    web_action: open_panel
-    target: toggle-tcp-control
-
-  - id: inverse_kinematics
-    name_zh: 逆运动学与 TCP 控制
-    name_en: Inverse kinematics and TCP control
-    command: 05_Wit_rebot_inverse_kinematics.py
-    motion: true
-    web_action: open_panel
-    target: toggle-tcp-control
-
-  - id: gravity
-    name_zh: 三模式重力补偿
-    name_en: Three-mode gravity compensation
-    command: 06_Wit_rebot_gravity_compensation.py
+  - id: gravity_free
+    name_zh: 普通重力补偿
+    name_en: Free gravity compensation
+    command: 02_Wit_rebot_gravity_free.py
     motion: true
     web_action: gravity
+    gravity_mode: free
 
-  - id: teach_replay
-    name_zh: 手拖示教与轨迹回放
-    name_en: Hand teaching and trajectory replay
-    command: 07_Wit_rebot_teach_and_replay.py
+  - id: gravity_damped
+    name_zh: 带阻尼重力补偿
+    name_en: Damped gravity compensation
+    command: 03_Wit_rebot_gravity_damped.py
     motion: true
-    web_action: open_panel
-    target: toggle-teaching
+    web_action: gravity
+    gravity_mode: damped
 
-  - id: movel
-    name_zh: MoveL 笛卡尔直线运动
-    name_en: MoveL Cartesian linear motion
-    command: 08_Wit_rebot_movel.py
+  - id: gravity_velocity_lock
+    name_zh: 速度锁定重力补偿
+    name_en: Velocity-lock gravity compensation
+    command: 04_Wit_rebot_gravity_velocity_lock.py
     motion: true
-    web_action: open_panel
-    target: toggle-tcp-control
-
-  - id: vision
-    name_zh: 相机预览与视觉识别
-    name_en: Camera preview and vision
-    command: 09_Wit_rebot_vision.py
-    motion: false
-    web_action: open_panel
-    target: toggle-vision
-
-  - id: safe_home
-    name_zh: 安全回零并失能
-    name_en: Safe home and disable
-    command: 10_Wit_rebot_safe_home.py
-    motion: true
-    web_action: safe_home
+    web_action: gravity
+    gravity_mode: velocity_lock

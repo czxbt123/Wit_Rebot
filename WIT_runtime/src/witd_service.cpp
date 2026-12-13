@@ -488,6 +488,25 @@ std::string WitdService::dispatch(
   if (method == "SNAPSHOT") return snapshotJson(control_owner_ == client_id);
   // Monitoring must never extend the lifetime of a controller's commands.
   if (method == "TELEMETRY") return snapshotJson(false, true);
+  if (method == "HARDWARE_INFO") {
+    if (args.size() != 1) throw std::invalid_argument("HARDWARE_INFO");
+    const auto info = runtime_.hardwareVersionInfo();
+    if (!info) {
+      throw std::logic_error("hardware firmware information is unavailable");
+    }
+    std::ostringstream out;
+    out << "{\"ok\":true,\"sdk_version\":\""
+        << escapeJson(info->sdk_version) << "\",\"motors\":[";
+    for (std::size_t index = 0; index < info->motors.size(); ++index) {
+      if (index) out << ',';
+      const auto& motor = info->motors[index];
+      out << "{\"motor_id\":" << static_cast<int>(motor.motor_id)
+          << ",\"version\":\"" << motor.major << '.' << motor.minor
+          << '.' << motor.patch << "\"}";
+    }
+    out << "]}";
+    return out.str();
+  }
   if (method == "ZERO_ALL") {
     ensureNoDemoTask("all-motor zero");
     claimControl(client_id);

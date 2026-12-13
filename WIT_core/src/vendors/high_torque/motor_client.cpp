@@ -241,6 +241,34 @@ MotorBackendCapabilities HighTorqueMotorClient::capabilities() const
       true};
 }
 
+std::optional<HardwareVersionInfo>
+HighTorqueMotorClient::hardwareVersionInfo() const
+{
+  if (!impl_ || !impl_->robot)
+  {
+    return std::nullopt;
+  }
+  HardwareVersionInfo info;
+  // This adapter is built against the pinned Panthera-HT SDK 4.6.0. Motor
+  // firmware values are the live versions cached by that SDK at startup.
+  info.sdk_version = "4.6.0";
+  for (const auto& [motor_id, item] : impl_->motors)
+  {
+    if (item == nullptr)
+    {
+      continue;
+    }
+    const auto* version = item->get_version();
+    if (version == nullptr)
+    {
+      continue;
+    }
+    info.motors.push_back(MotorFirmwareVersion{
+        motor_id, version->major, version->minor, version->patch});
+  }
+  return info;
+}
+
 void HighTorqueMotorClient::configureMotor(
     std::uint8_t motor_id,
     std::uint16_t feedback_id,

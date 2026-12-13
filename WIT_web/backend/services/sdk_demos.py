@@ -7,10 +7,8 @@ from pathlib import Path
 import yaml
 
 
-WEB_ACTIONS = {"state", "gravity", "safe_home", "open_panel"}
-PANEL_TARGETS = {
-    "toggle-joints-panel", "toggle-tcp-control", "toggle-teaching", "toggle-vision",
-}
+WEB_ACTIONS = {"state", "firmware", "gravity"}
+GRAVITY_MODES = {"free", "damped", "velocity_lock"}
 
 
 def demo_catalog(repository: Path) -> list[dict]:
@@ -29,11 +27,11 @@ def demo_catalog(repository: Path) -> list[dict]:
             raise RuntimeError(f"{path} 包含无效或重复的 Demo：{demo_id!r}")
         seen.add(demo_id)
         action = str(item.get("web_action", ""))
-        target = str(item.get("target", ""))
         if action not in WEB_ACTIONS:
             raise RuntimeError(f"{path} 的 Demo 动作无效：{action!r}")
-        if action == "open_panel" and target not in PANEL_TARGETS:
-            raise RuntimeError(f"{path} 的 Demo 面板目标无效：{target!r}")
+        gravity_mode = item.get("gravity_mode")
+        if action == "gravity" and gravity_mode not in GRAVITY_MODES:
+            raise RuntimeError(f"{path} 的重力补偿模式无效：{gravity_mode!r}")
         result.append({
             "id": demo_id,
             "name_zh": str(item.get("name_zh", demo_id)),
@@ -42,7 +40,6 @@ def demo_catalog(repository: Path) -> list[dict]:
             "motion": bool(item.get("motion", False)),
             "web_action": action,
             "web_runnable": True,
-            "target": target or None,
-            "control_mode": item.get("control_mode"),
+            "gravity_mode": gravity_mode,
         })
     return result

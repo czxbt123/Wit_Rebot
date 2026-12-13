@@ -557,6 +557,17 @@ async def sdk_runtime_status() -> dict:
     return {"ok": True, "connection": "offline", "task": {"active": False}, "motors": []}
 
 
+@app.get("/api/sdk/firmware")
+async def sdk_firmware() -> dict:
+    """Read cached HT firmware versions through the connected WITD owner."""
+    if not controller.connected:
+        raise HTTPException(409, "请先使用普通 WITD 连接机械臂")
+    try:
+        return await asyncio.to_thread(controller.rpc, "HARDWARE_INFO")
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.post("/api/sdk/gravity/start", status_code=202)
 async def sdk_gravity_start(body: DirectGravityDemoBody) -> dict:
     """Start gravity compensation through the already-connected ordinary WITD."""

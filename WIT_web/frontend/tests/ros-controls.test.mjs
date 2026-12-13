@@ -8,7 +8,6 @@ const uiSource = await readFile(new URL('../src/ui/ConnectionUI.js', import.meta
 const jointUiSource = await readFile(new URL('../src/ui/JointControlsUI.js', import.meta.url), 'utf8');
 const mainSource = await readFile(new URL('../src/main.js', import.meta.url), 'utf8');
 const indexSource = await readFile(new URL('../index.html', import.meta.url), 'utf8');
-const visionSource = await readFile(new URL('../src/ui/VisionUI.js', import.meta.url), 'utf8');
 const sdkSource = await readFile(new URL('../src/ui/SdkUI.js', import.meta.url), 'utf8');
 const teachingSource = await readFile(new URL('../src/ui/TeachingUI.js', import.meta.url), 'utf8');
 const sceneSource = await readFile(new URL('../src/renderer/SceneManager.js', import.meta.url), 'utf8');
@@ -98,33 +97,15 @@ test('TCP Data and Axes are merged into one TCP Control entry with actual and ta
     assert.match(mainSource, /this\.setSceneControlMode\('gizmo'\)/);
 });
 
-test('Vision panel uses the configured URDF camera and keeps preview independent from robot control', () => {
+test('Motion Studio omits the external Vision panel and keeps Demos available', () => {
     for (const id of ['toggle-vision', 'floating-vision-panel', 'vision-model-toggle',
-        'vision-rescan', 'vision-disconnect', 'vision-device-select', 'vision-camera-image']) {
-        assert.match(indexSource, new RegExp(`id="${id}"`));
-    }
-    assert.doesNotMatch(indexSource, /id="vision-camera-image"[^>]+src=/);
-    assert.match(indexSource, /id="vision-model-toggle"[^>]*checked/);
-    assert.doesNotMatch(visionSource, /fetch\('\/api\/vision\/model\/camera\.stl'/);
-    assert.match(visionSource, /camera_link/);
-    assert.match(visionSource, /frame\.visible = visible/);
-    assert.match(visionSource, /\/api\/vision\/camera\/devices/);
-    assert.match(visionSource, /scanAndConnect\(\)/);
-    assert.match(visionSource, /\/api\/vision\/camera\/connect/);
-    assert.match(visionSource, /window\.setInterval\(\(\) => this\.refreshStatus\(\), 1000\)/);
-    assert.doesNotMatch(visionSource, /enableRos|moveRos|sendPosition|\/api\/ros\/move/);
-    assert.match(indexSource, /id="toggle-vision"[\s\S]*?data-i18n="visual"/);
-});
-
-test('Vision panel omits unmanaged algorithm launch controls and keeps Demos separate', () => {
-    for (const id of ['vision-algorithm-mode', 'vision-target-class', 'vision-extra-classes',
-        'vision-algorithm-start', 'vision-algorithm-stop', 'vision-algorithm-status']) {
+        'vision-camera-image', 'vision-algorithm-mode', 'vision-target-class',
+        'vision-extra-classes', 'vision-algorithm-start', 'vision-algorithm-stop',
+        'vision-algorithm-status']) {
         assert.doesNotMatch(indexSource, new RegExp(`id="${id}"`));
     }
-    assert.doesNotMatch(indexSource, /visionAlgorithmControl|Algorithm control|算法控制/);
-    assert.doesNotMatch(visionSource, /\/api\/vision\/algorithm\//);
+    assert.doesNotMatch(mainSource, /VisionUI/);
     assert.match(indexSource, /id="toggle-sdk"/);
-    assert.match(indexSource, /id="vision-camera-image"/);
 });
 
 test('TCP free drag, axis translation, tool rotation and joint-ring rotation share one staged target path', () => {
