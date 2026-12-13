@@ -57,9 +57,8 @@ def joint_config(motor_id: int) -> dict:
 def controller_config(name: str) -> dict:
     """Return one controller selected by configs/active.yaml.
 
-    Web controls must consume the same controller facts as commissioning and
-    the runtime generator; keeping a second set of MIT gains in JavaScript
-    would silently diverge after tuning.
+    Runtime-backed tools consume the same controller facts as commissioning
+    and the profile generator instead of duplicating tuned values.
     """
     profile = active_profile()
     controllers = profile["_active"].get("controllers", {})

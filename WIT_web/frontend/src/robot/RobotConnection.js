@@ -707,7 +707,7 @@ export class RobotConnection {
     }
 
     setDirectMotorMode(mode) {
-        if (!['pos_vel', 'mit'].includes(mode)) throw new Error('控制模式必须是 POS_VEL 或 MIT');
+        if (mode !== 'pos_vel') throw new Error('Web 普通连接仅支持 POS_VEL');
         if (this.connectionType === 'witd' && [...this.motors.values()].some(motor => motor.enabled_hint)) {
             throw new Error('切换控制模式前请先点击“全部失能”');
         }
@@ -715,10 +715,10 @@ export class RobotConnection {
     }
 
     async enableHold(velocity = 0.2, mode = this.directMotorMode) {
-        this.setDirectMotorMode(mode);
+        this.setDirectMotorMode('pos_vel');
         const result = await this.request('/api/arm/hold', {
             method: 'POST',
-            body: JSON.stringify({ mode, velocity_limit: velocity, safety_confirmed: true }),
+            body: JSON.stringify({ mode: 'pos_vel', velocity_limit: velocity, safety_confirmed: true }),
         });
         (result.motors || []).forEach((motor) => this.mergeMotor(motor, false));
         this.publishState();
@@ -770,18 +770,15 @@ export class RobotConnection {
     async moveMotor(motorId, position, velocity) {
         const motor = this.motors.get(motorId);
         if (!motor?.enabled_hint) throw new Error('请先点击“使能并保持”再发送位置');
-        const mode = this.directMotorMode;
+        const mode = 'pos_vel';
         if (motor.control_mode !== mode) {
             throw new Error(`当前电机为 ${motor.control_mode || '未知'} 模式；请先全部失能，再以 ${mode.toUpperCase()} 使能`);
         }
-        const gains = this.robotConfig?.mit_gains || {};
-        const kp = mode === 'mit' ? Number(gains.kp?.[motorId - 1] ?? 2.0) : 0;
-        const kd = mode === 'mit' ? Number(gains.kd?.[motorId - 1] ?? 1.0) : 0;
         const result = await this.request(`/api/motors/${motorId}/move`, {
             method: 'POST',
             body: JSON.stringify({
                 mode, position, velocity_limit: velocity || 0.2,
-                velocity: 0, kp, kd, torque: 0, safety_confirmed: true,
+                velocity: 0, kp: 0, kd: 0, torque: 0, safety_confirmed: true,
             }),
         });
         if (result.motor) this.mergeMotor(result.motor);
@@ -815,8 +812,7 @@ export class RobotConnection {
             // commands at different times.
             const positions = measured.slice(0, 6);
             for (const [index, position] of armEntries) positions[index] = position;
-            const mode = this.directMotorMode;
-            const gains = this.robotConfig?.mit_gains || {};
+            const mode = 'pos_vel';
             const productVelocityLimits = (this.robotConfig?.joints || [])
                 .filter(joint => joint.kind !== 'gripper')
                 .map(joint => Number(joint.velocity_max))
@@ -830,10 +826,6 @@ export class RobotConnection {
                 ),
                 safety_confirmed: true,
             };
-            if (mode === 'mit') {
-                payload.kp = Array.from({ length: 6 }, (_, index) => Number(gains.kp?.[index] ?? 2.0));
-                payload.kd = Array.from({ length: 6 }, (_, index) => Number(gains.kd?.[index] ?? 1.0));
-            }
             await this.request('/api/arm/move', {
                 method: 'POST', body: JSON.stringify(payload),
             });

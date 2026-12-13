@@ -1,7 +1,17 @@
 import asyncio
 from xml.etree import ElementTree as ET
 
-from app import canonical_panthera_urdf, official_config, official_description_files
+import pytest
+from pydantic import ValidationError
+
+from app import (
+    ArmHoldBody,
+    ArmMoveBody,
+    MoveBody,
+    canonical_panthera_urdf,
+    official_config,
+    official_description_files,
+)
 from pathlib import Path
 
 
@@ -9,12 +19,23 @@ def test_official_panthera_config_is_served_from_wit_profile():
     config = asyncio.run(official_config())
     assert config["robot_name"] == "Panthera-HT"
     assert config["supported_modes"] == ["position"]
+    assert config["direct_control_modes"] == ["pos_vel"]
+    assert "mit_gains" not in config
     assert [joint["name"] for joint in config["joints"]] == [
         "joint1", "joint2", "joint3", "joint4", "joint5", "joint6", "gripper"
     ]
     assert config["joints"][0]["motor_model"] == "5047_36_2"
     assert [joint["velocity_max"] for joint in config["joints"]] == [1.0] * 7
     assert config["urdf_path"] == "/api/robot_description.urdf"
+
+
+def test_web_direct_control_rejects_mit_requests():
+    with pytest.raises(ValidationError):
+        ArmHoldBody(mode="mit", safety_confirmed=True)
+    with pytest.raises(ValidationError):
+        ArmMoveBody(mode="mit", positions=[0.0] * 6, safety_confirmed=True)
+    with pytest.raises(ValidationError):
+        MoveBody(mode="mit", safety_confirmed=True)
 
 
 def test_official_frontend_receives_only_panthera_assets():

@@ -22,7 +22,7 @@ from backend.witd_client import (
     TRANSPORT_NAME,
     WitdClientController,
 )
-from backend.profile import controller_config, joint_config
+from backend.profile import joint_config
 from backend.runtime_registry import RuntimeRegistry
 from backend.services.batch_control import BatchControlService
 from backend.services.ros_control import (
@@ -180,6 +180,13 @@ class CommandBody(BaseModel):
 class PrepareModeBody(BaseModel):
     mode: str
 
+    @field_validator("mode")
+    @classmethod
+    def validate_mode(cls, value: str) -> str:
+        if value != "pos_vel":
+            raise ValueError("Web direct control only supports pos_vel")
+        return value
+
 
 class MoveBody(BaseModel):
     mode: str
@@ -190,6 +197,13 @@ class MoveBody(BaseModel):
     kd: float = Field(0.0, ge=0.0, le=5.0)
     torque: float = Field(0.0, ge=-10.0, le=10.0)
     safety_confirmed: bool = False
+
+    @field_validator("mode")
+    @classmethod
+    def validate_mode(cls, value: str) -> str:
+        if value != "pos_vel":
+            raise ValueError("Web direct control only supports pos_vel")
+        return value
 
 
 class ArmMoveBody(BaseModel):
@@ -203,8 +217,8 @@ class ArmMoveBody(BaseModel):
     @field_validator("mode")
     @classmethod
     def validate_arm_mode(cls, value: str) -> str:
-        if value not in {"pos_vel", "mit"}:
-            raise ValueError("mode must be pos_vel or mit")
+        if value != "pos_vel":
+            raise ValueError("Web direct control only supports pos_vel")
         return value
 
 
@@ -221,8 +235,8 @@ class ArmHoldBody(BaseModel):
     @field_validator("mode")
     @classmethod
     def validate_mode(cls, value: str) -> str:
-        if value not in {"pos_vel", "mit"}:
-            raise ValueError("mode must be pos_vel or mit")
+        if value != "pos_vel":
+            raise ValueError("Web direct control only supports pos_vel")
         return value
 
 
@@ -494,7 +508,6 @@ def official_joint_config() -> list[dict]:
 @app.get("/api/config")
 async def official_config() -> dict:
     """Compatibility surface for the official Panthera-HT Host frontend."""
-    mit = controller_config("mit")
     return {
         "robot_name": "Panthera-HT",
         "joints": official_joint_config(),
@@ -504,8 +517,7 @@ async def official_config() -> dict:
         "control_freq": controller.runtime_control_hz,
         "control_mode": "position",
         "supported_modes": ["position"],
-        "direct_control_modes": ["pos_vel", "mit"],
-        "mit_gains": {"kp": mit["kp"], "kd": mit["kd"]},
+        "direct_control_modes": ["pos_vel"],
         "keyboard_control": False,
         "end_effector_link": "tcp_link",
         "end_effector_offset": 0.170100805,
