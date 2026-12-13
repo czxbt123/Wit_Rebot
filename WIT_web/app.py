@@ -514,7 +514,7 @@ async def official_config() -> dict:
         "keyboard_control": False,
         "end_effector_link": "tcp_link",
         "end_effector_offset": 0.170100805,
-        "gripper_limits": [0.0, 1.78],
+        "gripper_limits": [0.0, 2.0],
         "backend": controller.backend,
         "backend_label": controller.backend_label,
         "runtime_name": controller.runtime_name,

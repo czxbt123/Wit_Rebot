@@ -919,7 +919,7 @@ int main() {
        std::chrono::milliseconds(5)},
       std::make_unique<core::DmMotorClient>(std::move(stale_zero_fake)));
   stale_zero_runtime.configureJoint(
-      7, 0x17, limits, {0.0, 1.78, 3.0, 70.0, 60.0, 0.02});
+      7, 0x17, limits, {0.0, 2.0, 3.0, 70.0, 60.0, 0.02});
   stale_zero_runtime.start();
   std::this_thread::sleep_for(std::chrono::milliseconds(30));
   assert(stale_zero_runtime.state() == runtime::RuntimeState::ready);
