@@ -1,4 +1,4 @@
-"""Read the SDK demo catalog; Web inserts commands but never duplicates them."""
+"""Read the commissioning Demo catalog used by the Web launcher."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ WEB_ACTIONS = {
 
 
 def demo_catalog(repository: Path) -> list[dict]:
-    path = repository / "WIT_sdk/demos.yaml"
+    path = repository / "WIT_commissioning/demos/catalog.yaml"
     payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if payload.get("schema_version") != 1 or not isinstance(payload.get("demos"), list):
         raise RuntimeError(f"{path} 的 Demo 清单格式无效")

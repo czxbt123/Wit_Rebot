@@ -18,9 +18,9 @@ from wit_vision.calibration.robot_pose import WitdSnapshotClient
 
 CAMERA_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT / "WIT_core"))
-sys.path.insert(0, str(PROJECT_ROOT / "WIT_sdk"))
-from wit_rebot_sdk import KinematicsSession  # noqa: E402
+from WIT_commissioning.common.kinematics_session import KinematicsSession  # noqa: E402
 PLAN = CAMERA_ROOT / "records" / "calibration" / "hand_eye_auto" / "plan.yaml"
 DATASET = CAMERA_ROOT / "records" / "calibration" / "hand_eye" / "dataset.json"
 CAPTURE_LOG = (

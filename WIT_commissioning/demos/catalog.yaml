@@ -1,0 +1,19 @@
+schema_version: 1
+demos:
+  - id: state
+    name_zh: 查看电机状态
+    name_en: Read motor state
+    command: python WIT_commissioning/demos/00_Wit_rebot_get_state.py
+    motion: false
+
+  - id: gravity
+    name_zh: 重力补偿
+    name_en: Gravity compensation
+    command: python WIT_commissioning/demos/01_Wit_rebot_gravity_compensation.py
+    motion: true
+
+  - id: safe_home
+    name_zh: 安全回零并失能
+    name_en: Safe home and disable
+    command: python WIT_commissioning/demos/05_Wit_rebot_safe_home.py
+    motion: true

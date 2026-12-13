@@ -1,4 +1,4 @@
-"""Source-tree bootstrap used while WIT_web migrates to the shared SDK."""
+"""Source-tree bootstrap for repository-local shared Python packages."""
 
 from __future__ import annotations
 

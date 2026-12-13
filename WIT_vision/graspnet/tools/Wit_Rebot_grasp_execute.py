@@ -33,9 +33,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT / "WIT_vision"))
 sys.path.insert(0, str(PROJECT_ROOT / "WIT_core"))
-sys.path.insert(0, str(PROJECT_ROOT / "WIT_sdk"))
 from WIT_commissioning.common.witd_launcher import active_controller, active_payload  # noqa: E402
-from wit_rebot_sdk import KinematicsSession  # noqa: E402
+from WIT_commissioning.common.kinematics_session import KinematicsSession  # noqa: E402
 from wit_vision.grasping.collision import CollisionSweep  # noqa: E402
 
 CONFIG = PROJECT_ROOT / "WIT_vision/graspnet/config/graspnet.yaml"

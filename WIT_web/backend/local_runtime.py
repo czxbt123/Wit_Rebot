@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import socket
 import subprocess
 import time
 
@@ -21,7 +22,22 @@ except ImportError:  # Source checkout without editable package installation.
         witd_environment,
     )
 
-from .client import WitRebotClient
+
+def _address(endpoint: str) -> tuple[str, int]:
+    if ":" not in endpoint:
+        raise ValueError("WITD 地址格式应为 host:port")
+    host, port = endpoint.rsplit(":", 1)
+    if host not in {"127.0.0.1", "localhost"}:
+        raise ValueError("本地 Runtime 只允许连接本机 WITD")
+    return host, int(port)
+
+
+def _listening(endpoint: str, timeout: float = 0.3) -> bool:
+    try:
+        with socket.create_connection(_address(endpoint), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 class LocalRuntime:
@@ -42,7 +58,7 @@ class LocalRuntime:
         executable = self.repository / str(runtime["executable"])
         if not executable.is_file():
             raise FileNotFoundError(f"witd is not built: {executable}")
-        host, port = WitRebotClient._address(self.endpoint)
+        host, port = _address(self.endpoint)
         transport = runtime.get("transport", {})
         backend = "high_torque" if transport.get("type") == "high_torque_sdk_serial" else "dm"
         command = [
@@ -58,13 +74,9 @@ class LocalRuntime:
         return command
 
     def start(self, timeout: float = 8.0) -> "LocalRuntime":
-        probe = WitRebotClient(self.endpoint, timeout=0.3)
-        try:
-            probe.connect().close()
+        if _listening(self.endpoint):
             return self
-        except (OSError, RuntimeError):
-            pass
-        log_root = self.repository / "logs" / "wit_sdk"
+        log_root = self.repository / "logs" / "wit_web"
         log_root.mkdir(parents=True, exist_ok=True)
         environment = witd_environment(Path(self.command()[0]), self.repository)
         with (log_root / "witd.log").open("a", encoding="utf-8") as log:
@@ -76,11 +88,9 @@ class LocalRuntime:
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeError(f"witd exited during startup; see {log.name}")
-            try:
-                probe.connect().close()
+            if _listening(self.endpoint):
                 return self
-            except (OSError, RuntimeError):
-                time.sleep(0.1)
+            time.sleep(0.1)
         self.stop()
         raise TimeoutError(f"witd did not become ready at {self.endpoint}")
 

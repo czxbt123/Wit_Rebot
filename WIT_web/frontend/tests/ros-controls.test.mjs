@@ -116,7 +116,7 @@ test('Vision panel uses the configured URDF camera and keeps preview independent
     assert.match(indexSource, /id="toggle-vision"[\s\S]*?data-i18n="visual"/);
 });
 
-test('Vision panel omits unmanaged algorithm launch controls and keeps SDK Apps separate', () => {
+test('Vision panel omits unmanaged algorithm launch controls and keeps Demos separate', () => {
     for (const id of ['vision-algorithm-mode', 'vision-target-class', 'vision-extra-classes',
         'vision-algorithm-start', 'vision-algorithm-stop', 'vision-algorithm-status']) {
         assert.doesNotMatch(indexSource, new RegExp(`id="${id}"`));

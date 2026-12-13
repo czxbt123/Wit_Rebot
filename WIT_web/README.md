@@ -5,7 +5,7 @@ MoveIt、视觉环境和脚本均直接使用同一仓库中的现有内容。�
 Panthera-HT Host，来源和许可证见 `OFFICIAL_FRONTEND_BASELINE.md` 与
 `frontend/LICENSE.HighTorque`。
 
-网页不提供任意命令终端，避免额外脚本与当前连接争用串口。顶部“SDK 应用”通过
+网页不提供任意命令终端，避免额外脚本与当前连接争用串口。顶部“Demo”通过
 已经连接的唯一 `witd` 或 ROS 会话运行受控功能；当前提供重力补偿、状态反馈和 CSV
 记录入口。需要增加应用时，应扩展固定的后端 API，而不是从网页创建第二个硬件进程。
 
@@ -46,9 +46,9 @@ WTZN_OPEN_BROWSER=0 ./Wit_Rebot_start_ubuntu.sh
 
 默认访问地址为 <http://127.0.0.1:8088>。服务默认仅监听回环地址。
 
-## SDK 应用与示教
+## Demo 与示教
 
-连接普通 WITD 或 ROS 后，点击“SDK 应用”可启动带阻尼/自由重力补偿、查看关节反馈
+连接普通 WITD 或 ROS 后，点击“Demo”可选择普通、带阻尼或速度锁止重力补偿、查看关节反馈
 并按需记录 CSV。所有操作复用当前连接，因此不会产生串口竞争。
 
 “示教”面板提供两种明确的记录来源：
@@ -56,11 +56,11 @@ WTZN_OPEN_BROWSER=0 ./Wit_Rebot_start_ubuntu.sh
 - `仿真目标`：记录网页中拖动 TCP 或关节后形成的目标姿态，无须先发送给实机。
 - `实机反馈`：记录 WITD/ROS 返回的最新编码器姿态，适合重力补偿手拖示教。
 
-相同 SDK 仍可在系统终端独立使用：
+相同 Demo 仍可在系统终端独立使用：
 
 ```bash
-python -m pip install -e 'WIT_core[runtime]' -e WIT_sdk
-wit-rebot state
+python WIT_commissioning/demos/00_Wit_rebot_get_state.py
+python WIT_commissioning/demos/01_Wit_rebot_gravity_compensation.py
 ```
 
 写零、标定和其他维护操作继续在系统终端执行，并遵守各脚本自己的确认流程。

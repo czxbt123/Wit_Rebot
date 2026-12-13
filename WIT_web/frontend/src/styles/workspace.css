@@ -14,7 +14,8 @@
     z-index: 20000;
 }
 
-.sdk-content { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px; min-height: 0; }
+.sdk-content { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; gap: 10px; min-height: 0; }
+.sdk-gravity-options { display: grid; grid-template-columns: auto minmax(160px, 1fr); align-items: center; gap: 10px; }
 .sdk-runner-status { display: flex; gap: 8px; align-items: center; padding: 9px 12px; border: 1px solid var(--glass-border); border-radius: 7px; background: var(--panel-surface); }
 .sdk-status-dot { width: 9px; height: 9px; border-radius: 50%; background: #94a3b8; }
 .sdk-runner-status[data-tone="success"] .sdk-status-dot { background: #22c55e; }

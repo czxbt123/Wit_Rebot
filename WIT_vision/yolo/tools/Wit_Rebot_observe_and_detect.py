@@ -16,9 +16,9 @@ import yaml
 
 YOLO_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT / "WIT_core"))
-sys.path.insert(0, str(PROJECT_ROOT / "WIT_sdk"))
-from wit_rebot_sdk import KinematicsSession  # noqa: E402
+from WIT_commissioning.common.kinematics_session import KinematicsSession  # noqa: E402
 DEFAULT_POSE = PROJECT_ROOT / "WIT_vision/graspnet/config/graspnet.yaml"
 GRASPNET_RECORDS = PROJECT_ROOT / "WIT_vision/graspnet/records"
 GRASP_PREVIEW = (

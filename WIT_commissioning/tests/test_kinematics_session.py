@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-import wit_rebot_sdk.kinematics as module
-from wit_rebot_sdk import KinematicsSession
+import WIT_commissioning.common.kinematics_session as module
+from WIT_commissioning.common.kinematics_session import KinematicsSession
 
 
 def _fake_runtime(path: Path) -> Path:

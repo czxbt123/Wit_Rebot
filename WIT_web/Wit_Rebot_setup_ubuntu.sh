@@ -72,9 +72,9 @@ fi
 log "安装/更新 Python 依赖……"
 "${PYTHON}" -m pip install --upgrade pip
 "${PYTHON}" -m pip install -r "${PROJECT_DIR}/requirements.txt"
-"${PYTHON}" -m pip install -e "${REPOSITORY_DIR}/WIT_core[runtime]" -e "${REPOSITORY_DIR}/WIT_sdk"
+"${PYTHON}" -m pip install -e "${REPOSITORY_DIR}/WIT_core[runtime]"
 
-"${PYTHON}" -c 'import fastapi, uvicorn, yaml, wit_core, wit_rebot_sdk; print("[WTZN] Python 依赖检查通过")'
+"${PYTHON}" -c 'import fastapi, uvicorn, yaml, wit_core; print("[WTZN] Python 依赖检查通过")'
 
 if [[ "${WTZN_SKIP_RUNTIME:-0}" == "1" ]]; then
     log "已按 WTZN_SKIP_RUNTIME=1 跳过 C++ Runtime 构建。"

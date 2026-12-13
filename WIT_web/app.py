@@ -16,9 +16,6 @@ from pydantic import BaseModel, Field, FiniteFloat, field_validator
 from _monorepo import add_shared_packages
 
 add_shared_packages()
-SDK_ROOT = Path(__file__).resolve().parents[1] / "WIT_sdk"
-if str(SDK_ROOT) not in sys.path:
-    sys.path.insert(0, str(SDK_ROOT))
 
 from backend.witd_client import (
     PROTOCOL_NAME,
@@ -43,6 +40,7 @@ from backend.services.camera_preview import CameraPreview
 from backend.services.diagnostic_recording import DiagnosticRecording
 from backend.services.vision_algorithms import VisionAlgorithmControl
 from backend.services.sdk_demos import demo_catalog
+from backend.local_runtime import LocalRuntime
 from backend.services.active_robot_model import (
     PACKAGE_PREFIX,
     accessory_configuration,
@@ -52,9 +50,6 @@ from backend.services.active_robot_model import (
     selected_camera_mesh,
     update_accessory_configuration,
 )
-from wit_rebot_sdk import LocalRuntime
-
-
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 STATIC = ROOT / "static"
 APP_VERSION = "0.7.0"
@@ -528,7 +523,7 @@ async def web_accessories() -> dict:
         "configuration": accessory_configuration(DESCRIPTION),
         **accessory_options(DESCRIPTION),
         "applies_to": [
-            "web_model", "local_witd_payload", "sdk_local_runtime",
+            "web_model", "local_witd_payload", "web_local_runtime",
             "pinocchio", "ros2",
         ],
     }
@@ -579,7 +574,19 @@ async def sdk_gravity_start(body: DirectGravityDemoBody) -> dict:
         try:
             remote = await asyncio.to_thread(controller.rpc, "DEMO STATUS")
             if remote.get("task", {}).get("active"):
-                raise HTTPException(409, "已有受控 SDK 任务正在运行")
+                raise HTTPException(409, "已有受控 Demo 正在运行")
+            # Gravity mode owns J1--J6 directly and therefore requires the
+            # ordinary hold controller to release the whole arm first.  This
+            # happens through the same connected WITD, so no second serial
+            # process is created.
+            await asyncio.to_thread(controller.release_arm)
+            enabled = [
+                int(motor.get("motor_id", index + 1))
+                for index, motor in enumerate(controller.motors()[:6])
+                if motor.get("enabled_hint") is True
+            ]
+            if enabled:
+                raise HTTPException(409, f"J1～J6 尚未完全失能：{enabled}")
             command = "DEMO START GRAVITY {} {} {}".format(
                 body.mode,
                 ",".join(map(str, body.motor_ids)),

@@ -53,6 +53,11 @@ class FakeController:
             "grasp_result": "idle",
             "error": "",
         }
+        self.releases = 0
+
+    def release_arm(self):
+        self.releases += 1
+        return self.motors()
 
     def rpc(self, command):
         self.commands.append(command)
@@ -88,7 +93,7 @@ class FakeController:
         raise AssertionError(command)
 
     def motors(self):
-        return [{"motor_id": 1, "position": 0.12}]
+        return [{"motor_id": 1, "position": 0.12, "enabled_hint": False}]
 
 
 class FakeRos:

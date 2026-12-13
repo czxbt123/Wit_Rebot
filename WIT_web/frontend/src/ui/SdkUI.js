@@ -13,6 +13,8 @@ export class SdkUI {
         this.statusText = this.status?.querySelector('span:last-child');
         this.runButton = document.getElementById('sdk-run');
         this.stopButton = document.getElementById('sdk-stop');
+        this.gravityOptions = document.getElementById('sdk-gravity-options');
+        this.gravityMode = document.getElementById('sdk-gravity-mode');
         this.pending = false;
         this.active = false;
         this.demos = [];
@@ -85,6 +87,7 @@ export class SdkUI {
 
     showSelection(replace = true) {
         if (!this.selected || !this.output) return;
+        if (this.gravityOptions) this.gravityOptions.hidden = this.selected.id !== 'gravity';
         const title = i18n.getCurrentLanguage() === 'zh-CN'
             ? this.selected.name_zh : this.selected.name_en;
         const lines = [title, `$ ${this.selected.command}`];
@@ -105,7 +108,7 @@ export class SdkUI {
             }
             if (!this.connection.isConnected()) throw new Error(i18n.t('sdkConnectFirst'));
             if (demo.web_action === 'gravity') {
-                await this.startGravity('damped');
+                await this.startGravity(this.gravityMode?.value || 'damped');
                 return;
             }
             if (demo.web_action === 'safe_home') {

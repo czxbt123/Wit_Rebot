@@ -1644,8 +1644,8 @@
             #floating-joints-panel { max-height: calc(100dvh - var(--workspace-top) - var(--workspace-inset)); }
         }
     </style>
-  <script type="module" crossorigin src="/static/assets/main-CTVjyzhG.js"></script>
-  <link rel="stylesheet" crossorigin href="/static/assets/main-DySJT0Ry.css">
+  <script type="module" crossorigin src="/static/assets/main-DMAMRUCj.js"></script>
+  <link rel="stylesheet" crossorigin href="/static/assets/main-Cq-53ZCq.css">
 </head>
 <body>
     <div id="container">
@@ -1671,7 +1671,7 @@
                         <span data-i18n="teaching">Teaching</span>
                     </button>
                     <button type="button" class="tool-button" id="toggle-sdk" aria-controls="floating-sdk-panel" aria-expanded="false">
-                        <span data-i18n="sdkApplications">SDK 应用</span>
+                        <span data-i18n="sdkApplications">Demo</span>
                     </button>
                 </div>
 
@@ -1720,7 +1720,7 @@
                     <button type="button" data-open-tool="toggle-joints-panel"><span aria-hidden="true">☷</span><span class="workspace-sr-only" data-i18n="joints">Joints</span></button>
                     <button type="button" data-open-tool="toggle-tcp-control"><span aria-hidden="true">⌖</span><span class="workspace-sr-only" data-i18n="tcpControl">TCP Control</span></button>
                     <button type="button" data-xray-toggle aria-pressed="false"><span aria-hidden="true">◫</span><span class="workspace-sr-only" data-i18n="xrayMode">X-ray</span></button>
-                    <button type="button" data-open-tool="toggle-sdk"><span aria-hidden="true">▶</span><span class="workspace-sr-only" data-i18n="sdkApplications">SDK 应用</span></button>
+                    <button type="button" data-open-tool="toggle-sdk"><span aria-hidden="true">▶</span><span class="workspace-sr-only" data-i18n="sdkApplications">Demo</span></button>
                     <!-- Model Tree rail shortcut is hidden with the top-level entry.
                     <button type="button" data-open-tool="toggle-model-tree"><span aria-hidden="true">◇</span><span class="workspace-sr-only" data-i18n="modelStructure">Model Tree</span></button>
                     -->
@@ -1997,14 +1997,14 @@
             </div>
             <section id="floating-sdk-panel" class="floating-panel hidden" aria-labelledby="sdk-panel-title">
                 <div class="floating-panel-header">
-                    <span id="sdk-panel-title" data-i18n="sdkApplications">SDK 应用</span>
-                    <button type="button" class="panel-close-btn" aria-label="关闭 SDK 应用">×</button>
+                    <span id="sdk-panel-title" data-i18n="sdkApplications">Demo</span>
+                    <button type="button" class="panel-close-btn" aria-label="关闭 Demo">×</button>
                 </div>
                 <div class="floating-panel-content sdk-content">
                     <div id="sdk-task-status" class="sdk-runner-status"><span class="sdk-status-dot"></span><span data-i18n="sdkIdle">Idle</span></div>
                     <div class="sdk-runner-body">
                         <div class="sdk-script-column">
-                            <div class="sdk-column-title"><span data-i18n="sdkScriptList">示例脚本</span><span id="sdk-script-count"></span></div>
+                            <div class="sdk-column-title"><span data-i18n="sdkScriptList">Demo 程序</span><span id="sdk-script-count"></span></div>
                             <div id="sdk-script-list" class="sdk-script-list"></div>
                         </div>
                         <div class="sdk-output-column">
@@ -2012,6 +2012,14 @@
                             <pre id="sdk-output" class="sdk-output" data-i18n="sdkSelectScript">请选择一个示例脚本。</pre>
                         </div>
                     </div>
+                    <label id="sdk-gravity-options" class="sdk-gravity-options" hidden>
+                        <span data-i18n="sdkGravityMode">重力补偿模式</span>
+                        <select id="sdk-gravity-mode">
+                            <option value="free" data-i18n="sdkGravityFree">普通重力补偿</option>
+                            <option value="damped" data-i18n="sdkGravityDamped" selected>带阻尼重力补偿</option>
+                            <option value="velocity_lock" data-i18n="sdkGravityLock">速度锁止</option>
+                        </select>
+                    </label>
                     <div class="sdk-runner-actions">
                         <button type="button" id="sdk-run" class="control-button" data-i18n="sdkRun">▶ 运行</button>
                         <button type="button" id="sdk-stop" class="control-button danger" data-i18n="sdkStopTask" disabled>■ 停止</button>

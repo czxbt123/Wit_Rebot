@@ -2,7 +2,7 @@ from pathlib import Path
 
 import yaml
 
-from wit_rebot_sdk import LocalRuntime
+from backend.local_runtime import LocalRuntime
 
 
 def test_active_instance_accessories_become_witd_payload_arguments(tmp_path):
