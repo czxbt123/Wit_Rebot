@@ -906,6 +906,37 @@ int main() {
   calibrated_runtime.deactivateAll();
   calibrated_runtime.shutdown();
 
+  // A stale encoder zero can place disabled feedback outside the configured
+  // model range. Normal probes remain strict, but the maintenance probe must
+  // still expose raw feedback so an all-axis zero can recover the robot.
+  auto stale_zero_fake = std::make_unique<FakeTransport>(true);
+  auto* stale_zero_view = stale_zero_fake.get();
+  stale_zero_view->motion_limits[7] = limits;
+  stale_zero_view->positions[7] = -0.66;
+  runtime::RuntimeCore stale_zero_runtime(
+      {true, std::chrono::milliseconds(100), 200.0,
+       std::chrono::milliseconds(30), std::chrono::milliseconds(30), 64, 3,
+       std::chrono::milliseconds(5)},
+      std::make_unique<core::DmMotorClient>(std::move(stale_zero_fake)));
+  stale_zero_runtime.configureJoint(
+      7, 0x17, limits, {0.0, 1.78, 3.0, 70.0, 60.0, 0.02});
+  stale_zero_runtime.start();
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  assert(stale_zero_runtime.state() == runtime::RuntimeState::ready);
+  assert(stale_zero_runtime.feedbackSnapshot().count(7) == 1);
+  bool strict_stale_zero_rejected = false;
+  try {
+    (void)stale_zero_runtime.probeDisabledFeedback({7});
+  } catch (const std::runtime_error&) {
+    strict_stale_zero_rejected = true;
+  }
+  assert(strict_stale_zero_rejected);
+  const auto raw_stale_zero =
+      stale_zero_runtime.probeDisabledRawFeedback({7});
+  assert(std::abs(raw_stale_zero.at(7).motor_position_rad + 0.66) < 0.001);
+  assert(stale_zero_runtime.state() == runtime::RuntimeState::ready);
+  stale_zero_runtime.shutdown();
+
   auto service_fake = std::make_unique<FakeTransport>(true);
   auto* service_view = service_fake.get();
   service_view->motion_limits[4] = limits;

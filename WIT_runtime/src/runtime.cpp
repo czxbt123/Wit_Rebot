@@ -167,7 +167,14 @@ std::map<std::uint8_t, RuntimeFeedback> RuntimeCore::probeDisabledFeedback(
   if (motor_ids.empty()) {
     throw std::invalid_argument("feedback probe requires at least one motor");
   }
-  return probeDisabledFeedbackLocked(motor_ids, timeout);
+  return probeDisabledFeedbackLocked(motor_ids, timeout, false);
+}
+
+std::map<std::uint8_t, RuntimeFeedback> RuntimeCore::probeDisabledRawFeedback(
+    const std::vector<std::uint8_t>& motor_ids,
+    std::chrono::milliseconds timeout) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return probeDisabledFeedbackLocked(motor_ids, timeout, true);
 }
 
 std::map<std::uint8_t, RuntimeFeedback> RuntimeCore::prepareGravityControl(
@@ -735,7 +742,10 @@ void RuntimeCore::runControlCycle(Clock::time_point now) noexcept {
           next_idle_feedback_request_ = now + config_.idle_feedback_interval;
           hardware_->requestFeedback();
         }
-        drainFeedbackLocked(now);
+        // A stale hardware zero must not make the disabled maintenance path
+        // unreachable. Keep the runtime ready and publish the raw coordinate;
+        // powered operation still uses strict calibrated-range validation.
+        drainFeedbackLocked(now, true);
       } catch (const std::exception& error) {
         enterFaultLocked(std::string("idle feedback failed: ") + error.what());
       } catch (...) {
@@ -746,7 +756,7 @@ void RuntimeCore::runControlCycle(Clock::time_point now) noexcept {
   }
   try {
     hardware_->requestFeedback();
-    drainFeedbackLocked(now);
+    drainFeedbackLocked(now, false);
     validateFeedbackLocked(now);
     updateGravityControlLocked(now);
     for (const auto motor_id : active_motors_) {
@@ -766,7 +776,8 @@ void RuntimeCore::runControlCycle(Clock::time_point now) noexcept {
   }
 }
 
-void RuntimeCore::drainFeedbackLocked(Clock::time_point now) {
+void RuntimeCore::drainFeedbackLocked(
+    Clock::time_point now, bool allow_unmapped_position) {
   for (std::size_t count = 0;
        count < config_.max_receive_frames_per_cycle; ++count) {
     const auto feedback =
@@ -774,7 +785,7 @@ void RuntimeCore::drainFeedbackLocked(Clock::time_point now) {
     if (!feedback.has_value()) {
       return;
     }
-    consumeFeedbackLocked(*feedback, now);
+    consumeFeedbackLocked(*feedback, now, allow_unmapped_position);
   }
 }
 
@@ -817,13 +828,27 @@ double RuntimeCore::unwrapPositionLocked(
 }
 
 void RuntimeCore::consumeFeedbackLocked(
-    const wit::core::MotionFeedback& feedback, Clock::time_point now) {
+    const wit::core::MotionFeedback& feedback, Clock::time_point now,
+    bool allow_unmapped_position) {
   const auto motor_id = feedback.motor_id;
   if (motor_id == 0 || motion_limits_.find(motor_id) == motion_limits_.end()) {
     return;
   }
   auto motion = feedback;
-  motion.position = unwrapPositionLocked(motor_id, motion.position);
+  try {
+    motion.position = unwrapPositionLocked(motor_id, motion.position);
+  } catch (const std::runtime_error&) {
+    if (!allow_unmapped_position || !active_motors_.empty() ||
+        state_ != RuntimeState::ready) {
+      throw;
+    }
+    // Maintenance/read-only state: expose the unwrapped calibrated encoder
+    // value so ZERO_ALL can recover a stale zero. Never use this fallback in
+    // an active control cycle.
+    const auto calibration = calibrations_.at(motor_id);
+    motion.position = calibration.direction *
+        (feedback.position - calibration.zero_offset_rad);
+  }
   const auto direction = calibrations_.at(motor_id).direction;
   motion.velocity *= direction;
   motion.torque *= direction;
@@ -1022,7 +1047,8 @@ void RuntimeCore::updateGravityControlLocked(Clock::time_point now) {
 std::map<std::uint8_t, RuntimeFeedback>
 RuntimeCore::probeDisabledFeedbackLocked(
     const std::vector<std::uint8_t>& motor_ids,
-    std::chrono::milliseconds timeout) {
+    std::chrono::milliseconds timeout,
+    bool allow_unmapped_position) {
   if (timeout.count() <= 0) {
     throw std::invalid_argument("feedback probe timeout must be positive");
   }
@@ -1052,7 +1078,8 @@ RuntimeCore::probeDisabledFeedbackLocked(
     const auto feedback =
         hardware_->receiveFeedback(std::chrono::milliseconds(1));
     if (feedback.has_value()) {
-      consumeFeedbackLocked(*feedback, Clock::now());
+      consumeFeedbackLocked(
+          *feedback, Clock::now(), allow_unmapped_position);
     }
     bool complete = true;
     for (const auto motor_id : motor_ids) {

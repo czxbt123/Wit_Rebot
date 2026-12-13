@@ -107,6 +107,12 @@ class RuntimeCore final {
   std::map<std::uint8_t, RuntimeFeedback> probeDisabledFeedback(
       const std::vector<std::uint8_t>& motor_ids,
       std::chrono::milliseconds timeout = std::chrono::milliseconds(250));
+  // Maintenance-only probe used before writing a new hardware zero. It keeps
+  // the drives disabled and returns raw encoder coordinates even when the old
+  // zero cannot map into the configured joint range.
+  std::map<std::uint8_t, RuntimeFeedback> probeDisabledRawFeedback(
+      const std::vector<std::uint8_t>& motor_ids,
+      std::chrono::milliseconds timeout = std::chrono::milliseconds(250));
   std::map<std::uint8_t, RuntimeFeedback> prepareGravityControl(
       std::chrono::milliseconds timeout = std::chrono::milliseconds(250),
       const std::vector<std::uint8_t>& auxiliary_motor_ids = {});
@@ -157,9 +163,11 @@ class RuntimeCore final {
   };
 
   void runControlCycle(Clock::time_point now) noexcept;
-  void drainFeedbackLocked(Clock::time_point now);
+  void drainFeedbackLocked(Clock::time_point now,
+                           bool allow_unmapped_position = false);
   void consumeFeedbackLocked(
-      const wit::core::MotionFeedback& feedback, Clock::time_point now);
+      const wit::core::MotionFeedback& feedback, Clock::time_point now,
+      bool allow_unmapped_position = false);
   void validateFeedbackLocked(Clock::time_point now);
   void updateGravityControlLocked(Clock::time_point now);
   void validateCommandLocked(
@@ -170,7 +178,8 @@ class RuntimeCore final {
   void dispatchLatchedLocked(std::uint8_t motor_id);
   std::map<std::uint8_t, RuntimeFeedback> probeDisabledFeedbackLocked(
       const std::vector<std::uint8_t>& motor_ids,
-      std::chrono::milliseconds timeout);
+      std::chrono::milliseconds timeout,
+      bool allow_unmapped_position = false);
   double unwrapPositionLocked(std::uint8_t motor_id, double raw_position) const;
   void tickLocked(Clock::time_point now) noexcept;
   bool tryHoldPositionLocked(Clock::time_point now) noexcept;

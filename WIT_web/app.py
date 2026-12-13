@@ -1357,9 +1357,12 @@ async def release_arm() -> dict:
 
 @app.post("/api/arm/set-zero")
 async def set_arm_zero(body: ArmSetZeroBody) -> dict:
-    """Set J1--J7 together at the prescribed mechanical reference pose."""
+    """Set disabled J1--J7 together at the prescribed mechanical reference pose."""
     if not body.safety_confirmed:
-        raise HTTPException(400, "请确认全部电机已失能，并理解该操作会改变关节坐标")
+        raise HTTPException(
+            400,
+            "请确认 J1～J7 均已失能并处于机械零位，且 J7 夹爪已完全闭合",
+        )
     try:
         motors = await asyncio.to_thread(controller.set_all_motor_zeros)
         return {

@@ -497,17 +497,12 @@ std::string WitdService::dispatch(
     }
     std::vector<std::uint8_t> ids;
     for (const auto& joint : witAllJointProfiles()) ids.push_back(joint.motor_id);
-    const auto before = runtime_.probeDisabledFeedback(
+    const auto before = runtime_.probeDisabledRawFeedback(
         ids, std::chrono::milliseconds(1200));
-    const auto gripper = before.find(7);
-    constexpr double kGripperClosedToleranceRad = 0.10;
-    if (gripper == before.end() ||
-        !std::isfinite(gripper->second.motion.position) ||
-        std::abs(gripper->second.motion.position -
-                 witGripperClosedPositionRad()) > kGripperClosedToleranceRad) {
-      throw std::logic_error(
-          "七轴设零前必须先将 J7 夹爪完全闭合到 0 rad 机械基准");
-    }
+    // The old encoder zero may be arbitrarily far from the configured model
+    // range; that is exactly what this maintenance command repairs. Physical
+    // reference confirmation is performed by the Web/API caller, while this
+    // raw probe verifies that all seven drives are disabled and stationary.
     std::string reset_timeout;
     try {
       runtime_.setAllMotorZeros(ids);
