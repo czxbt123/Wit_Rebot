@@ -71,6 +71,7 @@ enum class Mode {
   status,
   self_test,
   probe_disabled,
+  hardware_info,
   motor_zero,
   gravity_test,
   fk_preview,
@@ -306,6 +307,7 @@ void usage(std::ostream& output) {
       << "       [--shadow-simulator mujoco@127.0.0.1:9765 "
          "--shadow-log logs/witd/simulator_shadow.csv]\n"
       << "  witd --probe-disabled [--device /dev/ttyACM0] [--baud 921600]\n"
+      << "  witd --hardware-info (Wit_Rebot_HT/Linux; read-only)\n"
       << "  witd --set-motor-zero <1..6> [--zero-preview] (Wit_Rebot_HT/Linux)\n"
       << "  witd --monitor-disabled [--rpc-port 8765] (Wit_Rebot_HT/Linux)\n"
       << "  witd --gravity-test --confirm-supported --motors 4 "
@@ -493,6 +495,8 @@ Options parseOptions(int argc, char** argv) {
       options.mode = Mode::self_test;
     } else if (argument == "--probe-disabled") {
       options.mode = Mode::probe_disabled;
+    } else if (argument == "--hardware-info") {
+      options.mode = Mode::hardware_info;
     } else if (argument == "--set-motor-zero") {
       const auto joint = requireValue(argc, argv, index);
       if (joint.size() != 1 || joint.front() < '1' || joint.front() > '7') {
@@ -6490,13 +6494,17 @@ int main(int argc, char** argv) {
     const auto handoff_deadline = std::chrono::steady_clock::now() +
                                   std::chrono::seconds(8);
     // 设零确认期间独占仓库内的硬件会话，防止另一控制器同时启动。
-    const bool setting_zero = options.mode == Mode::motor_zero;
-    const auto hardware_lock = setting_zero ? LOCK_EX : LOCK_SH;
+    const bool exclusive_hardware =
+        options.mode == Mode::motor_zero || options.mode == Mode::hardware_info;
+    const auto hardware_lock = exclusive_hardware ? LOCK_EX : LOCK_SH;
     while (true) {
       if (priority.tryLock(LOCK_SH) && hardware.tryLock(hardware_lock)) break;
       if (std::chrono::steady_clock::now() >= handoff_deadline) {
-        if (setting_zero) {
-          throw std::runtime_error("设零需要独占硬件，请先正常退出实机控制会话");
+        if (exclusive_hardware) {
+          throw std::runtime_error(
+              options.mode == Mode::motor_zero
+                  ? "设零需要独占硬件，请先正常退出实机控制会话"
+                  : "版本查询需要独占通信板，请先正常退出实机控制会话和厂家上位机");
         }
         throw std::runtime_error("等待失能监测释放串口超时");
       }
@@ -6516,6 +6524,22 @@ int main(int argc, char** argv) {
 #endif
     if (options.mode == Mode::probe_disabled) {
       return runDisabledProbe(options);
+    }
+    if (options.mode == Mode::hardware_info) {
+      if (options.backend != "high_torque" ||
+          options.transport_type != "high_torque_sdk_serial") {
+        throw std::runtime_error("版本查询仅支持当前 Wit_Rebot_HT 高擎后端");
+      }
+      const auto deployment = wit::runtime::witDeploymentProfile();
+      if (options.device != deployment.device ||
+          std::filesystem::weakly_canonical(options.vendor_config) !=
+              std::filesystem::weakly_canonical(deployment.vendor_config)) {
+        throw std::runtime_error("版本查询须使用当前构建的 HT 通信配置");
+      }
+      auto hardware_backend = openHardware(options);
+      hardware_backend->close();
+      std::cout << "WIT hardware version query completed; no motor was enabled.\n";
+      return 0;
     }
     if (options.mode == Mode::motor_zero) {
       return runMotorZero(options);
