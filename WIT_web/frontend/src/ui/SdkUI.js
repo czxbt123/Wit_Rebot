@@ -1,5 +1,51 @@
 import { i18n } from '../utils/i18n.js';
 
+export function displayWidth(value) {
+    let width = 0;
+    for (const character of String(value)) {
+        const code = character.codePointAt(0);
+        width += (
+            (code >= 0x1100 && code <= 0x115f)
+            || (code >= 0x2e80 && code <= 0xa4cf)
+            || (code >= 0xac00 && code <= 0xd7a3)
+            || (code >= 0xf900 && code <= 0xfaff)
+            || (code >= 0xfe10 && code <= 0xfe6f)
+            || (code >= 0xff00 && code <= 0xff60)
+            || (code >= 0x1f300 && code <= 0x1faff)
+        ) ? 2 : 1;
+    }
+    return width;
+}
+
+export function padDisplay(value, width) {
+    const text = String(value);
+    return text + ' '.repeat(Math.max(0, width - displayWidth(text)));
+}
+
+export function renderFirmwareReport(value) {
+    const versions = new Map((value.motors || []).map((motor) => [
+        Number(motor.motor_id), String(motor.version || ''),
+    ]));
+    const lines = [
+        'Wit_Rebot_HT 固件版本',
+        '======================================================',
+        `高擎 SDK              v${value.sdk_version || '未读取'}`,
+        '------------------------------------------------------',
+        `${padDisplay('关节', 12)}${padDisplay('电机 ID', 14)}固件版本`,
+    ];
+    for (let motorId = 1; motorId <= 7; motorId += 1) {
+        const label = motorId === 7 ? 'J7 夹爪' : `J${motorId}`;
+        const version = versions.get(motorId);
+        lines.push(
+            `${padDisplay(label, 12)}${padDisplay(motorId, 14)}`
+            + `${version && version !== '0.0.0' ? `v${version}` : '未读取'}`,
+        );
+    }
+    lines.push('======================================================');
+    lines.push('只读查询：未使能电机，也未发送运动命令。');
+    return lines.join('\n');
+}
+
 export class SdkUI {
     constructor(panelManager, connection) {
         this.panelManager = panelManager;
@@ -108,22 +154,7 @@ export class SdkUI {
             if (demo.web_action === 'firmware') {
                 if (!this.connection.isConnected()) throw new Error(i18n.t('sdkConnectFirst'));
                 const value = await this.connection.request('/api/sdk/firmware', { cache: 'no-store' });
-                const versions = new Map((value.motors || []).map((motor) => [
-                    Number(motor.motor_id), String(motor.version || ''),
-                ]));
-                const lines = [
-                    'Wit_Rebot_HT 固件版本',
-                    '================================',
-                    `高擎 SDK             v${value.sdk_version || '未读取'}`,
-                    '--------------------------------',
-                ];
-                for (let motorId = 1; motorId <= 7; motorId += 1) {
-                    const label = motorId === 7 ? 'J7 夹爪' : `J${motorId}`;
-                    lines.push(`${label.padEnd(12, ' ')}电机 ${motorId}    v${versions.get(motorId) || '未读取'}`);
-                }
-                lines.push('================================');
-                lines.push('只读查询：未使能电机，也未发送运动命令。');
-                this.appendOutput(lines.join('\n'));
+                this.appendOutput(renderFirmwareReport(value));
                 this.setStatus(i18n.t('sdkCompleted'), 'success');
                 return;
             }

@@ -7,7 +7,6 @@ import argparse
 from contextlib import ExitStack
 import json
 import math
-import os
 from pathlib import Path
 import socket
 import subprocess
@@ -96,13 +95,17 @@ def idle_observer_command(argv: list[str], port: int) -> tuple[list[str], dict]:
             active_file, find_witd, witd_environment,
         )
     except ModuleNotFoundError as error:
-        project_python = PROJECT_ROOT / "miniforge3/envs/wit-rebot/bin/python"
-        if (
-            error.name == "yaml" and project_python.is_file()
-            and project_python.resolve() != Path(sys.executable).resolve()
-        ):
-            os.execv(str(project_python), [str(project_python), __file__, *argv])
-        raise RuntimeError("失能监测需要项目的 wit-rebot Python 环境") from error
+        if error.name != "yaml":
+            raise
+        from WIT_commissioning.common.python_environment import (
+            reexec_with_project_python,
+        )
+        try:
+            reexec_with_project_python(
+                PROJECT_ROOT, Path(__file__), argv, "yaml"
+            )
+        except RuntimeError as environment_error:
+            raise RuntimeError(str(environment_error)) from error
 
     runtime = active_file("deployment")[1]["runtime"]
     if runtime["transport"]["type"] != "high_torque_sdk_serial":

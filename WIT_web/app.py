@@ -575,7 +575,7 @@ async def sdk_firmware() -> dict:
     if not controller.connected:
         raise HTTPException(409, "请先使用普通 WITD 连接机械臂")
     try:
-        return await asyncio.to_thread(controller.rpc, "HARDWARE_INFO")
+        result = await asyncio.to_thread(controller.rpc, "HARDWARE_INFO")
     except Exception as exc:
         if "unknown" in str(exc).lower() or "HARDWARE_INFO" in str(exc):
             raise HTTPException(
@@ -583,6 +583,22 @@ async def sdk_firmware() -> dict:
                 "当前 witd 版本过旧，不支持固件查询；请停止 Web，更新代码后重新启动以自动重编译 Runtime",
             ) from exc
         raise HTTPException(400, str(exc)) from exc
+    versions = {
+        int(item.get("motor_id", 0)): str(item.get("version", ""))
+        for item in result.get("motors", [])
+        if isinstance(item, dict)
+    }
+    missing = [
+        motor_id for motor_id in range(1, 8)
+        if versions.get(motor_id, "") in {"", "0.0.0"}
+    ]
+    if missing:
+        joints = "、".join(f"J{motor_id}" for motor_id in missing)
+        raise HTTPException(
+            503,
+            f"{joints} 固件版本回包不完整；请检查电机供电和串口后重新连接 WITD",
+        )
+    return result
 
 
 @app.post("/api/sdk/gravity/start", status_code=202)

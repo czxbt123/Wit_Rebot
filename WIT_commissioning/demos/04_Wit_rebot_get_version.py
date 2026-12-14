@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -161,10 +160,15 @@ def main(argv: list[str] | None = None) -> int:
     except ModuleNotFoundError as error:
         if error.name != "yaml":
             raise
-        project_python = PROJECT_ROOT / "miniforge3/envs/wit-rebot/bin/python"
-        if project_python.is_file() and project_python.resolve() != Path(sys.executable).resolve():
-            os.execv(str(project_python), [str(project_python), __file__, *(argv or sys.argv[1:])])
-        print("请先安装项目 Python 环境。", file=sys.stderr)
+        from WIT_commissioning.common.python_environment import (
+            reexec_with_project_python,
+        )
+        try:
+            reexec_with_project_python(
+                PROJECT_ROOT, Path(__file__), argv or sys.argv[1:], "yaml"
+            )
+        except RuntimeError as environment_error:
+            print(str(environment_error), file=sys.stderr)
     except subprocess.TimeoutExpired:
         print("版本查询超时，请检查通信板、电源和串口占用。", file=sys.stderr)
     except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:

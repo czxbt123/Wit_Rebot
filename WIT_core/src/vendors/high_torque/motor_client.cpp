@@ -91,6 +91,21 @@ struct HighTorqueMotorClient::Impl
       throw std::runtime_error(
           "HighTorque SDK config did not create any motors");
     }
+
+    // The official SDK stores an all-zero version until the asynchronous
+    // reply has arrived.  A busy USB serial link can miss the constructor's
+    // first query, which previously leaked the placeholder as "v0.0.0" to
+    // WITD and the Web UI.  Retry once while the adapter is still disabled.
+    const auto version_missing = std::any_of(
+        motors.begin(), motors.end(), [](const auto& entry) {
+          const auto* version = entry.second == nullptr
+              ? nullptr : entry.second->get_version();
+          return version == nullptr || version->major == 0;
+        });
+    if (version_missing)
+    {
+      robot->check_motor_connection_version();
+    }
   }
 
   motor& requireMotor(std::uint8_t motor_id) const
@@ -259,7 +274,7 @@ HighTorqueMotorClient::hardwareVersionInfo() const
       continue;
     }
     const auto* version = item->get_version();
-    if (version == nullptr)
+    if (version == nullptr || version->major == 0)
     {
       continue;
     }

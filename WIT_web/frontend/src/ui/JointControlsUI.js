@@ -672,7 +672,7 @@ export class JointControlsUI {
         valueInput.type = 'number';
         valueInput.className = 'joint-value-input';
         valueInput.setAttribute('data-joint-input', joint.name);
-        valueInput.step = '0.01';
+        valueInput.step = this.angleUnit === 'deg' ? '0.1' : '0.0001';
 
         const valueUnit = document.createElement('span');
         valueUnit.className = 'joint-value-unit';
@@ -697,12 +697,13 @@ export class JointControlsUI {
         const updateValueInput = (feedbackValue = undefined) => {
             const value = Number.isFinite(feedbackValue) ? feedbackValue : parseFloat(slider.value);
             const displayValue = this.toDisplayAngle(value);
-            const quantum = this.angleUnit === 'deg' ? 0.1 : 0.01;
+            const quantum = this.angleUnit === 'deg' ? 0.1 : 0.0001;
             const stableValue = Number.isFinite(feedbackValue)
                 ? this.stableFeedbackDisplay(`joint:${joint.name}:${this.angleUnit}`, displayValue, quantum)
                 : displayValue;
-            const text = stableValue.toFixed(this.angleUnit === 'deg' ? 1 : 2);
-            setInputValue(valueInput, text === '-0.00' || text === '-0.0' ? text.slice(1) : text);
+            const decimals = this.angleUnit === 'deg' ? 1 : 4;
+            const text = stableValue.toFixed(decimals);
+            setInputValue(valueInput, Number(text) === 0 ? (0).toFixed(decimals) : text);
         };
 
         updateLabels();
@@ -818,6 +819,7 @@ export class JointControlsUI {
         div._updateDisplay = (feedbackValue = undefined) => {
             updateValueInput(feedbackValue);
             updateLabels();
+            valueInput.step = this.angleUnit === 'deg' ? '0.1' : '0.0001';
             valueUnit.textContent = this.angleUnit === 'deg' ? '°' : 'rad';
         };
 
