@@ -36,7 +36,11 @@ export class JointControlsUI {
         this.pendingJointValues = new Map(); // joint index -> staged value
         // Desired ceiling exposed by Motion Studio. Per-joint runtime and
         // URDF/MoveIt limits remain authoritative and may reduce this value.
-        this.commandVelocity = 1.0;
+        // One canonical default is shared by joint commands and TCP staging.
+        // setupJointControls() is called again after model/language/view changes,
+        // so starting at the old 1.0 value made those actions silently raise the
+        // operator's 0.3 rad/s limit.
+        this.commandVelocity = 0.3;
         this.commandVelocityMaximum = 3.0;
         this.velocityInput = null;
         this.velocityValue = null;
@@ -861,7 +865,7 @@ export class JointControlsUI {
         const applyVelocity = (value, updateSlider = true) => {
             const min = parseFloat(velocitySlider.min);
             const max = parseFloat(velocitySlider.max);
-            const fallback = Number.isFinite(this.commandVelocity) ? this.commandVelocity : 1.0;
+            const fallback = Number.isFinite(this.commandVelocity) ? this.commandVelocity : 0.3;
             const nextValue = Number.isNaN(value) ? fallback : Math.max(min, Math.min(max, value));
             this.commandVelocity = nextValue;
             velocityValue.value = this.toDisplayAngle(this.commandVelocity).toFixed(2);
@@ -1826,7 +1830,7 @@ export class JointControlsUI {
 
         if (Object.keys(jointPositions).length === 0 && gripperPosition === null) return;
 
-        const velocity = Number.isFinite(this.commandVelocity) ? this.commandVelocity : 1.0;
+        const velocity = Number.isFinite(this.commandVelocity) ? this.commandVelocity : 0.3;
         const sent = this.robotConnection.moveJoints(jointPositions, velocity, gripperPosition);
         const accepted = () => {
             this.pendingJointValues.clear();

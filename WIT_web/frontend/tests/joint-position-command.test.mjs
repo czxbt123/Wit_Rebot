@@ -129,7 +129,7 @@ test('Send Position sends edits only despite feedback drift, including repeated 
         assert.equal(sliders[2].value, 1.23);
         ui.sendPendingJointPositions();
         assert.deepEqual(sent.at(-1), {
-            event: 'move_all', data: { joint_positions: { 0: 0.4 }, velocity: 1.0 },
+            event: 'move_all', data: { joint_positions: { 0: 0.4 }, velocity: 0.3 },
         });
         assert.equal(ui.pendingJointValues.size, 0);
 
@@ -143,12 +143,12 @@ test('Send Position sends edits only despite feedback drift, including repeated 
         ui.pendingJointValues.set(6, 0.9);
         ui.sendPendingJointPositions();
         assert.deepEqual(sent.at(-1).data, {
-            joint_positions: { 2: 1.1, 4: -0.2 }, velocity: 1.0, gripper: 0.9,
+            joint_positions: { 2: 1.1, 4: -0.2 }, velocity: 0.3, gripper: 0.9,
         });
 
         ui.pendingJointValues.set(6, 0.5);
         ui.sendPendingJointPositions();
-        assert.deepEqual(sent.at(-1).data, { joint_positions: {}, velocity: 1.0, gripper: 0.5 });
+        assert.deepEqual(sent.at(-1).data, { joint_positions: {}, velocity: 0.3, gripper: 0.5 });
         ui.sendPendingJointPositions();
         assert.equal(sent.length, 4);
     } finally {

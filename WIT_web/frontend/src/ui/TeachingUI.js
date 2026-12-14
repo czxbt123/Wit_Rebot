@@ -2,6 +2,33 @@ import { i18n } from '../utils/i18n.js';
 
 const STORAGE_KEY = 'wit-teaching-waypoints-v1';
 const ACTIVE_STATES = new Set(['starting', 'running', 'stopping']);
+const DIRECT_TARGET_TOLERANCE_RAD = 0.03;
+const DIRECT_MIN_TIMEOUT_MS = 12000;
+const DIRECT_MAX_TIMEOUT_MS = 120000;
+
+export function directPlaybackTimeoutMs(start, target, velocity) {
+    const from = Array.isArray(start) ? start : [];
+    const to = Array.isArray(target) ? target : [];
+    const maxDistance = to.reduce((largest, value, index) => {
+        const initial = Number(from[index]);
+        return Number.isFinite(initial) && Number.isFinite(value)
+            ? Math.max(largest, Math.abs(value - initial)) : largest;
+    }, 0);
+    const speed = Math.max(0.05, Number(velocity) || 0.2);
+    // POS_VEL commands may accelerate, settle and converge under load. Allow
+    // 80% timing margin plus three seconds instead of imposing a fixed 12 s.
+    const estimated = maxDistance / speed * 1000 * 1.8 + 3000;
+    return Math.min(DIRECT_MAX_TIMEOUT_MS,
+        Math.max(DIRECT_MIN_TIMEOUT_MS, Math.ceil(estimated)));
+}
+
+export function directTargetReached(actual, target) {
+    return Array.isArray(actual) && actual.length >= 6 &&
+        Array.isArray(target) && target.length === 6 &&
+        target.every((value, index) =>
+            Number.isFinite(actual[index]) &&
+            Math.abs(actual[index] - value) <= DIRECT_TARGET_TOLERANCE_RAD);
+}
 
 function validPoint(point) {
     return Array.isArray(point?.positions) && point.positions.length === 6 &&
@@ -208,9 +235,12 @@ export class TeachingUI {
                     this.status = { state: 'running', active: true, repeat, repeats,
                         point: index + 1, points: this.points.length };
                     this.renderControls();
+                    const startPositions = this.connection.getState()?.positions;
                     const targets = Object.fromEntries(this.points[index].positions.map((value, joint) => [joint, value]));
                     await this.connection.moveJoints(targets, velocity, null);
-                    await this.waitForDirectTarget(this.points[index].positions, token);
+                    await this.waitForDirectTarget(
+                        this.points[index].positions, token, velocity, startPositions,
+                    );
                 }
             }
             if (token === this.directPlaybackToken) this.status = {
@@ -230,16 +260,16 @@ export class TeachingUI {
         }
     }
 
-    async waitForDirectTarget(target, token) {
+    async waitForDirectTarget(target, token, velocity, startPositions) {
+        const timeoutMs = directPlaybackTimeoutMs(startPositions, target, velocity);
         const started = performance.now();
-        while (token === this.directPlaybackToken && performance.now() - started < 12000) {
+        while (token === this.directPlaybackToken && performance.now() - started < timeoutMs) {
             const actual = this.connection.getState()?.positions;
-            if (Array.isArray(actual) && actual.length >= 6 &&
-                target.every((value, index) => Math.abs(actual[index] - value) <= 0.02)) return;
+            if (directTargetReached(actual, target)) return;
             await new Promise(resolve => setTimeout(resolve, 100));
         }
         if (token !== this.directPlaybackToken) throw new Error(i18n.t('teachingStopped'));
-        throw new Error('示教点在 12 秒内未到位');
+        throw new Error(`示教点在 ${Math.ceil(timeoutMs / 1000)} 秒内未到位`);
     }
 
     async refreshStatus() {

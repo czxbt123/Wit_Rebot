@@ -285,7 +285,7 @@ test('TCP live follow defaults on and drag release, blur, and stale feedback sto
 });
 
 test('real-robot desired speed uses the product limit while ROS keeps normalized scaling', () => {
-    assert.match(jointUiSource, /this\.commandVelocity = 1\.0/);
+    assert.match(jointUiSource, /this\.commandVelocity = 0\.3/);
     assert.match(jointUiSource, /this\.commandVelocityMaximum = 3\.0/);
     assert.match(jointUiSource, /velocitySlider\.max = this\.commandVelocityMaximum\.toString\(\)/);
     assert.match(jointUiSource, /Math\.min\(\.\.\.configuredVelocityLimits\)/);
