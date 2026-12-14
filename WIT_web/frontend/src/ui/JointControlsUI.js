@@ -1520,13 +1520,20 @@ export class JointControlsUI {
                 this.applyJointToModel(probe, name, source.currentValue, true, false);
             }
         }
+        // A model loaded from feedback can already contain a reported contact
+        // (for example link2 <-> link5 in a tightly folded pose).  Do not let
+        // that pre-existing contact lock every joint, including J1 which only
+        // rotates the complete arm about the base.  Keep blocking contacts
+        // introduced by this drag while allowing motion that preserves or
+        // escapes the current contact set.
+        const baseline = new Set(check?.() || []);
         const step = strict ? Math.PI / 720 : joint.type === 'prismatic' ? OFFLINE_LINEAR_STEP : OFFLINE_ANGLE_STEP;
         const count = Math.max(1, Math.ceil(Math.abs(target - start) / step));
         let accepted = start;
         for (let sample = 1; sample <= count; sample++) {
             const value = sample === count ? target : start + (target - start) * sample / count;
             this.applyJointToModel(probe, joint.name, value, true, false);
-            const contacts = check();
+            const contacts = (check?.() || []).filter(contact => !baseline.has(contact));
             if (contacts.length) return { accepted, contacts };
             accepted = value;
         }
@@ -1567,6 +1574,10 @@ export class JointControlsUI {
                 joint.limits = { ...limits, lower, upper };
             }
         }
+        // Use the current measured/staged pose as the collision baseline.  A
+        // stale contact must not make the Web UI impossible to recover from;
+        // only contacts newly introduced by the candidate motion are blocked.
+        const baseline = new Set(check?.() || []);
         const rotating = operation === 'rotate';
         const limit = rotating ? frameRotationStep : frameTranslationStep;
         const step = Math.max(-limit, Math.min(limit, distance));
@@ -1592,7 +1603,7 @@ export class JointControlsUI {
                 for (const { name, start, end } of segments) {
                     setProbeJoint(name, sample === count ? end : start + (end - start) * sample / count);
                 }
-                const contacts = check?.() || [];
+                const contacts = (check?.() || []).filter(contact => !baseline.has(contact));
                 if (contacts.length) return { status: 'collision', contacts };
                 if (tcpJog) {
                     targetFrame.getWorldPosition(sampledPosition).sub(tcpJog.origin);

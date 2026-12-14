@@ -63,7 +63,8 @@ test('TCP drag advances the pose at its configured servo step', () => {
     let blockMidpoint = true;
     ui.createFrameProbe = () => ({
         probe, frame: probeParent,
-        check: () => blockMidpoint && probe.getJoint().currentValue < 0.0006 ? ['Workpiece'] : [],
+        check: () => blockMidpoint && probe.getJoint().currentValue > 0 &&
+            probe.getJoint().currentValue < 0.0006 ? ['Workpiece'] : [],
     });
     const preview = () => ui.moveOfflineFrame(model, model.getLink().threeObject, null, 0, true, 'translate', null,
         { tcpTarget: { target: new Vector3(0.0008, 0.01, 0) } });
@@ -72,6 +73,53 @@ test('TCP drag advances the pose at its configured servo step', () => {
     blockMidpoint = false;
     assert.equal(preview().status, 'ok');
     assert.ok(Math.abs(model.getJoint().currentValue - 0.0008) < 0.00005);
+});
+
+test('an existing self contact does not lock recovery motion, but a new contact is blocked', () => {
+    const makeModel = () => {
+        const root = new Group();
+        const jointNode = new Group();
+        jointNode.name = 'joint1';
+        jointNode.axis = new Vector3(1, 0, 0);
+        const link = new Group();
+        root.add(jointNode);
+        jointNode.add(link);
+        const joint = { name: 'joint1', currentValue: 0, type: 'prismatic', threeObject: jointNode };
+        return {
+            threeObject: root,
+            joints: new Map([[joint.name, joint]]),
+            getJoint: () => joint,
+            getLink: () => ({ threeObject: link }),
+        };
+    };
+    const model = makeModel();
+    const probe = makeModel();
+    const frame = new Group();
+    frame.matrixAutoUpdate = false;
+    frame.add(probe.threeObject);
+    const ui = new JointControlsUI({ redraw() {} });
+    let addNewContact = false;
+    ui.createFrameProbe = () => ({
+        probe,
+        frame,
+        check: () => ['link2 <-> link5', ...(addNewContact && probe.getJoint().currentValue > 0
+            ? ['link3 <-> link6'] : [])],
+    });
+    ui.applyJointToModel = (target, _name, value) => {
+        target.getJoint().currentValue = value;
+        target.getJoint().threeObject.position.x = value;
+    };
+    ui.syncOfflineSliders = () => {};
+
+    const preview = () => ui.moveOfflineFrame(model, model.getLink().threeObject, null, 0, true, 'translate', null,
+        { tcpTarget: { target: new Vector3(0.001, 0, 0) } });
+    assert.equal(preview().status, 'ok');
+    assert.ok(model.getJoint().currentValue > 0);
+
+    ui.applyJointToModel(model, 'joint1', 0);
+    addNewContact = true;
+    assert.deepEqual(preview(), { status: 'collision', contacts: ['link3 <-> link6'] });
+    assert.equal(model.getJoint().currentValue, 0);
 });
 
 test('TCP joint travel can increase for faster drag while still respecting angle limits', () => {

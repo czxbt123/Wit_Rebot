@@ -1734,10 +1734,11 @@ class DigitalTwinApp {
     }
 
     updateTcpGizmoRequest(drag) {
-        // Once IK reaches a joint limit, do not spend every pointer event
-        // solving the same impossible outward motion. Keep the accepted pose
-        // pinned to the limit and resume immediately when the user reverses
-        // direction (or changes the free-drag direction materially).
+        // Once IK reaches a joint limit, collision boundary or unreachable
+        // region, do not spend every pointer event solving the same impossible
+        // outward motion. Keep the accepted pose pinned to the boundary and
+        // resume immediately when the user reverses direction (or changes the
+        // free-drag direction materially).
         if (drag.limitBlock) {
             if (drag.operation === 'free') {
                 const rawDelta = drag.displacement.clone().sub(drag.limitBlock.lastDisplacement);
@@ -1840,23 +1841,19 @@ class DigitalTwinApp {
             ? drag.accepted.target.clone().sub(drag.origin).sub(drag.displacement)
             : (drag.applied ?? 0) - drag.amount;
         this.setGizmoStatus(this.tcpFailureKey(result.failure), result.failure.contacts?.[0]);
-        if (result.failure.status === 'limit') {
-            if (drag.operation === 'free') {
-                const direction = drag.requested.target.clone().sub(drag.accepted.target);
-                if (direction.lengthSq() > 1e-12) {
-                    drag.limitBlock = {
-                        direction: direction.normalize(),
-                        lastDisplacement: drag.displacement.clone(),
-                    };
-                }
-            } else {
+        if (drag.operation === 'free') {
+            const direction = drag.requested.target.clone().sub(drag.accepted.target);
+            if (direction.lengthSq() > 1e-12) {
                 drag.limitBlock = {
-                    direction: Math.sign(drag.requestedAmount - (drag.applied ?? 0)) || 1,
-                    lastInput: drag.amount,
+                    direction: direction.normalize(),
+                    lastDisplacement: drag.displacement.clone(),
                 };
             }
         } else {
-            drag.limitBlock = null;
+            drag.limitBlock = {
+                direction: Math.sign(drag.requestedAmount - (drag.applied ?? 0)) || 1,
+                lastInput: drag.amount,
+            };
         }
     }
 
