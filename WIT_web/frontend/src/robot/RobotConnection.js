@@ -192,6 +192,16 @@ export class RobotConnection {
     handleRuntimeMessage(raw) {
         try {
             const message = JSON.parse(raw);
+            if (message.type === 'connection') {
+                if (message.connected === false && this.connectionType === 'witd') {
+                    const websocket = this.websocket;
+                    this.websocket = null;
+                    this.intentionalDisconnect = true;
+                    websocket?.close();
+                    this.markDisconnected();
+                }
+                return;
+            }
             if (message.motor) this.mergeMotor(message.motor, false);
             if (message.motors) message.motors.forEach((motor) => this.mergeMotor(motor, false));
             if (message.motor || message.motors) this.publishState();
@@ -228,6 +238,17 @@ export class RobotConnection {
 
     async refreshStatus() {
         const status = await this.request('/api/status');
+        // The browser WebSocket can outlive the backend's witd RPC stream.
+        // Reconcile against the authoritative backend state so the page never
+        // remains green while every command fails with "尚未连接 witd".
+        if (status.connected === false && this.connected && this.connectionType === 'witd') {
+            const websocket = this.websocket;
+            this.websocket = null;
+            this.intentionalDisconnect = true;
+            websocket?.close();
+            this.markDisconnected();
+            return status;
+        }
         (status.motors || []).forEach((motor) => this.mergeMotor(motor, false));
         this.publishState();
         return status;

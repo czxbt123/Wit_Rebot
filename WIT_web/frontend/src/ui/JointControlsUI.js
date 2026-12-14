@@ -1290,8 +1290,18 @@ export class JointControlsUI {
 
         this.sendPositionsButton.disabled = !canSend;
         this.sendPositionsButton.classList.toggle('active', canSend);
+        const hasPending = this.pendingJointValues.size > 0;
+        const directFeedbackMissing = this.isConnectedMode && hasPending &&
+            this.robotConnection?.connectionType === 'witd' &&
+            !this.robotConnection.hasValidDirectFeedback();
+        const hardwareNotEnabled = this.isConnectedMode && hasPending &&
+            this.robotConnection?.isConnected() && !directFeedbackMissing &&
+            !this.robotConnection.canSendMotion();
         const hintKey = !collision.ok ? 'collisionCommandBlocked'
-            : this.isControlLocked() ? 'positionModeOnly' : 'sendPositionNoTarget';
+            : this.isControlLocked() ? 'positionModeOnly'
+                : directFeedbackMissing ? 'sendPositionFeedbackMissing'
+                    : hardwareNotEnabled ? 'sendPositionEnableRequired'
+                        : 'sendPositionNoTarget';
         this.sendPositionHint.hidden = canSend;
         if (!canSend) {
             const contact = this.pendingCollisionContacts[0];

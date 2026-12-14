@@ -105,12 +105,27 @@ class WitdClientController:
 
     def _connect(self, channel: str) -> None:
         self.disconnect()
+        self._open_transport(channel)
+        self._stop.clear()
+        self._poller = threading.Thread(target=self._poll_loop, name="witd-web-poll", daemon=True)
+        self._poller.start()
+
+    def _open_transport(self, channel: str) -> None:
+        """Create and validate a fresh RPC stream.
+
+        ``socket.makefile`` readers cannot be reused after a read timeout.  A
+        recovery therefore replaces the socket, reader and writer together.
+        """
+        self._close_transport()
         host, port = self._endpoint(channel)
         sock = socket.create_connection((host, port), timeout=2.0)
         sock.settimeout(DEFAULT_RPC_TIMEOUT_S)
-        self._socket = sock
-        self._reader = sock.makefile("r", encoding="utf-8", newline="\n")
-        self._stream = sock.makefile("w", encoding="utf-8", newline="\n")
+        reader = sock.makefile("r", encoding="utf-8", newline="\n")
+        stream = sock.makefile("w", encoding="utf-8", newline="\n")
+        with self._lock:
+            self._socket = sock
+            self._reader = reader
+            self._stream = stream
         self.interface = "witd"
         self.channel = f"{host}:{port}"
         try:
@@ -120,11 +135,27 @@ class WitdClientController:
             self._apply_metadata(hello)
             self._apply_snapshot(self._rpc("SNAPSHOT"))
         except Exception:
-            self.disconnect()
+            self._close_transport()
             raise
-        self._stop.clear()
-        self._poller = threading.Thread(target=self._poll_loop, name="witd-web-poll", daemon=True)
-        self._poller.start()
+
+    def _close_transport(self) -> None:
+        """Close RPC I/O without changing the poll-thread lifecycle."""
+        with self._lock:
+            sock, reader, stream = self._socket, self._reader, self._stream
+            self._socket = None
+            self._reader = None
+            self._stream = None
+        if sock:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        for resource in (reader, stream, sock):
+            if resource is not None:
+                try:
+                    resource.close()
+                except OSError:
+                    pass
 
     def disconnect(self) -> None:
         with self._lifecycle:
@@ -134,25 +165,9 @@ class WitdClientController:
         self._stop.set()
         poller = self._poller
         self._poller = None
-        sock = self._socket
-        self._socket = None
-        if sock:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            sock.close()
+        self._close_transport()
         if poller and poller is not threading.current_thread():
             poller.join(timeout=0.5)
-        with self._lock:
-            for stream in (self._reader, self._stream):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
-            self._reader = None
-            self._stream = None
         self.arm_mode = False
         for motor in self._motors.values():
             motor["enabled_hint"] = False
@@ -288,20 +303,38 @@ class WitdClientController:
                 self._apply_snapshot(self._rpc("SNAPSHOT"))
                 consecutive_failures = 0
             except Exception as exc:
-                # Maintenance operations such as writing the Panthera-HT
-                # encoder zero reset the shared CAN board briefly.  One or
-                # two status requests can therefore time out even though the
-                # local witd process and the disabled drives are healthy.
-                # Do not turn that expected recovery window into a Web
-                # disconnect; a persistent failure is still reported.
+                # A timeout permanently poisons Python's buffered reader.
+                # Rebuild only the local TCP/RPC stream; witd remains the sole
+                # USB/CAN owner and the browser session can stay coherent.
                 consecutive_failures += 1
+                recovered = False
+                recovery_error = exc
+                if self._lifecycle.acquire(blocking=False):
+                    try:
+                        if not self._stop.is_set():
+                            try:
+                                self._open_transport(self.channel)
+                                recovered = True
+                            except Exception as reconnect_exc:
+                                recovery_error = reconnect_exc
+                    finally:
+                        self._lifecycle.release()
+                if recovered:
+                    consecutive_failures = 0
+                    self._notify({"type": "connection", "connected": True})
+                    continue
                 if consecutive_failures < 3 and not self._stop.wait(0.10):
                     continue
                 if self._lifecycle.acquire(blocking=False):
                     try:
                         if not self._stop.is_set():
-                            self._notify({"type": "error", "message": f"witd 状态同步失败: {exc}"})
+                            message = f"witd 状态同步失败: {recovery_error}"
+                            self._notify({"type": "error", "message": message})
                             self._disconnect()
+                            self._notify({
+                                "type": "connection", "connected": False,
+                                "message": message,
+                            })
                     finally:
                         self._lifecycle.release()
                 break

@@ -35,6 +35,7 @@ def _motor(
 
 class _RpcHandler(socketserver.StreamRequestHandler):
     def handle(self):
+        self.server.connection_count += 1
         while line := self.rfile.readline():
             command = line.decode().strip()
             self.server.commands.append(command)
@@ -43,6 +44,10 @@ class _RpcHandler(socketserver.StreamRequestHandler):
             elif command == "SNAPSHOT" and self.server.transient_snapshot_failures > 0:
                 self.server.transient_snapshot_failures -= 1
                 response = {"ok": False, "error": "can timed out from timeout object"}
+            elif command == "SNAPSHOT" and self.server.delayed_snapshot_failures > 0:
+                self.server.delayed_snapshot_failures -= 1
+                time.sleep(self.server.snapshot_delay_s)
+                response = {"ok": True, "state": "ready", "fault": "", "motors": [_motor()]}
             elif command == "ZERO_ALL":
                 time.sleep(self.server.zero_delay_s)
                 response = {"ok": True, "state": "ready", "fault": "", "motors": [_motor()]}
@@ -60,13 +65,19 @@ class _RpcHandler(socketserver.StreamRequestHandler):
                 response = {"ok": True, "motor": _motor()}
             else:
                 response = {"ok": True, "state": "ready", "fault": "", "motors": [_motor()]}
-            self.wfile.write((json.dumps(response) + "\n").encode())
+            try:
+                self.wfile.write((json.dumps(response) + "\n").encode())
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
 
 def _server():
     server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _RpcHandler)
     server.commands = []
+    server.connection_count = 0
     server.transient_snapshot_failures = 0
+    server.delayed_snapshot_failures = 0
+    server.snapshot_delay_s = 0.0
     server.zero_delay_s = 0.0
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -145,6 +156,31 @@ def test_polling_tolerates_a_transient_can_timeout():
         time.sleep(0.20)
         assert controller.connected
         assert not any(message.get("type") == "error" for message in messages)
+    finally:
+        controller.disconnect()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=1)
+
+
+def test_polling_replaces_a_reader_poisoned_by_socket_timeout():
+    server, thread = _server()
+    controller = WitdClientController()
+    messages = []
+    controller.add_listener(messages.append)
+    try:
+        controller.connect("witd", f"127.0.0.1:{server.server_address[1]}")
+        controller._socket.settimeout(0.03)
+        server.snapshot_delay_s = 0.10
+        server.delayed_snapshot_failures = 1
+        deadline = time.monotonic() + 2.0
+        while server.connection_count < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.10)
+        assert server.connection_count >= 2
+        assert controller.connected
+        assert any(message == {"type": "connection", "connected": True} for message in messages)
+        assert not any(message.get("connected") is False for message in messages)
     finally:
         controller.disconnect()
         server.shutdown()

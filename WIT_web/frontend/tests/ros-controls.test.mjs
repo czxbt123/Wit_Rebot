@@ -173,6 +173,23 @@ test('ROS heartbeat tolerates transient failures before disconnecting', () => {
     assert.match(robotSource, /rosHeartbeatFailures = 0/);
 });
 
+test('ordinary WITD status cannot leave the browser falsely connected', async () => {
+    const connection = new RobotConnection();
+    let closed = false;
+    let disconnected = 0;
+    connection.connected = true;
+    connection.connectionType = 'witd';
+    connection.websocket = { close: () => { closed = true; } };
+    connection.onDisconnected = () => { disconnected += 1; };
+    connection.request = async () => ({ connected: false, motors: [] });
+
+    await connection.refreshStatus();
+    assert.equal(closed, true);
+    assert.equal(connection.isConnected(), false);
+    assert.equal(connection.connectionType, null);
+    assert.equal(disconnected, 1);
+});
+
 test('mirroring publishes measured feedback, never controller targets', () => {
     const connection = readyConnection();
     const frames = [];
