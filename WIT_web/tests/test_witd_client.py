@@ -163,7 +163,7 @@ def test_polling_tolerates_a_transient_can_timeout():
         thread.join(timeout=1)
 
 
-def test_polling_replaces_a_reader_poisoned_by_socket_timeout():
+def test_polling_keeps_control_connection_across_socket_timeout():
     server, thread = _server()
     controller = WitdClientController()
     messages = []
@@ -174,13 +174,41 @@ def test_polling_replaces_a_reader_poisoned_by_socket_timeout():
         server.snapshot_delay_s = 0.10
         server.delayed_snapshot_failures = 1
         deadline = time.monotonic() + 2.0
-        while server.connection_count < 2 and time.monotonic() < deadline:
+        while server.delayed_snapshot_failures and time.monotonic() < deadline:
             time.sleep(0.01)
-        time.sleep(0.10)
-        assert server.connection_count >= 2
+        time.sleep(0.30)
+        assert server.connection_count == 1
         assert controller.connected
-        assert any(message == {"type": "connection", "connected": True} for message in messages)
         assert not any(message.get("connected") is False for message in messages)
+        assert not any(message.get("type") == "error" for message in messages)
+    finally:
+        controller.disconnect()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=1)
+
+
+def test_late_snapshot_is_drained_before_a_different_command():
+    server, thread = _server()
+    controller = WitdClientController()
+    try:
+        controller.connect("witd", f"127.0.0.1:{server.server_address[1]}")
+        controller._stop.set()
+        controller._poller.join(timeout=1)
+        controller._socket.settimeout(0.03)
+        server.snapshot_delay_s = 0.10
+        server.delayed_snapshot_failures = 1
+        try:
+            controller.rpc("SNAPSHOT")
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("the delayed snapshot should exceed the short timeout")
+        controller._socket.settimeout(0.50)
+        response = controller.rpc("HARDWARE_INFO")
+        assert response["ok"] is True
+        assert server.connection_count == 1
+        assert server.commands[-2:] == ["SNAPSHOT", "HARDWARE_INFO"]
     finally:
         controller.disconnect()
         server.shutdown()

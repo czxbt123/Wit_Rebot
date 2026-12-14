@@ -52,8 +52,8 @@ class WitdClientController:
             "csv_enabled": False,
         }
         self._socket: socket.socket | None = None
-        self._reader = None
-        self._stream = None
+        self._receive_buffer = bytearray()
+        self._pending_command: str | None = None
         self._lock = threading.RLock()
         self._lifecycle = threading.RLock()
         self._stop = threading.Event()
@@ -111,21 +111,15 @@ class WitdClientController:
         self._poller.start()
 
     def _open_transport(self, channel: str) -> None:
-        """Create and validate a fresh RPC stream.
-
-        ``socket.makefile`` readers cannot be reused after a read timeout.  A
-        recovery therefore replaces the socket, reader and writer together.
-        """
+        """Create and validate a fresh RPC stream."""
         self._close_transport()
         host, port = self._endpoint(channel)
         sock = socket.create_connection((host, port), timeout=2.0)
         sock.settimeout(DEFAULT_RPC_TIMEOUT_S)
-        reader = sock.makefile("r", encoding="utf-8", newline="\n")
-        stream = sock.makefile("w", encoding="utf-8", newline="\n")
         with self._lock:
             self._socket = sock
-            self._reader = reader
-            self._stream = stream
+            self._receive_buffer.clear()
+            self._pending_command = None
         self.interface = "witd"
         self.channel = f"{host}:{port}"
         try:
@@ -141,21 +135,20 @@ class WitdClientController:
     def _close_transport(self) -> None:
         """Close RPC I/O without changing the poll-thread lifecycle."""
         with self._lock:
-            sock, reader, stream = self._socket, self._reader, self._stream
+            sock = self._socket
             self._socket = None
-            self._reader = None
-            self._stream = None
+            self._receive_buffer.clear()
+            self._pending_command = None
         if sock:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-        for resource in (reader, stream, sock):
-            if resource is not None:
-                try:
-                    resource.close()
-                except OSError:
-                    pass
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def disconnect(self) -> None:
         with self._lifecycle:
@@ -174,25 +167,60 @@ class WitdClientController:
 
     def _rpc(self, command: str) -> dict:
         with self._lock:
-            if not self._socket or not self._reader or not self._stream:
+            sock = self._socket
+            if not sock:
                 raise RuntimeError("尚未连接 witd")
-            self._stream.write(command + "\n")
-            self._stream.flush()
-            line = self._reader.readline()
-            if not line:
+            # If the previous read timed out, its response is still pending on
+            # this ordered RPC stream. Consume it before sending another
+            # command so a late SNAPSHOT can never be mistaken for a MOVE.
+            if self._pending_command is not None:
+                pending_command = self._pending_command
+                response = self._receive_response_locked(sock)
+                if pending_command == command:
+                    return self._checked_response(response)
+            sock.sendall((command + "\n").encode("utf-8"))
+            self._pending_command = command
+            response = self._receive_response_locked(sock)
+            return self._checked_response(response)
+
+    def _receive_response_locked(self, sock: socket.socket) -> dict:
+        line = self._readline_locked(sock)
+        self._pending_command = None
+        return json.loads(line)
+
+    @staticmethod
+    def _checked_response(response: dict) -> dict:
+        if not response.get("ok"):
+            raise RuntimeError(response.get("error", "witd 请求失败"))
+        return response
+
+    def _readline_locked(self, sock: socket.socket) -> str:
+        """Read one newline-delimited response without ``socket.makefile``.
+
+        A buffered ``makefile`` reader becomes permanently unusable after a
+        socket timeout.  Keeping our own byte buffer lets a late SNAPSHOT
+        response be consumed on the next poll without dropping the control
+        connection (which would safely disable the arm).
+        """
+        while True:
+            newline = self._receive_buffer.find(b"\n")
+            if newline >= 0:
+                line = bytes(self._receive_buffer[:newline])
+                del self._receive_buffer[:newline + 1]
+                return line.decode("utf-8")
+            chunk = sock.recv(65536)
+            if not chunk:
                 raise ConnectionError("witd 已断开")
-            response = json.loads(line)
-            if not response.get("ok"):
-                raise RuntimeError(response.get("error", "witd 请求失败"))
-            return response
+            self._receive_buffer.extend(chunk)
+            if len(self._receive_buffer) > 8 * 1024 * 1024:
+                raise ConnectionError("witd 响应超过 8 MiB 协议上限")
 
     def _rpc_with_timeout(self, command: str, timeout_s: float) -> dict:
         """Run one serialized RPC with an operation-specific socket timeout.
 
-        Python's buffered socket reader cannot be reused after a read timeout.
-        Maintenance commands therefore need enough time for the runtime to
-        finish hardware recovery and readback instead of relying on retries
-        after the normal short status timeout has already poisoned the stream.
+        Maintenance commands receive enough time for the runtime to finish
+        hardware recovery and readback instead of triggering normal polling
+        timeout recovery while a long operation is still in progress.
         """
         with self._lock:
             sock = self._socket
@@ -303,13 +331,17 @@ class WitdClientController:
                 self._apply_snapshot(self._rpc("SNAPSHOT"))
                 consecutive_failures = 0
             except Exception as exc:
-                # A timeout permanently poisons Python's buffered reader.
-                # Rebuild only the local TCP/RPC stream; witd remains the sole
-                # USB/CAN owner and the browser session can stay coherent.
+                # A transient timeout is retried on the same raw socket.  Do
+                # not reconnect here: losing the owning RPC connection makes
+                # witd safely disable all active motors.
                 consecutive_failures += 1
                 recovered = False
                 recovery_error = exc
-                if self._lifecycle.acquire(blocking=False):
+                transport_lost = isinstance(exc, (ConnectionError, BrokenPipeError,
+                                                  ConnectionResetError)) or (
+                    isinstance(exc, OSError) and not isinstance(exc, TimeoutError)
+                )
+                if transport_lost and self._lifecycle.acquire(blocking=False):
                     try:
                         if not self._stop.is_set():
                             try:
