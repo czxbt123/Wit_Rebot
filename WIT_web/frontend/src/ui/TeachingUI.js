@@ -152,8 +152,14 @@ export class TeachingUI {
         this.pending = true;
         this.renderControls();
         try {
+            const startPositions = this.connection.getState()?.positions;
             const targets = Object.fromEntries(point.positions.map((value, joint) => [joint, value]));
-            await this.connection.moveJoints(targets, Math.max(0.05, this.speed.valueAsNumber || 0.2), null);
+            const velocity = Math.max(0.05, Math.min(3, this.speed.valueAsNumber || 0.2));
+            await this.connection.moveJoints(targets, velocity, null);
+            if (!this.connection.isRosConnected()) {
+                const token = ++this.directPlaybackToken;
+                await this.waitForDirectTarget(point.positions, token, velocity, startPositions);
+            }
             this.error = '';
         } catch (error) {
             this.showError(error.message);
@@ -352,7 +358,9 @@ export class TeachingUI {
             : connected && Array.isArray(directPositions) && directPositions.length === 6 && directPositions.every(Number.isFinite);
         const ready = this.connection.isRosConnected()
             ? feedback && ros.control_ready && ros.control_allowed && ros.motors_enabled && ros.control_lease_valid
-            : feedback && this.connection.canSendMotion();
+            // Keep the button actionable so clicking it can explain a missing
+            // enable/hold state instead of appearing to do nothing.
+            : feedback;
         const active = Boolean(this.status.active || ACTIVE_STATES.has(this.status.state));
         const target = this.targetProvider?.();
         const recordingTarget = !this.sdkUI?.active;

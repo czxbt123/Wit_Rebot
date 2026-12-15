@@ -26,4 +26,6 @@ test('direct teaching keeps stop available and latches a hold command', () => {
     assert.match(source, /await this\.connection\.enableHold\(/);
     assert.match(source, /this\.stopButton\.disabled = !active \|\| this\.status\.state === 'stopping'/);
     assert.match(source, /teachingEnableBeforePlayback/);
+    assert.match(source, /const ready = this\.connection\.isRosConnected\(\)[\s\S]*?: feedback;/);
+    assert.match(source, /await this\.waitForDirectTarget\(point\.positions, token, velocity, startPositions\)/);
 });

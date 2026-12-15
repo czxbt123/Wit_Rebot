@@ -39,7 +39,10 @@ class WitdClientController:
         self.bitrate = 0
         self.arm_mode = False
         self.runtime_control_hz = 200.0
-        self.telemetry_hz = 20.0
+        # The runtime command watchdog is intentionally short. Keep the
+        # owning WITD RPC lease alive at 100 Hz so normal Python scheduling
+        # jitter cannot turn a latched POS_VEL waypoint into protective hold.
+        self.telemetry_hz = 100.0
         self.instance_id = ""
         self.backend = ""
         self.motion_protocol = ""
@@ -191,7 +194,13 @@ class WitdClientController:
     @staticmethod
     def _checked_response(response: dict) -> dict:
         if not response.get("ok"):
-            raise RuntimeError(response.get("error", "witd 请求失败"))
+            message = response.get("error", "witd 请求失败")
+            if "protective hold is active" in message:
+                message = (
+                    "机械臂已进入保护持位，本次运动未执行。"
+                    "请托住机械臂，先点击“失能”，再点击“使能并保持”后重试。"
+                )
+            raise RuntimeError(message)
         return response
 
     def _readline_locked(self, sock: socket.socket) -> str:
@@ -326,7 +335,7 @@ class WitdClientController:
 
     def _poll_loop(self) -> None:
         consecutive_failures = 0
-        while not self._stop.wait(0.05):
+        while not self._stop.wait(1.0 / self.telemetry_hz):
             try:
                 self._apply_snapshot(self._rpc("SNAPSHOT"))
                 consecutive_failures = 0

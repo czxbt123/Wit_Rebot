@@ -142,6 +142,25 @@ def test_client_refuses_remote_runtime_endpoint():
         raise AssertionError("remote hardware-owner endpoint must be rejected")
 
 
+def test_direct_runtime_polling_uses_100_hz_control_lease():
+    controller = WitdClientController()
+    assert controller.telemetry_hz == 100.0
+
+
+def test_protective_hold_error_is_actionable_in_chinese():
+    try:
+        WitdClientController._checked_response({
+            "ok": False,
+            "error": "protective hold is active; use EXIT home or EXIT disable",
+        })
+    except RuntimeError as exc:
+        assert "保护持位" in str(exc)
+        assert "失能" in str(exc)
+        assert "使能并保持" in str(exc)
+    else:
+        raise AssertionError("protective hold must remain a rejected command")
+
+
 def test_polling_tolerates_a_transient_can_timeout():
     server, thread = _server()
     controller = WitdClientController()
