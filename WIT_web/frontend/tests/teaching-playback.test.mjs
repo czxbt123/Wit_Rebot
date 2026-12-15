@@ -6,7 +6,8 @@ const source = await readFile(new URL('../src/ui/TeachingUI.js', import.meta.url
 const helpers = source
     .replace(/^import .*;?\r?\n/gm, '')
     .replace(/export class TeachingUI[\s\S]*/, '');
-const { directPlaybackTimeoutMs, directTargetReached, directTargetMetrics } = await import(
+const { directPlaybackTimeoutMs, directTargetReached, directTargetMetrics,
+    directPositionDelta } = await import(
     `data:text/javascript;base64,${Buffer.from(helpers).toString('base64')}`
 );
 
@@ -30,6 +31,11 @@ test('direct teaching can distinguish a settled loaded joint from active motion'
         [0.08, 0, 0, 0, 0, 0],
     );
     assert.equal(moving.maxSpeed, 0.08);
+    assert.ok(directPositionDelta(
+        [0.455, 0.4, 0.3, 0.2, 0.1, 0],
+        [0.456, 0.4, 0.3, 0.2, 0.1, 0],
+    ) < 0.0011);
+    assert.equal(directPositionDelta(null, target), Number.POSITIVE_INFINITY);
 });
 
 test('direct teaching accepts normal POS_VEL endpoint error but rejects larger error', () => {
@@ -45,5 +51,6 @@ test('direct teaching keeps stop available and latches a hold command', () => {
     assert.match(source, /const ready = this\.connection\.isRosConnected\(\)[\s\S]*?: feedback;/);
     assert.match(source, /await this\.waitForDirectTarget\(point\.positions, token, velocity, startPositions\)/);
     assert.match(source, /settledSamples >= DIRECT_SETTLED_SAMPLES/);
+    assert.match(source, /positionDelta <= DIRECT_STABLE_DELTA_RAD/);
     assert.match(source, /worstError\.toFixed\(4\)/);
 });
