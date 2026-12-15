@@ -7,7 +7,7 @@ const helpers = source
     .replace(/^import .*;?\r?\n/gm, '')
     .replace(/export class TeachingUI[\s\S]*/, '');
 const { directPlaybackTimeoutMs, directTargetReached, directTargetMetrics,
-    directPositionDelta } = await import(
+    directPositionDelta, minimumJerkProgress } = await import(
     `data:text/javascript;base64,${Buffer.from(helpers).toString('base64')}`
 );
 
@@ -15,6 +15,16 @@ test('direct teaching timeout scales with distance and configured speed', () => 
     assert.equal(directPlaybackTimeoutMs([0, 0, 0, 0, 0, 0], [0.1, 0, 0, 0, 0, 0], 0.3), 12000);
     assert.ok(directPlaybackTimeoutMs([0, 0, 0, 0, 0, 0], [3, 0, 0, 0, 0, 0], 0.2) > 12000);
     assert.equal(directPlaybackTimeoutMs([0, 0, 0, 0, 0, 0], [10, 0, 0, 0, 0, 0], 0.05), 120000);
+});
+
+test('direct teaching streams a smooth minimum-jerk segment between waypoints', () => {
+    assert.equal(minimumJerkProgress(0), 0);
+    assert.equal(minimumJerkProgress(1), 1);
+    assert.ok(minimumJerkProgress(0.5) > 0.49 && minimumJerkProgress(0.5) < 0.51);
+    assert.match(source, /async streamDirectTarget\(/);
+    assert.match(source, /DIRECT_STREAM_INTERVAL_MS = 50/);
+    assert.match(source, /await send\(start\)/);
+    assert.match(source, /minimumJerkProgress\(step \/ steps\)/);
 });
 
 test('direct teaching can distinguish a settled loaded joint from active motion', () => {
@@ -52,5 +62,6 @@ test('direct teaching keeps stop available and latches a hold command', () => {
     assert.match(source, /await this\.waitForDirectTarget\(point\.positions, token, velocity, startPositions\)/);
     assert.match(source, /settledSamples >= DIRECT_SETTLED_SAMPLES/);
     assert.match(source, /positionDelta <= DIRECT_STABLE_DELTA_RAD/);
+    assert.match(source, /await this\.connection\.moveJoints\(targets, velocity, null\)/);
     assert.match(source, /worstError\.toFixed\(4\)/);
 });

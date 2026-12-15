@@ -3,9 +3,10 @@ import { i18n } from '../utils/i18n.js';
 const STORAGE_KEY = 'wit-teaching-waypoints-v1';
 const ACTIVE_STATES = new Set(['starting', 'running', 'stopping']);
 const DIRECT_TARGET_TOLERANCE_RAD = 0.03;
-const DIRECT_SETTLED_TOLERANCE_RAD = 0.08;
+const DIRECT_SETTLED_TOLERANCE_RAD = 0.06;
 const DIRECT_STABLE_DELTA_RAD = 0.0025;
 const DIRECT_SETTLED_SAMPLES = 5;
+const DIRECT_STREAM_INTERVAL_MS = 50;
 const DIRECT_MIN_TIMEOUT_MS = 12000;
 const DIRECT_MAX_TIMEOUT_MS = 120000;
 
@@ -56,6 +57,11 @@ export function directPositionDelta(previous, actual) {
     const deltas = actual.slice(0, 6).map((value, index) =>
         Math.abs(Number(value) - Number(previous[index])));
     return deltas.every(Number.isFinite) ? Math.max(...deltas) : Number.POSITIVE_INFINITY;
+}
+
+export function minimumJerkProgress(value) {
+    const u = Math.max(0, Math.min(1, Number(value) || 0));
+    return 10 * u ** 3 - 15 * u ** 4 + 6 * u ** 5;
 }
 
 function validPoint(point) {
@@ -181,12 +187,15 @@ export class TeachingUI {
         this.renderControls();
         try {
             const startPositions = this.connection.getState()?.positions;
-            const targets = Object.fromEntries(point.positions.map((value, joint) => [joint, value]));
             const velocity = Math.max(0.05, Math.min(3, this.speed.valueAsNumber || 0.2));
-            await this.connection.moveJoints(targets, velocity, null);
             if (!this.connection.isRosConnected()) {
                 const token = ++this.directPlaybackToken;
+                await this.streamDirectTarget(point.positions, token, velocity, startPositions);
                 await this.waitForDirectTarget(point.positions, token, velocity, startPositions);
+            } else {
+                const targets = Object.fromEntries(
+                    point.positions.map((value, joint) => [joint, value]));
+                await this.connection.moveJoints(targets, velocity, null);
             }
             this.error = '';
         } catch (error) {
@@ -288,8 +297,9 @@ export class TeachingUI {
                         point: index + 1, points: this.points.length };
                     this.renderControls();
                     const startPositions = this.connection.getState()?.positions;
-                    const targets = Object.fromEntries(this.points[index].positions.map((value, joint) => [joint, value]));
-                    await this.connection.moveJoints(targets, velocity, null);
+                    await this.streamDirectTarget(
+                        this.points[index].positions, token, velocity, startPositions,
+                    );
                     await this.waitForDirectTarget(
                         this.points[index].positions, token, velocity, startPositions,
                     );
@@ -307,6 +317,35 @@ export class TeachingUI {
         } finally {
             this.pending = false;
             this.renderControls();
+        }
+    }
+
+    async streamDirectTarget(target, token, velocity, startPositions = null) {
+        const start = Array.isArray(startPositions) ? startPositions.slice(0, 6) : [];
+        if (start.length !== 6 || !start.every(Number.isFinite) ||
+            !Array.isArray(target) || target.length !== 6 || !target.every(Number.isFinite)) {
+            throw new Error(i18n.t('teachingFeedbackRequired'));
+        }
+        const maximumDistance = target.reduce((largest, value, index) =>
+            Math.max(largest, Math.abs(value - start[index])), 0);
+        const durationMs = Math.max(250, maximumDistance / Math.max(0.05, velocity) * 1000);
+        const steps = Math.max(1, Math.ceil(durationMs / DIRECT_STREAM_INTERVAL_MS));
+        const send = positions => this.connection.moveJoints(
+            Object.fromEntries(positions.map((value, joint) => [joint, value])),
+            velocity,
+            null,
+        );
+
+        // Anchor every new segment at fresh encoder feedback. This is the
+        // handoff expected by StreamedPosVelController; subsequent minimum-
+        // jerk samples stay below its discontinuity gate.
+        await send(start);
+        for (let step = 1; step <= steps; step++) {
+            if (token !== this.directPlaybackToken) throw new Error(i18n.t('teachingStopped'));
+            await new Promise(resolve => setTimeout(resolve, DIRECT_STREAM_INTERVAL_MS));
+            const blend = minimumJerkProgress(step / steps);
+            await send(start.map((value, joint) =>
+                value + (target[joint] - value) * blend));
         }
     }
 
@@ -335,6 +374,14 @@ export class TeachingUI {
             }
             previousActual = Array.isArray(actual) ? actual.slice(0, 6) : null;
             await new Promise(resolve => setTimeout(resolve, 100));
+            // Keep feeding the final nominal target so the runtime's
+            // continuous load/endpoint trim can converge instead of receiving
+            // only one terminal sample.
+            if (token === this.directPlaybackToken) {
+                const targets = Object.fromEntries(
+                    target.map((value, joint) => [joint, value]));
+                await this.connection.moveJoints(targets, velocity, null);
+            }
         }
         if (token !== this.directPlaybackToken) throw new Error(i18n.t('teachingStopped'));
         const detail = lastMetrics
