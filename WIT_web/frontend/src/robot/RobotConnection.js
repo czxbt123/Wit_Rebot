@@ -23,12 +23,17 @@ class EventBridge {
         return this;
     }
 
-    emit(event, data = {}) {
+    emit(event, data = {}, { propagate = false } = {}) {
         return this.owner.handleUiCommand(event, data).catch(async (error) => {
             // A rejected hardware command must not remain displayed as if it
             // had been accepted. Re-apply the measured state immediately.
             await this.owner.refreshStatus().catch(() => {});
             this.owner.reportError(error);
+            // Awaiting workflows such as TeachingUI must see the rejection.
+            // Fire-and-forget slider events retain Socket.IO-style behavior
+            // and rely on the visible error notification above.
+            if (propagate) throw error;
+            return undefined;
         });
     }
 
@@ -641,7 +646,7 @@ export class RobotConnection {
         const data = { joint_positions: jointPositions };
         if (velocity !== null) data.velocity = velocity;
         if (gripper !== null) data.gripper = gripper;
-        return this.socket.emit('move_all', data);
+        return this.socket.emit('move_all', data, { propagate: true });
     }
 
     async moveRosJoints(jointPositions, velocity, gripper) {

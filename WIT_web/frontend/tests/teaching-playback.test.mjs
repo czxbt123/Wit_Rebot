@@ -21,3 +21,9 @@ test('direct teaching accepts normal POS_VEL endpoint error but rejects larger e
     assert.equal(directTargetReached([0.48, 0.42, 0.3, 0.2, 0.1, 0], target), true);
     assert.equal(directTargetReached([0.46, 0.4, 0.3, 0.2, 0.1, 0], target), false);
 });
+
+test('direct teaching keeps stop available and latches a hold command', () => {
+    assert.match(source, /await this\.connection\.enableHold\(/);
+    assert.match(source, /this\.stopButton\.disabled = !active \|\| this\.status\.state === 'stopping'/);
+    assert.match(source, /teachingEnableBeforePlayback/);
+});

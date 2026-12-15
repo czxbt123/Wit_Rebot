@@ -43,6 +43,8 @@ test('panel exposes ordinary WITD and optional ROS lifecycle controls', () => {
     assert.doesNotMatch(uiSource, /id="witd-address"[^>]+readonly/);
     assert.match(uiSource, /普通连接控制模式[\s\S]*?POS_VEL/);
     assert.doesNotMatch(uiSource, /value="mit"|>MIT<\/option>/);
+    assert.match(robotSource, /if \(propagate\) throw error/);
+    assert.match(robotSource, /'move_all', data, \{ propagate: true \}/);
 });
 
 test('the app owns translation and direct WITD TCP uses ordinary feedback and staged execution', () => {

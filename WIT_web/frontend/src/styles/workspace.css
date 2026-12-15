@@ -300,6 +300,17 @@
 .workspace-motion:has(#workspace-motion-controls:empty) { display: none; }
 
 .ros-section-heading { margin-bottom: 9px; color: var(--text-primary); font-size: 12px; font-weight: 650; }
+.connection-mode-fixed {
+    margin: 7px 0 2px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.4;
+}
+.connection-mode-fixed strong {
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 650;
+}
 .connection-mode-hint { margin: -2px 0 9px; color: var(--text-tertiary); font-size: 10px; line-height: 1.45; }
 .witd-connection-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 9px; }
 .connection-divider { display: flex; align-items: center; gap: 8px; margin: 13px 0 3px; color: var(--text-tertiary); font-size: 10px; }

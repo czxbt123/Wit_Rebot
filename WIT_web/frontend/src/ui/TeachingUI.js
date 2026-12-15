@@ -196,7 +196,21 @@ export class TeachingUI {
         if (!this.connection.isConnected()) return;
         if (!this.connection.isRosConnected()) {
             this.directPlaybackToken += 1;
-            this.status = { state: 'stopped', active: false };
+            this.status = { state: 'stopping', active: true };
+            this.renderControls();
+            try {
+                // Cancelling the browser loop alone does not interrupt the
+                // POS_VEL target already latched by witd. Hold the latest
+                // measured pose so Stop also stops the real arm.
+                await this.connection.enableHold(
+                    Math.max(0.05, Math.min(3, this.speed.valueAsNumber || 0.2)),
+                );
+                this.error = '';
+                this.status = { state: 'stopped', active: false };
+            } catch (error) {
+                this.status = { state: 'failed', active: false, error: error.message };
+                this.showError(error.message);
+            }
             this.renderControls();
             return;
         }
@@ -223,6 +237,10 @@ export class TeachingUI {
     }
 
     async startDirect() {
+        if (!this.connection.canSendMotion()) {
+            this.showError(i18n.t('teachingEnableBeforePlayback'));
+            return;
+        }
         const token = ++this.directPlaybackToken;
         const repeats = Math.max(1, Math.floor(this.repeats.valueAsNumber || 1));
         const velocity = Math.max(0.05, Math.min(3, this.speed.valueAsNumber || 0.2));
@@ -248,9 +266,7 @@ export class TeachingUI {
                 point: this.points.length, points: this.points.length,
             };
         } catch (error) {
-            if (token !== this.directPlaybackToken) {
-                this.status = { state: 'stopped', active: false };
-            } else {
+            if (token === this.directPlaybackToken) {
                 this.status = { state: 'failed', active: false, error: error.message };
                 this.showError(error.message);
             }
@@ -346,7 +362,9 @@ export class TeachingUI {
         this.recordButton.disabled = this.pending || active || !recordReady || this.points.length >= 100;
         this.clearButton.disabled = this.pending || active || !this.points.length;
         this.playButton.disabled = this.pending || active || !ready || !this.points.length;
-        this.stopButton.disabled = this.pending || !active;
+        // Direct playback remains pending while waiting for every waypoint;
+        // the Stop button must stay usable throughout that interval.
+        this.stopButton.disabled = !active || this.status.state === 'stopping';
         this.speed.disabled = this.repeats.disabled = this.pending || active;
         const gravityActive = Boolean(this.sdkUI?.active);
         if (this.gravityToggleButton) {
