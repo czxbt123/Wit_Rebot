@@ -6,7 +6,7 @@ const source = await readFile(new URL('../src/ui/TeachingUI.js', import.meta.url
 const helpers = source
     .replace(/^import .*;?\r?\n/gm, '')
     .replace(/export class TeachingUI[\s\S]*/, '');
-const { directPlaybackTimeoutMs, directTargetReached } = await import(
+const { directPlaybackTimeoutMs, directTargetReached, directTargetMetrics } = await import(
     `data:text/javascript;base64,${Buffer.from(helpers).toString('base64')}`
 );
 
@@ -14,6 +14,22 @@ test('direct teaching timeout scales with distance and configured speed', () => 
     assert.equal(directPlaybackTimeoutMs([0, 0, 0, 0, 0, 0], [0.1, 0, 0, 0, 0, 0], 0.3), 12000);
     assert.ok(directPlaybackTimeoutMs([0, 0, 0, 0, 0, 0], [3, 0, 0, 0, 0, 0], 0.2) > 12000);
     assert.equal(directPlaybackTimeoutMs([0, 0, 0, 0, 0, 0], [10, 0, 0, 0, 0, 0], 0.05), 120000);
+});
+
+test('direct teaching can distinguish a settled loaded joint from active motion', () => {
+    const target = [0.5, 0.4, 0.3, 0.2, 0.1, 0];
+    const settled = directTargetMetrics(
+        [0.455, 0.4, 0.3, 0.2, 0.1, 0], target,
+        [0.002, 0.001, 0, 0, 0, 0],
+    );
+    assert.equal(settled.worstJoint, 1);
+    assert.ok(settled.worstError > 0.04 && settled.worstError < 0.05);
+    assert.equal(settled.maxSpeed, 0.002);
+    const moving = directTargetMetrics(
+        [0.455, 0.4, 0.3, 0.2, 0.1, 0], target,
+        [0.08, 0, 0, 0, 0, 0],
+    );
+    assert.equal(moving.maxSpeed, 0.08);
 });
 
 test('direct teaching accepts normal POS_VEL endpoint error but rejects larger error', () => {
@@ -28,4 +44,6 @@ test('direct teaching keeps stop available and latches a hold command', () => {
     assert.match(source, /teachingEnableBeforePlayback/);
     assert.match(source, /const ready = this\.connection\.isRosConnected\(\)[\s\S]*?: feedback;/);
     assert.match(source, /await this\.waitForDirectTarget\(point\.positions, token, velocity, startPositions\)/);
+    assert.match(source, /settledSamples >= DIRECT_SETTLED_SAMPLES/);
+    assert.match(source, /worstError\.toFixed\(4\)/);
 });

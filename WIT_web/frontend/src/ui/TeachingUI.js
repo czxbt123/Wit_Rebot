@@ -3,6 +3,9 @@ import { i18n } from '../utils/i18n.js';
 const STORAGE_KEY = 'wit-teaching-waypoints-v1';
 const ACTIVE_STATES = new Set(['starting', 'running', 'stopping']);
 const DIRECT_TARGET_TOLERANCE_RAD = 0.03;
+const DIRECT_SETTLED_TOLERANCE_RAD = 0.06;
+const DIRECT_SETTLED_VELOCITY_RAD_S = 0.025;
+const DIRECT_SETTLED_SAMPLES = 4;
 const DIRECT_MIN_TIMEOUT_MS = 12000;
 const DIRECT_MAX_TIMEOUT_MS = 120000;
 
@@ -28,6 +31,23 @@ export function directTargetReached(actual, target) {
         target.every((value, index) =>
             Number.isFinite(actual[index]) &&
             Math.abs(actual[index] - value) <= DIRECT_TARGET_TOLERANCE_RAD);
+}
+
+export function directTargetMetrics(actual, target, velocities = []) {
+    if (!Array.isArray(actual) || actual.length < 6 ||
+        !Array.isArray(target) || target.length !== 6) return null;
+    const errors = target.map((value, index) => Math.abs(Number(actual[index]) - Number(value)));
+    if (!errors.every(Number.isFinite)) return null;
+    const worstError = Math.max(...errors);
+    const worstJoint = errors.indexOf(worstError) + 1;
+    const speeds = Array.isArray(velocities)
+        ? velocities.slice(0, 6).map(value => Math.abs(Number(value))) : [];
+    return {
+        worstError,
+        worstJoint,
+        maxSpeed: speeds.length === 6 && speeds.every(Number.isFinite)
+            ? Math.max(...speeds) : Number.POSITIVE_INFINITY,
+    };
 }
 
 function validPoint(point) {
@@ -285,13 +305,31 @@ export class TeachingUI {
     async waitForDirectTarget(target, token, velocity, startPositions) {
         const timeoutMs = directPlaybackTimeoutMs(startPositions, target, velocity);
         const started = performance.now();
+        let settledSamples = 0;
+        let lastMetrics = null;
         while (token === this.directPlaybackToken && performance.now() - started < timeoutMs) {
-            const actual = this.connection.getState()?.positions;
+            const state = this.connection.getState();
+            const actual = state?.positions;
             if (directTargetReached(actual, target)) return;
+            lastMetrics = directTargetMetrics(actual, target, state?.velocities);
+            // Loaded POS_VEL joints may settle with a small static offset.
+            // Advancing after four stationary samples prevents one joint's
+            // harmless endpoint error from blocking the entire waypoint list.
+            if (lastMetrics &&
+                lastMetrics.worstError <= DIRECT_SETTLED_TOLERANCE_RAD &&
+                lastMetrics.maxSpeed <= DIRECT_SETTLED_VELOCITY_RAD_S) {
+                settledSamples += 1;
+                if (settledSamples >= DIRECT_SETTLED_SAMPLES) return;
+            } else {
+                settledSamples = 0;
+            }
             await new Promise(resolve => setTimeout(resolve, 100));
         }
         if (token !== this.directPlaybackToken) throw new Error(i18n.t('teachingStopped'));
-        throw new Error(`示教点在 ${Math.ceil(timeoutMs / 1000)} 秒内未到位`);
+        const detail = lastMetrics
+            ? `；J${lastMetrics.worstJoint} 误差 ${lastMetrics.worstError.toFixed(4)} rad`
+            : '；未收到完整反馈';
+        throw new Error(`示教点在 ${Math.ceil(timeoutMs / 1000)} 秒内未到位${detail}`);
     }
 
     async refreshStatus() {
