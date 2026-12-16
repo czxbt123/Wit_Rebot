@@ -344,6 +344,34 @@ void testFullArmProtectiveHold(bool disconnect) {
     std::this_thread::sleep_for(2ms);
   }
 
+  const auto native_path = service.handle(
+      1,
+      "ARM_PATH START 0.02 0.5 3 "
+      "0,0,0,0,0,0 0.01,0,0,0,0,0 0.02,0,0,0,0,0");
+  require(native_path.find("\"result\":\"running\"") != std::string::npos,
+          "native arm path did not start");
+  auto native_status = std::string{};
+  const auto native_deadline = runtime::RuntimeCore::Clock::now() + 300ms;
+  do {
+    std::this_thread::sleep_for(2ms);
+    native_status = service.handle(1, "ARM_PATH STATUS");
+  } while (native_status.find("\"active\":true") != std::string::npos &&
+           runtime::RuntimeCore::Clock::now() < native_deadline);
+  require(native_status.find("\"result\":\"done\"") != std::string::npos,
+          "native arm path did not complete");
+
+  const auto stoppable_path = service.handle(
+      1,
+      "ARM_PATH START 0.1 0.5 3 "
+      "0.02,0,0,0,0,0 0.03,0,0,0,0,0 0.04,0,0,0,0,0");
+  require(stoppable_path.find("\"result\":\"running\"") != std::string::npos,
+          "stoppable native arm path did not start");
+  const auto stopped_path = service.handle(1, "ARM_PATH STOP");
+  require(stopped_path.find("\"result\":\"stopped\"") != std::string::npos,
+          "native arm path did not stop into measured hold");
+  require(arm.state() == runtime::RuntimeState::active,
+          "stopping native arm path disabled the arm");
+
   constexpr auto move = "MOVE_ARM_POSVEL 0 0 0 0.4 0 0 0.5 0.5 0.5 0.5 0.5 0.5";
   require(service.handle(1, move).find("\"ok\":true") != std::string::npos,
           "failed to set a moving target before protective hold");

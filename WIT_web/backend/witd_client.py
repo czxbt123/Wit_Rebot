@@ -456,12 +456,12 @@ class WitdClientController:
         velocity_limit: float,
         interval_s: float = 0.05,
     ) -> dict:
-        """Stream one prevalidated Cartesian-derived J1..J6 path to witd.
+        """Upload one Cartesian-derived path for native witd execution.
 
-        The browser already supplies time-parameterised IK keyframes.  Keep
-        their moderate update rate so the motor bus is not flooded with tiny
-        POS_VEL targets, but command a short adaptive look-ahead so the motor
-        does not settle independently at every intermediate point.
+        Python never clocks motor waypoints.  The complete validated path is
+        handed to the C++ hardware owner once; witd interpolates it at its
+        real-time control rate, so host scheduling and RPC latency cannot
+        restart the drive's POS_VEL planner at every browser keyframe.
         """
         path = [[float(value) for value in point] for point in points]
         if len(path) < 2 or len(path) > 800 or any(len(point) != 6 for point in path):
@@ -470,33 +470,49 @@ class WitdClientController:
             raise ValueError("Web TCP 轨迹仅支持 POS_VEL")
         period = max(0.02, min(0.2, float(interval_s)))
         duration = (len(path) - 1) * period
-        lookahead_s = min(0.10, max(period, duration * 0.05))
-        lookahead_steps = min(
-            len(path) - 1,
-            max(1, int(round(lookahead_s / period))),
-        )
-        ramp_steps = max(1, int(round(0.50 / period)))
-        command_path = []
-        for index in range(len(path)):
-            ramp = min(1.0, index / ramp_steps)
-            lead = int(round(lookahead_steps * ramp))
-            command_path.append(path[min(index + lead, len(path) - 1)])
-        deadline = time.monotonic()
-        for index, point in enumerate(command_path):
-            if index:
-                deadline += period
-                remaining = deadline - time.monotonic()
-                if remaining > 0:
-                    time.sleep(remaining)
-            self.move_arm(point, mode=mode, velocity_limit=velocity_limit)
+        if duration > 30.0:
+            raise ValueError("TCP 轨迹执行时间不能超过 30 秒")
+        encoded_points = [
+            ",".join(f"{value:.9g}" for value in point) for point in path
+        ]
+        command = " ".join((
+            "ARM_PATH", "START", f"{period:.9g}",
+            f"{float(velocity_limit):.9g}", str(len(path)), *encoded_points,
+        ))
+        if len(command.encode("utf-8")) > 60_000:
+            raise ValueError("TCP 轨迹数据超过 witd 本地协议上限")
+        self._rpc(command)
+        deadline = time.monotonic() + duration + 10.0
+        status: dict = {}
+        try:
+            while time.monotonic() < deadline:
+                response = self._rpc("ARM_PATH STATUS")
+                status = response.get("path", {})
+                if not status.get("active", False):
+                    result = status.get("result", "")
+                    if result != "done":
+                        raise RuntimeError(
+                            status.get("error") or f"witd 原生轨迹异常结束：{result}"
+                        )
+                    break
+                time.sleep(0.02)
+            else:
+                raise TimeoutError("witd 原生 TCP 轨迹执行超时")
+        except Exception:
+            try:
+                self._rpc("ARM_PATH STOP")
+            except Exception:
+                pass
+            raise
         return {
             "ok": True,
             "mode": mode,
             "point_count": len(path),
-            "command_count": len(command_path),
+            "command_count": 1,
             "interval_s": period,
-            "stream_interval_s": period,
-            "lookahead_s": lookahead_steps * period,
+            "stream_interval_s": 1.0 / self.runtime_control_hz,
+            "executor": "witd_native",
+            "native_result": status.get("result", "done"),
             "positions": path[-1],
         }
 

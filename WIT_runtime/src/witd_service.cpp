@@ -52,6 +52,14 @@ double number(const std::string& text) {
   return value;
 }
 
+std::vector<double> commaNumbers(const std::string& text) {
+  std::vector<double> values;
+  std::istringstream input(text);
+  std::string token;
+  while (std::getline(input, token, ',')) values.push_back(number(token));
+  return values;
+}
+
 }  // namespace
 
 WitdService::WitdService(
@@ -71,6 +79,7 @@ WitdService::WitdService(
 }
 
 WitdService::~WitdService() {
+  stopArmPath("service_shutdown");
   stopGripperGrasp("service_shutdown");
 }
 
@@ -125,6 +134,223 @@ void WitdService::stopGripperGrasp(const std::string& result) {
   std::lock_guard<std::mutex> lock(gripper_mutex_);
   if (gripper_result_ == "running") gripper_result_ = result;
   gripper_owner_.reset();
+}
+
+std::string WitdService::armPathTaskJson() const {
+  std::lock_guard<std::mutex> lock(arm_path_mutex_);
+  std::ostringstream out;
+  out << std::setprecision(12)
+      << "{\"active\":" << (arm_path_running_.load() ? "true" : "false")
+      << ",\"result\":\"" << escapeJson(arm_path_result_) << "\""
+      << ",\"error\":\"" << escapeJson(arm_path_error_) << "\""
+      << ",\"source_points\":" << arm_path_source_points_
+      << ",\"duration_s\":" << arm_path_duration_s_ << '}';
+  return out.str();
+}
+
+void WitdService::reapArmPath() {
+  if (arm_path_running_.load() || !arm_path_thread_.joinable()) return;
+  arm_path_thread_.join();
+  std::lock_guard<std::mutex> lock(arm_path_mutex_);
+  if (arm_path_final_command_.size() == 6) {
+    for (std::size_t index = 0; index < 6; ++index) {
+      sessions_.at(static_cast<std::uint8_t>(index + 1)).target_position =
+          arm_path_final_command_[index];
+    }
+  }
+  if (task_kind_ == "arm_path") task_kind_ = "idle";
+  arm_path_owner_.reset();
+}
+
+void WitdService::stopArmPath(const std::string& result) {
+  arm_path_stop_.store(true);
+  if (arm_path_thread_.joinable() &&
+      arm_path_thread_.get_id() != std::this_thread::get_id()) {
+    arm_path_thread_.join();
+  }
+  arm_path_running_.store(false);
+  std::lock_guard<std::mutex> lock(arm_path_mutex_);
+  if (arm_path_result_ == "running") arm_path_result_ = result;
+  if (arm_path_final_command_.size() == 6) {
+    for (std::size_t index = 0; index < 6; ++index) {
+      sessions_.at(static_cast<std::uint8_t>(index + 1)).target_position =
+          arm_path_final_command_[index];
+    }
+  }
+  if (task_kind_ == "arm_path") task_kind_ = "idle";
+  arm_path_owner_.reset();
+}
+
+void WitdService::startArmPath(
+    std::uint64_t client_id,
+    std::vector<std::vector<double>> points,
+    double keyframe_period_s,
+    double velocity_limit_rad_s) {
+  reapArmPath();
+  ensureNoDemoTask("arm path");
+  if (runtime_.state() != RuntimeState::active) {
+    throw std::logic_error("arm path requires an active POS_VEL hold");
+  }
+  if (points.size() < 2 || points.size() > 800 ||
+      !std::isfinite(keyframe_period_s) || keyframe_period_s < 0.02 ||
+      keyframe_period_s > 0.20 || !std::isfinite(velocity_limit_rad_s) ||
+      velocity_limit_rad_s <= 0.0) {
+    throw std::invalid_argument("invalid native arm path timing");
+  }
+  const auto duration = (points.size() - 1) * keyframe_period_s;
+  if (duration > 30.0) {
+    throw std::invalid_argument("native arm path duration exceeds 30 seconds");
+  }
+  const auto active = runtime_.activeMotorIds();
+  for (std::size_t point_index = 0; point_index < points.size(); ++point_index) {
+    auto& point = points[point_index];
+    if (point.size() != 6) {
+      throw std::invalid_argument("each native arm path point must contain J1..J6");
+    }
+    for (std::size_t axis = 0; axis < 6; ++axis) {
+      const auto motor_id = static_cast<std::uint8_t>(axis + 1);
+      const auto& session = sessions_.at(motor_id);
+      if (session.mode != "pos_vel" ||
+          std::find(active.begin(), active.end(), motor_id) == active.end()) {
+        throw std::logic_error("native arm path requires active J1..J6 POS_VEL");
+      }
+      if (point[axis] < session.software_min ||
+          point[axis] > session.software_max ||
+          velocity_limit_rad_s >
+              profile(motor_id).safety_limits.command_velocity_max_rad_s) {
+        throw std::invalid_argument("native arm path exceeds product limits");
+      }
+      if (point_index != 0) {
+        const auto maximum_step = std::max(
+            0.01, 1.25 * velocity_limit_rad_s * keyframe_period_s);
+        if (std::abs(point[axis] - points[point_index - 1][axis]) >
+            maximum_step) {
+          throw std::invalid_argument("native arm path contains a discontinuous IK step");
+        }
+      }
+    }
+  }
+  claimControl(client_id);
+  {
+    std::lock_guard<std::mutex> lock(arm_path_mutex_);
+    arm_path_owner_ = client_id;
+    arm_path_result_ = "running";
+    arm_path_error_.clear();
+    arm_path_final_command_.clear();
+    arm_path_source_points_ = points.size();
+    arm_path_duration_s_ = duration;
+  }
+  task_kind_ = "arm_path";
+  task_mode_ = "pos_vel";
+  task_result_ = "running";
+  task_error_.clear();
+  arm_path_stop_.store(false);
+  arm_path_running_.store(true);
+  arm_path_thread_ = std::thread(
+      &WitdService::runArmPath, this, std::move(points),
+      keyframe_period_s, velocity_limit_rad_s);
+}
+
+void WitdService::runArmPath(
+    std::vector<std::vector<double>> points,
+    double keyframe_period_s,
+    double velocity_limit_rad_s) {
+  std::string result = "done";
+  std::string error;
+  std::vector<double> final_command;
+  try {
+    const auto update_rate_hz = std::clamp(
+        witDeploymentProfile().control_rate_hz, 50.0, 500.0);
+    const auto update_period = std::chrono::duration<double>(1.0 / update_rate_hz);
+    const auto update_tick =
+        std::chrono::duration_cast<RuntimeCore::Clock::duration>(update_period);
+    const double duration_s = (points.size() - 1) * keyframe_period_s;
+    const auto started = RuntimeCore::Clock::now();
+    auto next_cycle = started;
+    while (true) {
+      const auto now = RuntimeCore::Clock::now();
+      if (arm_path_stop_.load()) {
+        const auto feedback = runtime_.feedbackSnapshot();
+        final_command.assign(6, 0.0);
+        for (std::size_t axis = 0; axis < 6; ++axis) {
+          const auto motor_id = static_cast<std::uint8_t>(axis + 1);
+          const auto sample = feedback.find(motor_id);
+          if (sample == feedback.end()) {
+            throw std::runtime_error("arm path stop feedback is incomplete");
+          }
+          final_command[axis] = sample->second.motion.position;
+          runtime_.sendPositionVelocity(
+              motor_id, final_command[axis], velocity_limit_rad_s);
+        }
+        runtime_.heartbeat(now);
+        result = "stopped";
+        break;
+      }
+      if (runtime_.state() != RuntimeState::active) {
+        throw std::runtime_error("runtime left active state during arm path");
+      }
+      const auto elapsed_s = std::clamp(
+          std::chrono::duration<double>(now - started).count(), 0.0, duration_s);
+      const auto source = std::min(
+          points.size() - 2,
+          static_cast<std::size_t>(elapsed_s / keyframe_period_s));
+      const auto source_time = source * keyframe_period_s;
+      const auto alpha = std::clamp(
+          (elapsed_s - source_time) / keyframe_period_s, 0.0, 1.0);
+      std::vector<double> nominal(6, 0.0);
+      for (std::size_t axis = 0; axis < 6; ++axis) {
+        nominal[axis] = points[source][axis] +
+            alpha * (points[source + 1][axis] - points[source][axis]);
+      }
+      if (elapsed_s >= duration_s) nominal = points.back();
+
+      const auto feedback = runtime_.feedbackSnapshot();
+      std::vector<double> actual(6, 0.0);
+      std::vector<double> actual_velocity(6, 0.0);
+      for (std::size_t axis = 0; axis < 6; ++axis) {
+        const auto sample = feedback.find(static_cast<std::uint8_t>(axis + 1));
+        if (sample == feedback.end()) {
+          throw std::runtime_error("native arm path feedback is incomplete");
+        }
+        actual[axis] = sample->second.motion.position;
+        actual_velocity[axis] = sample->second.motion.velocity;
+      }
+      const std::vector<double> velocity_limits(6, velocity_limit_rad_s);
+      auto command = arm_posvel_filter_
+          ? arm_posvel_filter_(nominal, velocity_limits, actual, actual_velocity)
+          : nominal;
+      if (command.size() != 6) {
+        throw std::runtime_error("native arm path filter axis mismatch");
+      }
+      for (std::size_t axis = 0; axis < 6; ++axis) {
+        const auto motor_id = static_cast<std::uint8_t>(axis + 1);
+        const auto& session = sessions_.at(motor_id);
+        command[axis] = std::clamp(
+            command[axis], session.software_min, session.software_max);
+        runtime_.sendPositionVelocity(
+            motor_id, command[axis], velocity_limit_rad_s);
+      }
+      runtime_.heartbeat(now);
+      final_command = std::move(command);
+      if (elapsed_s >= duration_s) break;
+      next_cycle += update_tick;
+      if (next_cycle <= now) next_cycle = now + update_tick;
+      std::this_thread::sleep_until(next_cycle);
+    }
+  } catch (const std::exception& exception) {
+    result = "fault";
+    error = exception.what();
+    try {
+      runtime_.tryProtectiveHold();
+    } catch (...) {}
+  }
+  {
+    std::lock_guard<std::mutex> lock(arm_path_mutex_);
+    arm_path_result_ = result;
+    arm_path_error_ = error;
+    arm_path_final_command_ = std::move(final_command);
+  }
+  arm_path_running_.store(false);
 }
 
 void WitdService::startGripperGrasp(
@@ -610,6 +836,48 @@ std::string WitdService::dispatch(
     }
     throw std::invalid_argument(
         "GRIPPER GRASP START soft|standard minimum_travel|STATUS|STOP");
+  }
+  if (method == "ARM_PATH") {
+    if (args.size() < 2) {
+      throw std::invalid_argument("ARM_PATH START period velocity count points|STATUS|STOP");
+    }
+    if (args[1] == "STATUS") {
+      if (args.size() != 2) throw std::invalid_argument("ARM_PATH STATUS");
+      reapArmPath();
+      return "{\"ok\":true,\"path\":" + armPathTaskJson() + "}";
+    }
+    if (args[1] == "STOP") {
+      if (args.size() != 2) throw std::invalid_argument("ARM_PATH STOP");
+      {
+        std::lock_guard<std::mutex> lock(arm_path_mutex_);
+        if (arm_path_owner_.has_value() && *arm_path_owner_ != client_id) {
+          throw std::logic_error("another client owns the native arm path");
+        }
+      }
+      stopArmPath("stopped");
+      return "{\"ok\":true,\"path\":" + armPathTaskJson() + "}";
+    }
+    if (args[1] != "START" || args.size() < 7) {
+      throw std::invalid_argument("ARM_PATH START period velocity count points");
+    }
+    const auto period_s = number(args[2]);
+    const auto velocity_limit = number(args[3]);
+    const auto count = static_cast<std::size_t>(std::stoul(args[4]));
+    if (count < 2 || count > 800 || args.size() != count + 5) {
+      throw std::invalid_argument("ARM_PATH point count does not match payload");
+    }
+    std::vector<std::vector<double>> points;
+    points.reserve(count);
+    for (std::size_t index = 0; index < count; ++index) {
+      auto point = commaNumbers(args[index + 5]);
+      if (point.size() != 6) {
+        throw std::invalid_argument("ARM_PATH point must contain six comma-separated joints");
+      }
+      points.push_back(std::move(point));
+    }
+    startArmPath(
+        client_id, std::move(points), period_s, velocity_limit);
+    return "{\"ok\":true,\"path\":" + armPathTaskJson() + "}";
   }
   if (runtime_.state() == RuntimeState::protective_hold &&
       method != "EXIT" && method != "RELEASE") {
@@ -1152,7 +1420,9 @@ void WitdService::clientDisconnected(std::uint64_t client_id) noexcept {
   }
   if (!control_owner_.has_value() || *control_owner_ != client_id) return;
   try {
-    if (task_kind_ != "idle") {
+    if (task_kind_ == "arm_path") {
+      stopArmPath("client_disconnected");
+    } else if (task_kind_ != "idle") {
       stopDemoTask("client_disconnected");
     } else if (!runtime_.tryProtectiveHold()) {
       runtime_.deactivateAll();

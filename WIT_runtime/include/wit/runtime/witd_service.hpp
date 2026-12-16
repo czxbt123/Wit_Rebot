@@ -74,6 +74,18 @@ class WitdService final {
   void runGripperGrasp(
       std::string mode, double minimum_travel_rad,
       double start_position_rad, double initial_torque_nm);
+  std::string armPathTaskJson() const;
+  void startArmPath(
+      std::uint64_t client_id,
+      std::vector<std::vector<double>> points,
+      double keyframe_period_s,
+      double velocity_limit_rad_s);
+  void stopArmPath(const std::string& result);
+  void reapArmPath();
+  void runArmPath(
+      std::vector<std::vector<double>> points,
+      double keyframe_period_s,
+      double velocity_limit_rad_s);
 
   RuntimeCore& runtime_;
   std::string instance_id_;
@@ -114,6 +126,20 @@ class WitdService final {
   bool gripper_torque_ok_{false};
   bool gripper_lag_ok_{false};
   bool gripper_dwell_ok_{false};
+
+  // Cartesian arrow execution is uploaded once, then sampled beside the
+  // hardware owner.  This avoids Python/RPC scheduling jitter and prevents
+  // every browser keyframe from restarting the drive's POS_VEL planner.
+  mutable std::mutex arm_path_mutex_;
+  std::thread arm_path_thread_;
+  std::atomic_bool arm_path_stop_{false};
+  std::atomic_bool arm_path_running_{false};
+  std::optional<std::uint64_t> arm_path_owner_;
+  std::string arm_path_result_{"idle"};
+  std::string arm_path_error_;
+  std::vector<double> arm_path_final_command_;
+  std::size_t arm_path_source_points_{};
+  double arm_path_duration_s_{};
 };
 
 }  // namespace wit::runtime

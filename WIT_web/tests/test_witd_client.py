@@ -57,6 +57,21 @@ class _RpcHandler(socketserver.StreamRequestHandler):
                     "sdk_version": "4.6.0",
                     "motors": [{"motor_id": 4, "version": "4.14.1"}],
                 }
+            elif command.startswith("ARM_PATH START"):
+                response = {
+                    "ok": True,
+                    "path": {"active": True, "result": "running", "error": ""},
+                }
+            elif command == "ARM_PATH STATUS":
+                response = {
+                    "ok": True,
+                    "path": {"active": False, "result": "done", "error": ""},
+                }
+            elif command == "ARM_PATH STOP":
+                response = {
+                    "ok": True,
+                    "path": {"active": False, "result": "stopped", "error": ""},
+                }
             elif command.startswith("PREPARE"):
                 response = {"ok": True, "motor": _motor(mode="pos_vel")}
             elif command.startswith("MOVE"):
@@ -118,13 +133,14 @@ def test_client_preserves_web_controller_surface_over_rpc():
             mode="pos_vel", velocity_limit=0.3, interval_s=0.02,
         )
         assert path_result["point_count"] == 2
-        assert path_result["command_count"] == 2
-        assert path_result["stream_interval_s"] == 0.02
-        path_commands = [command for command in server.commands[before_path:]
-                         if command.startswith("MOVE_ARM_POSVEL")]
-        assert len(path_commands) == 2
-        assert path_commands[0].startswith("MOVE_ARM_POSVEL 0 0.1 0.2 0.3 0.4 0.5")
-        assert path_commands[-1].startswith("MOVE_ARM_POSVEL 0.1 0.2 0.3 0.4 0.5 0.6")
+        assert path_result["command_count"] == 1
+        assert path_result["stream_interval_s"] == 0.005
+        assert path_result["executor"] == "witd_native"
+        path_commands = server.commands[before_path:]
+        assert path_commands[0].startswith(
+            "ARM_PATH START 0.02 0.3 2 0,0.1,0.2,0.3,0.4,0.5 "
+        )
+        assert path_commands[-1] == "ARM_PATH STATUS"
         controller.move_arm(
             [0, 0.1, 0.2, 0.3, 0.4, 0.5], mode="mit", velocity_limit=0.7,
             kp=[1, 2, 3, 4, 5, 6], kd=[0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
