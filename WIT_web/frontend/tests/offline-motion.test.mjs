@@ -155,6 +155,66 @@ test('TCP joint travel can increase for faster drag while still respecting angle
     assert.equal(solveTcpJog(model, tcp, new Vector3(0.1, 0, 0), target, setJoint, 0.08, true).status, 'unreachable');
 });
 
+test('TCP execution plans from measured joints to only the final Cartesian endpoint', () => {
+    const makeModel = (endpoint = 0) => {
+        const base = new Group();
+        base.name = 'base_link';
+        const slide = new Group();
+        slide.name = 'joint1';
+        slide.axis = new Vector3(1, 0, 0);
+        const tcp = new Group();
+        tcp.name = 'tcp_link';
+        base.add(slide);
+        slide.add(tcp);
+        const joints = new Map();
+        joints.set('joint1', { name: 'joint1', currentValue: endpoint, type: 'prismatic',
+            limits: { lower: -1, upper: 1 }, threeObject: slide });
+        for (let index = 2; index <= 6; index++) {
+            joints.set(`joint${index}`, { name: `joint${index}`, currentValue: 0,
+                type: 'fixed', limits: {}, threeObject: new Group() });
+        }
+        slide.position.x = endpoint;
+        const links = new Map([
+            ['base_link', { threeObject: base }],
+            ['tcp_link', { threeObject: tcp }],
+        ]);
+        return {
+            threeObject: base, rootLink: 'base_link', joints, links,
+            getJoint(name) { return joints.get(name); },
+            getLink(name) { return links.get(name); },
+        };
+    };
+    const shownEndpoint = makeModel(0.01);
+    const probe = makeModel(0.01);
+    // Make the sample count representative of a six-axis arm, where joint
+    // travel normally dominates a short Cartesian translation.
+    shownEndpoint.joints.get('joint2').currentValue = 0.2;
+    probe.joints.get('joint2').currentValue = 0.2;
+    const frame = new Group();
+    frame.matrixAutoUpdate = false;
+    frame.add(probe.threeObject);
+    const host = new Group();
+    host.add(shownEndpoint.threeObject);
+    const ui = new JointControlsUI({ getMotionEnvironment: () => ({}) });
+    ui.createFrameProbe = () => ({ probe, frame, check: () => [] });
+    ui.applyJointToModel = (body, name, value) => {
+        const joint = body.joints.get(name);
+        joint.currentValue = value;
+        if (name === 'joint1') joint.threeObject.position.x = value;
+    };
+
+    const plan = ui.planTcpCartesianPath(
+        shownEndpoint, 'tcp_link',
+        { position: [0.01, 0, 0], quaternion: [0, 0, 0, 1] },
+        [0, 0, 0, 0, 0, 0], 0.3, 50,
+    );
+
+    assert.deepEqual(plan.points[0], [0, 0, 0, 0, 0, 0]);
+    assert.ok(plan.points.length > 2);
+    assert.ok(Math.abs(plan.points.at(-1)[0] - 0.01) < 0.00005);
+    assert.ok(plan.points.every((point, index) => index === 0 || point[0] >= plan.points[index - 1][0]));
+});
+
 test('single joint sampling stops before a workpiece crossed between clear endpoints', () => {
     const root = new Group();
     const pivot = new Group();

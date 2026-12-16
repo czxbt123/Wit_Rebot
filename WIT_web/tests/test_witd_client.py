@@ -112,6 +112,17 @@ def test_client_preserves_web_controller_surface_over_rpc():
         assert controller.motors() == before_firmware
         controller.move_arm([0, 0.1, 0.2, 0.3, 0.4, 0.5], mode="pos_vel", velocity_limit=0.7)
         assert "MOVE_ARM_POSVEL 0 0.1 0.2 0.3 0.4 0.5 0.7 0.7 0.7 0.7 0.7 0.7" in server.commands
+        before_path = len(server.commands)
+        path_result = controller.move_arm_path(
+            [[0, 0.1, 0.2, 0.3, 0.4, 0.5], [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]],
+            mode="pos_vel", velocity_limit=0.3, interval_s=0.02,
+        )
+        assert path_result["point_count"] == 2
+        path_commands = [command for command in server.commands[before_path:]
+                         if command.startswith("MOVE_ARM_POSVEL")]
+        assert len(path_commands) == 2
+        assert path_commands[0].startswith("MOVE_ARM_POSVEL 0 0.1 0.2 0.3 0.4 0.5")
+        assert path_commands[1].startswith("MOVE_ARM_POSVEL 0.1 0.2 0.3 0.4 0.5 0.6")
         controller.move_arm(
             [0, 0.1, 0.2, 0.3, 0.4, 0.5], mode="mit", velocity_limit=0.7,
             kp=[1, 2, 3, 4, 5, 6], kd=[0.1, 0.2, 0.3, 0.4, 0.5, 0.6],

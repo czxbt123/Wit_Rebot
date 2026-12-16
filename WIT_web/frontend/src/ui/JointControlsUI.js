@@ -18,6 +18,15 @@ const SPEED_SAMPLE_INTERVAL_MS = 120;
 const SPEED_SAMPLE_MAX_GAP_MS = 500;
 const SPEED_DISPLAY_ZERO_ENTER_RAD_S = 0.02;
 const SPEED_DISPLAY_ZERO_EXIT_RAD_S = 0.03;
+const TCP_PATH_INTERVAL_MS = 50;
+const TCP_PATH_LINEAR_STEP = 0.002;
+const TCP_PATH_ANGULAR_STEP = Math.PI / 180;
+const TCP_PATH_MAX_POINTS = 800;
+
+export function minimumJerkBlend(value) {
+    const t = Math.max(0, Math.min(1, Number(value) || 0));
+    return t * t * t * (10 + t * (-15 + 6 * t));
+}
 
 export class JointControlsUI {
     constructor(sceneManager) {
@@ -1423,6 +1432,112 @@ export class JointControlsUI {
             if (contacts.length) return { ok: false, contacts, fraction };
         }
         return { ok: true, contacts: [] };
+    }
+
+    /**
+     * Plan a Cartesian TCP motion from the latest measured arm pose to one
+     * final pose. Mouse drag history is deliberately not used: the endpoint
+     * is the operator command, and execution is regenerated from fresh
+     * feedback so reconnects or small feedback drift cannot create a jump.
+     */
+    planTcpCartesianPath(model, tcpLinkName, targetPose, startPositions, velocity = 0.3,
+        intervalMs = TCP_PATH_INTERVAL_MS) {
+        const targetPositionArray = targetPose?.position?.map(Number);
+        const targetQuaternionArray = targetPose?.quaternion?.map(Number);
+        const start = startPositions?.slice(0, 6).map(Number);
+        if (!model?.threeObject || targetPositionArray?.length !== 3 ||
+            targetQuaternionArray?.length !== 4 || start?.length !== 6 ||
+            !targetPositionArray.every(Number.isFinite) ||
+            !targetQuaternionArray.every(Number.isFinite) || !start.every(Number.isFinite)) {
+            throw new Error('缺少有效的 TCP 终点或 J1～J6 实测起点');
+        }
+
+        const { probe, frame, check } = this.createFrameProbe(model, true);
+        this.alignFrameProbe(model, frame);
+        start.forEach((value, index) =>
+            this.applyJointToModel(probe, `joint${index + 1}`, value, false, false));
+        probe.threeObject.updateMatrixWorld(true);
+
+        const base = probe.links.get(probe.rootLink)?.threeObject;
+        const tcp = probe.links.get(tcpLinkName)?.threeObject || probe.links.get('tcp_link')?.threeObject;
+        if (!base || !tcp) throw new Error('当前模型缺少 base_link 或 tcp_link');
+
+        base.updateWorldMatrix(true, false);
+        tcp.updateWorldMatrix(true, false);
+        const startRelative = base.matrixWorld.clone().invert().multiply(tcp.matrixWorld);
+        const startPosition = new THREE.Vector3();
+        const startQuaternion = new THREE.Quaternion();
+        startRelative.decompose(startPosition, startQuaternion, new THREE.Vector3());
+        const targetPosition = new THREE.Vector3().fromArray(targetPositionArray);
+        const targetQuaternion = new THREE.Quaternion().fromArray(targetQuaternionArray).normalize();
+
+        const distance = startPosition.distanceTo(targetPosition);
+        const angle = startQuaternion.angleTo(targetQuaternion);
+        const endpointJoints = Array.from({ length: 6 }, (_, index) =>
+            Number(model.joints.get(`joint${index + 1}`)?.currentValue));
+        const maxJointDelta = endpointJoints.every(Number.isFinite)
+            ? Math.max(...endpointJoints.map((value, index) => Math.abs(value - start[index]))) : 0;
+        const seconds = Math.max(0.02, Number(intervalMs) / 1000);
+        const speed = Math.max(0.03, Number(velocity) || 0.3);
+        const samples = Math.max(1,
+            Math.ceil(distance / TCP_PATH_LINEAR_STEP),
+            Math.ceil(angle / TCP_PATH_ANGULAR_STEP),
+            // Minimum-jerk reaches 1.875x its average slope. Keep the sampled
+            // joint increments below the selected POS_VEL ceiling with margin.
+            Math.ceil(maxJointDelta / (speed * seconds * 0.45)));
+        if (samples + 1 > TCP_PATH_MAX_POINTS) {
+            throw new Error(`TCP 轨迹需要 ${samples + 1} 个点，超出规划上限`);
+        }
+
+        const baseline = new Set(check?.() || []);
+        const path = [start];
+        const relativePosition = new THREE.Vector3();
+        const relativeQuaternion = new THREE.Quaternion();
+        const worldPosition = new THREE.Vector3();
+        const baseQuaternion = base.getWorldQuaternion(new THREE.Quaternion());
+        const worldQuaternion = new THREE.Quaternion();
+        const maxSampleTravel = Math.max(Math.PI / 90, speed * seconds * 1.5);
+        for (let index = 1; index <= samples; index++) {
+            const blend = minimumJerkBlend(index / samples);
+            relativePosition.lerpVectors(startPosition, targetPosition, blend);
+            relativeQuaternion.copy(startQuaternion).slerp(targetQuaternion, blend).normalize();
+            worldPosition.copy(relativePosition).applyMatrix4(base.matrixWorld);
+            worldQuaternion.copy(baseQuaternion).multiply(relativeQuaternion).normalize();
+            const result = solveTcpJog(
+                probe, tcp, worldPosition, worldQuaternion,
+                (joint, value) => this.applyJointToModel(probe, joint.name, value, false, false),
+                maxSampleTravel, true,
+            );
+            if (result.status !== 'ok') {
+                throw new Error(`TCP 直线轨迹在 ${index}/${samples} 处无法求解（${result.status}）`);
+            }
+            probe.threeObject.updateMatrixWorld(true);
+            const contacts = (check?.() || []).filter(contact => !baseline.has(contact));
+            if (contacts.length) {
+                throw new Error(`TCP 直线轨迹在 ${index}/${samples} 处碰撞：${contacts[0]}`);
+            }
+            const positions = Array.from({ length: 6 }, (_, jointIndex) =>
+                Number(probe.joints.get(`joint${jointIndex + 1}`)?.currentValue));
+            if (!positions.every(Number.isFinite)) throw new Error('TCP 轨迹产生了无效关节值');
+            path.push(positions);
+        }
+
+        tcp.updateWorldMatrix(true, false);
+        const finalRelative = base.matrixWorld.clone().invert().multiply(tcp.matrixWorld);
+        const finalPosition = new THREE.Vector3();
+        const finalQuaternion = new THREE.Quaternion();
+        finalRelative.decompose(finalPosition, finalQuaternion, new THREE.Vector3());
+        if (finalPosition.distanceTo(targetPosition) > 0.0005 ||
+            finalQuaternion.angleTo(targetQuaternion) > Math.PI / 720) {
+            throw new Error('TCP 轨迹终点校验未通过');
+        }
+        return { points: path, intervalMs: Math.max(20, Math.min(200, Number(intervalMs) || TCP_PATH_INTERVAL_MS)) };
+    }
+
+    clearPendingJointTargets() {
+        this.pendingJointValues.clear();
+        this.pendingCollisionContacts = [];
+        this.updateSendButtonState();
     }
 
     syncOfflineSliders(model, targets, refreshPreview = true) {

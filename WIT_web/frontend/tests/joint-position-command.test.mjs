@@ -9,7 +9,7 @@ async function loadClass(path) {
     return import(`data:text/javascript;base64,${Buffer.from(source.replace(/^import .*;?\r?\n/gm, '')).toString('base64')}`);
 }
 
-const { JointControlsUI } = await loadClass('../src/ui/JointControlsUI.js');
+const { JointControlsUI, minimumJerkBlend } = await loadClass('../src/ui/JointControlsUI.js');
 const { RobotConnection } = await loadClass('../src/robot/RobotConnection.js');
 
 function readyDirectConnection({ enabled = true } = {}) {
@@ -173,6 +173,32 @@ test('arm targets are merged with measured feedback and sent as one WITD arm com
             velocity_limit: 0.3, safety_confirmed: true,
         },
     }]);
+});
+
+test('direct TCP execution sends one endpoint-derived Cartesian joint path request', async () => {
+    const connection = readyDirectConnection();
+    const requests = [];
+    connection.request = async (path, options) => {
+        requests.push({ path, payload: JSON.parse(options.body) });
+        return { ok: true };
+    };
+    const points = [
+        [0.01, 0.02, 0.03, 0.04, 0.05, 0.06],
+        [0.02, 0.03, 0.04, 0.05, 0.06, 0.07],
+    ];
+
+    await connection.moveCartesianJointPath(points, 0.3, 50);
+
+    assert.deepEqual(requests, [{
+        path: '/api/arm/path',
+        payload: {
+            mode: 'pos_vel', points, velocity_limit: 0.3,
+            interval_s: 0.05, safety_confirmed: true,
+        },
+    }]);
+    assert.equal(minimumJerkBlend(0), 0);
+    assert.equal(minimumJerkBlend(1), 1);
+    assert.ok(Math.abs(minimumJerkBlend(0.5) - 0.5) < 1e-12);
 });
 
 test('Web direct control rejects MIT and remains on POS_VEL', () => {

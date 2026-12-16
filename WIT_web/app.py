@@ -222,6 +222,28 @@ class ArmMoveBody(BaseModel):
         return value
 
 
+class ArmPathBody(BaseModel):
+    mode: str
+    points: list[list[FiniteFloat]] = Field(min_length=2, max_length=800)
+    velocity_limit: float = Field(0.5, gt=0.0, le=3.0)
+    interval_s: float = Field(0.05, ge=0.02, le=0.2)
+    safety_confirmed: bool = False
+
+    @field_validator("mode")
+    @classmethod
+    def validate_path_mode(cls, value: str) -> str:
+        if value != "pos_vel":
+            raise ValueError("Web TCP path only supports pos_vel")
+        return value
+
+    @field_validator("points")
+    @classmethod
+    def validate_path_points(cls, value: list[list[float]]) -> list[list[float]]:
+        if any(len(point) != 6 for point in value):
+            raise ValueError("TCP path points must each contain J1-J6")
+        return value
+
+
 class LimitsBody(BaseModel):
     minimum: float
     maximum: float
@@ -1368,6 +1390,23 @@ async def move_arm(body: ArmMoveBody) -> dict:
                 velocity_limit=body.velocity_limit,
                 kp=body.kp,
                 kd=body.kd,
+            )
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/arm/path")
+async def move_arm_path(body: ArmPathBody) -> dict:
+    if not body.safety_confirmed:
+        raise HTTPException(400, "请先确认机械结构、限位和急停均已准备")
+    try:
+        async with motion_request_lock:
+            return await asyncio.to_thread(
+                controller.move_arm_path,
+                body.points,
+                mode=body.mode,
+                velocity_limit=body.velocity_limit,
+                interval_s=body.interval_s,
             )
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc

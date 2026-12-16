@@ -649,6 +649,27 @@ export class RobotConnection {
         return this.socket.emit('move_all', data, { propagate: true });
     }
 
+    async moveCartesianJointPath(points, velocity = 0.3, intervalMs = 50) {
+        if (!this.connected || this.connectionType !== 'witd') {
+            throw new Error(this.t('directConnectionRequired', '该 TCP 直线执行需要普通 WITD 连接'));
+        }
+        if (!this.canSendMotion()) throw new Error('请先点击“使能并保持”并等待完整实测反馈');
+        const path = points?.map(point => point?.slice(0, 6).map(Number));
+        if (!Array.isArray(path) || path.length < 2 ||
+            path.some(point => point?.length !== 6 || !point.every(Number.isFinite))) {
+            throw new Error('TCP 关节轨迹无效');
+        }
+        return this.request('/api/arm/path', {
+            method: 'POST',
+            body: JSON.stringify({
+                mode: 'pos_vel', points: path,
+                velocity_limit: Math.max(0.03, Math.min(3.0, Number(velocity) || 0.3)),
+                interval_s: Math.max(0.02, Math.min(0.2, Number(intervalMs) / 1000 || 0.05)),
+                safety_confirmed: true,
+            }),
+        });
+    }
+
     async moveRosJoints(jointPositions, velocity, gripper) {
         const armTargets = Object.entries(jointPositions || {});
         const measured = this.rosStatus?.measured_positions;

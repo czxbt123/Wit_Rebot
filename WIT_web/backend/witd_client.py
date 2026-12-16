@@ -448,6 +448,37 @@ class WitdClientController:
             raise ValueError("整臂控制模式必须是 POS_VEL 或 MIT")
         return {"ok": True, "mode": mode, "positions": q}
 
+    def move_arm_path(
+        self,
+        points: list[list[float]],
+        *,
+        mode: str,
+        velocity_limit: float,
+        interval_s: float = 0.05,
+    ) -> dict:
+        """Stream one prevalidated Cartesian-derived J1..J6 path to witd."""
+        path = [[float(value) for value in point] for point in points]
+        if len(path) < 2 or len(path) > 800 or any(len(point) != 6 for point in path):
+            raise ValueError("TCP 轨迹必须包含 2～800 个 J1～J6 点")
+        if mode != "pos_vel":
+            raise ValueError("Web TCP 轨迹仅支持 POS_VEL")
+        period = max(0.02, min(0.2, float(interval_s)))
+        deadline = time.monotonic()
+        for index, point in enumerate(path):
+            if index:
+                deadline += period
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
+            self.move_arm(point, mode=mode, velocity_limit=velocity_limit)
+        return {
+            "ok": True,
+            "mode": mode,
+            "point_count": len(path),
+            "interval_s": period,
+            "positions": path[-1],
+        }
+
     def set_software_limits(self, motor_id: int, minimum: float, maximum: float) -> dict:
         response = self._rpc(f"LIMIT {int(motor_id)} {float(minimum):.12g} {float(maximum):.12g}")
         motor = self._normalise_motor(response["motor"])
