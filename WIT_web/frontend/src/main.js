@@ -1057,6 +1057,7 @@ class DigitalTwinApp {
         this.tcpExecuteButton = document.getElementById('tcp-execute-target');
         this.tcpLiveFollowCheckbox = document.getElementById('tcp-live-follow');
         this.tcpLiveFollowStatus = document.getElementById('tcp-live-follow-status');
+        this.jointControlsUI.onExecuteTcpTarget = () => this.executePendingTcpTarget();
         this.tcpLiveFollowPreferred = this.tcpLiveFollowCheckbox.checked;
         this.tcpLiveFollowCheckbox.addEventListener('change', async () => {
             const enabled = this.tcpLiveFollowCheckbox.checked;
@@ -1070,33 +1071,7 @@ class DigitalTwinApp {
             }
             this.updateTcpFollowUi();
         });
-        this.tcpExecuteButton.addEventListener('click', async () => {
-            if (!this.jointControlsUI.canExecutePendingArm()) return;
-            if (this.robotConnection.connectionType !== 'witd') {
-                this.jointControlsUI.sendPendingJointPositions();
-                this.updateTcpData();
-                return;
-            }
-            const state = this.robotConnection.getState();
-            const measured = state?.measured_positions ?? state?.positions;
-            const targetPose = this.getModelTcpPose();
-            this.tcpExecuteButton.disabled = true;
-            try {
-                const plan = this.jointControlsUI.planTcpCartesianPath(
-                    this.currentModel, this.sceneTcp?.frame?.name || 'tcp_link', targetPose,
-                    measured, this.jointControlsUI.commandVelocity,
-                );
-                await this.robotConnection.moveCartesianJointPath(
-                    plan.points, this.jointControlsUI.commandVelocity, plan.intervalMs,
-                );
-                this.jointControlsUI.clearPendingJointTargets();
-                this.tcpTargetPreviewActive = false;
-            } catch (error) {
-                this.robotConnection.reportError(error);
-            } finally {
-                this.updateTcpData();
-            }
-        });
+        this.tcpExecuteButton.addEventListener('click', () => this.executePendingTcpTarget());
         this.tcpDataPanel.querySelector('.panel-close-btn').addEventListener('click', () => {
             this.toggleSceneTcpControl();
             this.sceneTcpButton.focus();
@@ -1191,6 +1166,36 @@ class DigitalTwinApp {
         if (!this.panelManager.isPanelVisible('floating-joints-panel')) {
             this.panelManager.showPanel('floating-joints-panel');
             document.getElementById('toggle-joints-panel')?.classList.add('active');
+        }
+    }
+
+    async executePendingTcpTarget() {
+        if (!this.jointControlsUI.canExecutePendingArm()) return false;
+        if (this.robotConnection.connectionType !== 'witd') {
+            await this.jointControlsUI.sendPendingJointPositions({ skipTcpPath: true });
+            this.updateTcpData();
+            return true;
+        }
+        const state = this.robotConnection.getState();
+        const measured = state?.measured_positions ?? state?.positions;
+        const targetPose = this.getModelTcpPose();
+        this.tcpExecuteButton.disabled = true;
+        try {
+            const plan = this.jointControlsUI.planTcpCartesianPath(
+                this.currentModel, this.sceneTcp?.frame?.name || 'tcp_link', targetPose,
+                measured, this.jointControlsUI.commandVelocity,
+            );
+            await this.robotConnection.moveCartesianJointPath(
+                plan.points, this.jointControlsUI.commandVelocity, plan.intervalMs,
+            );
+            this.jointControlsUI.clearPendingJointTargets();
+            this.tcpTargetPreviewActive = false;
+            return true;
+        } catch (error) {
+            this.robotConnection.reportError(error);
+            return false;
+        } finally {
+            this.updateTcpData();
         }
     }
 

@@ -43,6 +43,8 @@ export class JointControlsUI {
         this.isUpdatingFromRobot = false;  // Prevent feedback loops
         this.jointIndexMap = new Map();  // joint name -> index mapping
         this.pendingJointValues = new Map(); // joint index -> staged value
+        this.pendingArmTargetSource = null; // 'tcp' or 'joint'
+        this.onExecuteTcpTarget = null;
         // Desired ceiling exposed by Motion Studio. Per-joint runtime and
         // URDF/MoveIt limits remain authoritative and may reduce this value.
         // One canonical default is shared by joint commands and TCP staging.
@@ -1351,6 +1353,7 @@ export class JointControlsUI {
             staged = true;
         }
         if (staged) {
+            this.pendingArmTargetSource = 'tcp';
             this.updateSendButtonState();
         }
         return staged;
@@ -1537,6 +1540,7 @@ export class JointControlsUI {
     clearPendingJointTargets() {
         this.pendingJointValues.clear();
         this.pendingCollisionContacts = [];
+        this.pendingArmTargetSource = null;
         this.updateSendButtonState();
     }
 
@@ -1896,7 +1900,7 @@ export class JointControlsUI {
     /**
      * Send staged edits only; untouched joints keep their backend targets.
      */
-    sendPendingJointPositions() {
+    sendPendingJointPositions({ skipTcpPath = false } = {}) {
         if (!this.isConnectedMode || !this.robotConnection?.isConnected()) {
             const model = this.sceneManager?.currentModel;
             if (!model) return;
@@ -1904,12 +1908,21 @@ export class JointControlsUI {
             if (targets.size === 0) return;
             this.animateModelToTargets(model, targets);
             this.pendingJointValues.clear();
+            this.pendingArmTargetSource = null;
             this.updateSendButtonState();
             return;
         }
         const canSendArm = this.controlMode === 'position';
         const canSendGripper = canSendArm || this.isGripperManualMode();
         if (!canSendArm && !canSendGripper) return;
+        // Both the left "Send Position" button and the TCP panel's "Execute"
+        // button must preserve the Cartesian meaning of a TCP drag. A manual
+        // joint-slider edit intentionally keeps the traditional joint-space
+        // endpoint command.
+        if (!skipTcpPath && this.pendingArmTargetSource === 'tcp' &&
+            this.hasPendingArmTargets() && typeof this.onExecuteTcpTarget === 'function') {
+            return this.onExecuteTcpTarget();
+        }
         const collision = this.validatePendingMotion(true);
         if (!collision.ok) {
             this.pendingCollisionContacts = collision.contacts || [];
@@ -1949,6 +1962,7 @@ export class JointControlsUI {
         const sent = this.robotConnection.moveJoints(jointPositions, velocity, gripperPosition);
         const accepted = () => {
             this.pendingJointValues.clear();
+            this.pendingArmTargetSource = null;
             this.updateSendButtonState();
         };
         const rejected = (error) => {
@@ -1971,6 +1985,7 @@ export class JointControlsUI {
 
         if (shouldMarkPending) {
             this.pendingJointValues.set(jointIndex, value);
+            if (/^joint[1-6]$/.test(jointName)) this.pendingArmTargetSource = 'joint';
             this.updateSendButtonState();
             this.updatePreviewModel(jointName, value);
             this.renderPreview();
