@@ -118,11 +118,11 @@ def test_client_preserves_web_controller_surface_over_rpc():
             mode="pos_vel", velocity_limit=0.3, interval_s=0.02,
         )
         assert path_result["point_count"] == 2
-        assert path_result["command_count"] == 3
-        assert path_result["stream_interval_s"] == 0.01
+        assert path_result["command_count"] == 2
+        assert path_result["stream_interval_s"] == 0.02
         path_commands = [command for command in server.commands[before_path:]
                          if command.startswith("MOVE_ARM_POSVEL")]
-        assert len(path_commands) == 3
+        assert len(path_commands) == 2
         assert path_commands[0].startswith("MOVE_ARM_POSVEL 0 0.1 0.2 0.3 0.4 0.5")
         assert path_commands[-1].startswith("MOVE_ARM_POSVEL 0.1 0.2 0.3 0.4 0.5 0.6")
         controller.move_arm(

@@ -1185,13 +1185,18 @@ class DigitalTwinApp {
             return true;
         }
         const state = this.robotConnection.getState();
-        const measured = state?.measured_positions ?? state?.positions;
+        // POS_VEL may hold a target a few hundredths of a radian away from
+        // loaded feedback. Starting the new command from measured feedback
+        // would step the latched target backwards and make the arm twitch.
+        // Preserve command continuity and let feedback follow smoothly.
+        const commandStart = state?.target_positions?.length === 6
+            ? state.target_positions : (state?.measured_positions ?? state?.positions);
         const targetPose = this.getModelTcpPose();
         this.tcpExecuteButton.disabled = true;
         try {
             const plan = this.jointControlsUI.planTcpCartesianPath(
                 this.currentModel, this.sceneTcp?.frame?.name || 'tcp_link', targetPose,
-                measured, this.jointControlsUI.commandVelocity,
+                commandStart, this.jointControlsUI.commandVelocity,
             );
             await this.robotConnection.moveCartesianJointPath(
                 plan.points, this.jointControlsUI.commandVelocity, plan.intervalMs,

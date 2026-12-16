@@ -19,8 +19,6 @@ const SPEED_SAMPLE_MAX_GAP_MS = 500;
 const SPEED_DISPLAY_ZERO_ENTER_RAD_S = 0.02;
 const SPEED_DISPLAY_ZERO_EXIT_RAD_S = 0.03;
 const TCP_PATH_INTERVAL_MS = 50;
-const TCP_PATH_LINEAR_STEP = 0.002;
-const TCP_PATH_ANGULAR_STEP = Math.PI / 180;
 const TCP_PATH_MAX_POINTS = 800;
 
 export function minimumJerkBlend(value) {
@@ -1438,10 +1436,11 @@ export class JointControlsUI {
     }
 
     /**
-     * Plan a Cartesian TCP motion from the latest measured arm pose to one
-     * final pose. Mouse drag history is deliberately not used: the endpoint
-     * is the operator command, and execution is regenerated from fresh
-     * feedback so reconnects or small feedback drift cannot create a jump.
+     * Plan a Cartesian TCP motion from the currently latched arm command to
+     * one final pose. Mouse drag history is deliberately not used: the final
+     * arrow endpoint is the operator command. Starting at the existing hold
+     * target avoids a target discontinuity when loaded feedback has static
+     * position error.
      */
     planTcpCartesianPath(model, tcpLinkName, targetPose, startPositions, velocity = 0.3,
         intervalMs = TCP_PATH_INTERVAL_MS) {
@@ -1474,20 +1473,20 @@ export class JointControlsUI {
         const targetPosition = new THREE.Vector3().fromArray(targetPositionArray);
         const targetQuaternion = new THREE.Quaternion().fromArray(targetQuaternionArray).normalize();
 
-        const distance = startPosition.distanceTo(targetPosition);
-        const angle = startQuaternion.angleTo(targetQuaternion);
         const endpointJoints = Array.from({ length: 6 }, (_, index) =>
             Number(model.joints.get(`joint${index + 1}`)?.currentValue));
         const maxJointDelta = endpointJoints.every(Number.isFinite)
             ? Math.max(...endpointJoints.map((value, index) => Math.abs(value - start[index]))) : 0;
         const seconds = Math.max(0.02, Number(intervalMs) / 1000);
         const speed = Math.max(0.03, Number(velocity) || 0.3);
-        const samples = Math.max(1,
-            Math.ceil(distance / TCP_PATH_LINEAR_STEP),
-            Math.ceil(angle / TCP_PATH_ANGULAR_STEP),
-            // Minimum-jerk reaches 1.875x its average slope. Keep the sampled
-            // joint increments below the selected POS_VEL ceiling with margin.
-            Math.ceil(maxJointDelta / (speed * seconds * 0.45)));
+        // Minimum-jerk reaches 1.875x its average slope. The 0.42 factor plus
+        // the gradually introduced path look-ahead stays below the selected
+        // joint-speed ceiling. A minimum
+        // of five intervals prevents short arrow moves becoming a step jump.
+        // Cartesian distance is deliberately not used as a fixed 2 mm timing
+        // rule: that made the motion remain slow even after raising velocity.
+        const samples = Math.max(5,
+            Math.ceil(maxJointDelta / (speed * seconds * 0.42)));
         if (samples + 1 > TCP_PATH_MAX_POINTS) {
             throw new Error(`TCP 轨迹需要 ${samples + 1} 个点，超出规划上限`);
         }
@@ -1499,7 +1498,7 @@ export class JointControlsUI {
         const worldPosition = new THREE.Vector3();
         const baseQuaternion = base.getWorldQuaternion(new THREE.Quaternion());
         const worldQuaternion = new THREE.Quaternion();
-        const maxSampleTravel = Math.max(Math.PI / 90, speed * seconds * 1.5);
+        const maxSampleTravel = Math.max(0.004, speed * seconds * 1.05);
         for (let index = 1; index <= samples; index++) {
             const blend = minimumJerkBlend(index / samples);
             relativePosition.lerpVectors(startPosition, targetPosition, blend);
