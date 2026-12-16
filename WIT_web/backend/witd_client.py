@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import threading
@@ -456,15 +457,38 @@ class WitdClientController:
         velocity_limit: float,
         interval_s: float = 0.05,
     ) -> dict:
-        """Stream one prevalidated Cartesian-derived J1..J6 path to witd."""
+        """Stream one prevalidated Cartesian-derived J1..J6 path to witd.
+
+        Browser IK keyframes are intentionally resampled at 100 Hz.  Sending
+        the original 20 Hz keyframes directly makes the motor's POS_VEL loop
+        repeatedly settle at every small waypoint and is visibly jerky.  A
+        short look-ahead keeps the internal profile moving while the final
+        repeated endpoint still provides exact settling.
+        """
         path = [[float(value) for value in point] for point in points]
         if len(path) < 2 or len(path) > 800 or any(len(point) != 6 for point in path):
             raise ValueError("TCP 轨迹必须包含 2～800 个 J1～J6 点")
         if mode != "pos_vel":
             raise ValueError("Web TCP 轨迹仅支持 POS_VEL")
-        period = max(0.02, min(0.2, float(interval_s)))
+        keyframe_period = max(0.02, min(0.2, float(interval_s)))
+        substeps = max(1, int(math.ceil(keyframe_period / 0.01)))
+        period = keyframe_period / substeps
+        dense_path = [path[0]]
+        for start, target in zip(path, path[1:]):
+            for step in range(1, substeps + 1):
+                ratio = step / substeps
+                dense_path.append([
+                    left + (right - left) * ratio
+                    for left, right in zip(start, target)
+                ])
+
+        lookahead_steps = max(1, int(round(0.05 / period)))
+        command_path = [dense_path[0]] + [
+            dense_path[min(index + lookahead_steps, len(dense_path) - 1)]
+            for index in range(1, len(dense_path))
+        ]
         deadline = time.monotonic()
-        for index, point in enumerate(path):
+        for index, point in enumerate(command_path):
             if index:
                 deadline += period
                 remaining = deadline - time.monotonic()
@@ -475,7 +499,10 @@ class WitdClientController:
             "ok": True,
             "mode": mode,
             "point_count": len(path),
-            "interval_s": period,
+            "command_count": len(command_path),
+            "interval_s": keyframe_period,
+            "stream_interval_s": period,
+            "lookahead_s": lookahead_steps * period,
             "positions": path[-1],
         }
 

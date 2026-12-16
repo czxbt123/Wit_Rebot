@@ -112,11 +112,13 @@ test('Motion Studio omits the external Vision panel and keeps Demos available', 
     assert.match(indexSource, /id="toggle-sdk"/);
 });
 
-test('TCP free drag, axis translation, tool rotation and joint-ring rotation share one staged target path', () => {
+test('only TCP axis arrows select Cartesian execution while other gizmos keep joint endpoint motion', () => {
     assert.match(mainSource, /drag\.operation === 'rotate'/);
     assert.match(mainSource, /drag\.operation === 'free'/);
-    assert.match(mainSource, /tryTcpPreview\([\s\S]*?stageTcpTargetPreview\(\)/);
-    assert.match(mainSource, /commitGizmoJoint\([\s\S]*?stageTcpTargetPreview\(\)/);
+    assert.match(mainSource, /operation === 'translate' \? 'tcp-axis'/);
+    assert.match(mainSource, /pendingArmTargetSource !== 'tcp-axis'/);
+    assert.match(mainSource, /tryTcpPreview\([\s\S]*?stageTcpTargetPreview\(this\.tcpGizmo\?\.drag\?\.operation/);
+    assert.match(mainSource, /commitGizmoJoint\([\s\S]*?stageTcpTargetPreview\('joint'\)/);
     assert.match(mainSource, /getTcpPoseForJointPositions\(targetPositions, 'target'\)/);
 });
 

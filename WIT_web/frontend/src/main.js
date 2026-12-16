@@ -1171,6 +1171,14 @@ class DigitalTwinApp {
 
     async executePendingTcpTarget() {
         if (!this.jointControlsUI.canExecutePendingArm()) return false;
+        // Cartesian execution is intentionally reserved for the red/green/blue
+        // translation arrows.  Center free-drag, rotation rings and joint-ring
+        // edits retain their ordinary joint-endpoint meaning.
+        if (this.jointControlsUI.pendingArmTargetSource !== 'tcp-axis') {
+            await this.jointControlsUI.sendPendingJointPositions({ skipTcpPath: true });
+            this.updateTcpData();
+            return true;
+        }
         if (this.robotConnection.connectionType !== 'witd') {
             await this.jointControlsUI.sendPendingJointPositions({ skipTcpPath: true });
             this.updateTcpData();
@@ -1442,9 +1450,12 @@ class DigitalTwinApp {
         this.sceneManager.redraw();
     }
 
-    stageTcpTargetPreview() {
+    stageTcpTargetPreview(operation = null) {
         if (!this.robotConnection.isConnected()) return;
-        if (this.jointControlsUI.stageArmTargetsFromModel(this.currentModel)) {
+        const source = operation === 'translate' ? 'tcp-axis'
+            : operation === 'free' ? 'tcp-free'
+                : operation === 'rotate' ? 'tcp-rotate' : 'joint';
+        if (this.jointControlsUI.stageArmTargetsFromModel(this.currentModel, source)) {
             this.tcpTargetPreviewActive = true;
             const dragging = Boolean(this.jointGizmo?.drag || this.tcpGizmo?.drag);
             if (dragging && this.tcpLiveFollowPreferred &&
@@ -1666,7 +1677,7 @@ class DigitalTwinApp {
         const { accepted, contacts } = this.jointControlsUI.sampleOfflineJointDrag(this.currentModel, joint, candidate, true);
         if (accepted !== current && (!contacts || !snap)) {
             this.jointControlsUI.commitGizmoJoint(this.currentModel, joint, accepted);
-            this.stageTcpTargetPreview();
+            this.stageTcpTargetPreview('joint');
         }
         if (contacts) {
             drag.blockedAmount = amount;
@@ -1953,7 +1964,9 @@ class DigitalTwinApp {
             const result = this.jointControlsUI.moveOfflineFrame(this.currentModel, frame, null, 0, true,
                 'translate', null, { tcpTarget });
             if (result.status === 'ok' && (result.values?.size || !failure)) {
-                if (result.values?.size) this.stageTcpTargetPreview();
+                if (result.values?.size) {
+                    this.stageTcpTargetPreview(this.tcpGizmo?.drag?.operation ?? 'translate');
+                }
                 return { accepted: delta, rejected: failure };
             }
             if (result.status !== 'ok' && (!failure || result.status === 'collision')) failure = result;

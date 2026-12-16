@@ -201,13 +201,13 @@ test('direct TCP execution sends one endpoint-derived Cartesian joint path reque
     assert.ok(Math.abs(minimumJerkBlend(0.5) - 0.5) < 1e-12);
 });
 
-test('the left Send Position button preserves a staged TCP target as Cartesian motion', async () => {
+test('the left Send Position button preserves an axis-arrow TCP target as Cartesian motion', async () => {
     const ui = new JointControlsUI({ currentModel: {} });
     ui.robotConnection = readyDirectConnection();
     ui.isConnectedMode = true;
     ui.jointIndexMap.set('joint1', 0);
     ui.pendingJointValues.set(0, 0.2);
-    ui.pendingArmTargetSource = 'tcp';
+    ui.pendingArmTargetSource = 'tcp-axis';
     let executions = 0;
     ui.onExecuteTcpTarget = async () => { executions += 1; return true; };
 

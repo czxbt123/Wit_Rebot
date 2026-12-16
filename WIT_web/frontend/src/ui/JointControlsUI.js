@@ -43,7 +43,7 @@ export class JointControlsUI {
         this.isUpdatingFromRobot = false;  // Prevent feedback loops
         this.jointIndexMap = new Map();  // joint name -> index mapping
         this.pendingJointValues = new Map(); // joint index -> staged value
-        this.pendingArmTargetSource = null; // 'tcp' or 'joint'
+        this.pendingArmTargetSource = null; // 'tcp-axis', 'tcp-free', 'tcp-rotate', or 'joint'
         this.onExecuteTcpTarget = null;
         // Desired ceiling exposed by Motion Studio. Per-joint runtime and
         // URDF/MoveIt limits remain authoritative and may reduce this value.
@@ -1338,7 +1338,7 @@ export class JointControlsUI {
     }
 
     /** Stage the current 3D arm pose without sending it to hardware. */
-    stageArmTargetsFromModel(model) {
+    stageArmTargetsFromModel(model, source = 'joint') {
         if (!this.isConnectedMode || !model) return false;
         let staged = false;
         for (const slider of document.querySelectorAll('.joint-slider[data-joint]')) {
@@ -1353,7 +1353,7 @@ export class JointControlsUI {
             staged = true;
         }
         if (staged) {
-            this.pendingArmTargetSource = 'tcp';
+            this.pendingArmTargetSource = source;
             this.updateSendButtonState();
         }
         return staged;
@@ -1919,7 +1919,7 @@ export class JointControlsUI {
         // button must preserve the Cartesian meaning of a TCP drag. A manual
         // joint-slider edit intentionally keeps the traditional joint-space
         // endpoint command.
-        if (!skipTcpPath && this.pendingArmTargetSource === 'tcp' &&
+        if (!skipTcpPath && this.pendingArmTargetSource === 'tcp-axis' &&
             this.hasPendingArmTargets() && typeof this.onExecuteTcpTarget === 'function') {
             return this.onExecuteTcpTarget();
         }
