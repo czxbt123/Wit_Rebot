@@ -1,38 +1,37 @@
 find_package(Threads REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
-set(WIT_ROBOT_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/robots/Wit_Rebot_DM_v1.yaml"
-  CACHE FILEPATH "Canonical robot product profile"
+set(WIT_ACTIVE_CONFIG "${CMAKE_SOURCE_DIR}/configs/active.yaml" CACHE FILEPATH "Active product selector")
+set(profile_resolver "${CMAKE_CURRENT_SOURCE_DIR}/cmake/active_profile.py")
+execute_process(
+  COMMAND "${Python3_EXECUTABLE}" "${profile_resolver}" "${CMAKE_SOURCE_DIR}" "${WIT_ACTIVE_CONFIG}"
+  RESULT_VARIABLE profile_status OUTPUT_VARIABLE profile_paths OUTPUT_STRIP_TRAILING_WHITESPACE
 )
-set(WIT_GRAVITY_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/controllers/Wit_Rebot_DM/gravity.yaml"
-  CACHE FILEPATH "Gravity controller profile"
-)
-set(WIT_MIT_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/controllers/Wit_Rebot_DM/mit.yaml"
-  CACHE FILEPATH "MIT controller profile"
-)
-set(WIT_POSVEL_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/controllers/Wit_Rebot_DM/posvel.yaml"
-  CACHE FILEPATH "POS_VEL controller profile"
-)
-set(WIT_CALIBRATION_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/calibrations/Wit_Rebot_DM_arm.yaml"
-  CACHE FILEPATH "Per-arm calibration profile"
-)
-set(WIT_SAFETY_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/controllers/Wit_Rebot_DM/safety.yaml"
-  CACHE FILEPATH "Safety controller profile"
-)
-set(WIT_DEPLOYMENT_PROFILE
-  "${CMAKE_SOURCE_DIR}/configs/deployments/Wit_Rebot_DM_linux.yaml"
-  CACHE FILEPATH "Host deployment profile"
-)
-set(WIT_DEFAULT_URDF_PATH
-  "${CMAKE_SOURCE_DIR}/WIT_description/urdf/Wit_Rebot_DM.urdf"
-  CACHE FILEPATH "URDF used by witd FK/IK and gravity models"
-)
+if(NOT profile_status EQUAL 0)
+  message(FATAL_ERROR "Cannot resolve active product from ${WIT_ACTIVE_CONFIG}")
+endif()
+string(REPLACE "\n" ";" profile_paths "${profile_paths}")
+set(profile_manifest "")
+foreach(entry IN LISTS profile_paths)
+  string(REGEX MATCH "^[A-Z_]+" key "${entry}")
+  string(REGEX REPLACE "^[A-Z_]+=" "" selected "${entry}")
+  if(WIN32 AND key STREQUAL "WIT_DEPLOYMENT_PROFILE" AND DEFINED WIT_DEPLOYMENT_PROFILE)
+    # Windows installer selects the platform-specific transport explicitly.
+    set(selected "${WIT_DEPLOYMENT_PROFILE}")
+  endif()
+  if(DEFINED ${key} AND NOT "${${key}}" STREQUAL "${selected}")
+    message(FATAL_ERROR "Stale ${key} differs from ${WIT_ACTIVE_CONFIG}. Use a fresh build directory and -DWIT_ACTIVE_CONFIG for alternate products.")
+  endif()
+  set(${key} "${selected}")
+  file(SHA256 "${selected}" digest)
+  string(APPEND profile_manifest "${key}=${selected} ${digest}\n")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${selected}")
+endforeach()
+message(STATUS "WIT product: ${WIT_ROBOT_PROFILE}, model: ${WIT_DEFAULT_URDF_PATH}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${WIT_ACTIVE_CONFIG}" "${profile_resolver}" "${WIT_ROBOT_PROFILE}")
+set(profile_inputs "${CMAKE_CURRENT_BINARY_DIR}/generated/active_paths.txt")
+file(GENERATE OUTPUT "${profile_inputs}" CONTENT "${profile_manifest}")
 set(WIT_GENERATED_PROFILE_CPP
   "${CMAKE_CURRENT_BINARY_DIR}/generated/wit_profile.cpp"
 )
@@ -49,6 +48,7 @@ add_custom_command(
           --deployment "${WIT_DEPLOYMENT_PROFILE}"
           --output "${WIT_GENERATED_PROFILE_CPP}"
   DEPENDS
+    "${profile_inputs}"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/generate_wit_profile.py"
     "${WIT_ROBOT_PROFILE}"
     "${WIT_CALIBRATION_PROFILE}"
@@ -76,13 +76,25 @@ target_include_directories(wit_runtime
     $<INSTALL_INTERFACE:include>
 )
 target_compile_features(wit_runtime PUBLIC cxx_std_17)
-target_compile_options(wit_runtime PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(wit_runtime PRIVATE
+  $<$<CXX_COMPILER_ID:MSVC>:/W4>
+  $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>
+)
 target_link_libraries(wit_runtime PUBLIC WIT::core WIT::control Threads::Threads)
 if(WIN32)
   target_link_libraries(wit_runtime PUBLIC ws2_32)
 endif()
 
 add_executable(witd src/witd_main.cpp)
+# A configure-only run must never certify the previous executable. Force a
+# relink even when a changed input produces the same generated C++ values.
+string(SHA256 profile_digest "${profile_manifest}")
+target_compile_definitions(witd PRIVATE WIT_PROFILE_DIGEST="${profile_digest}")
+add_custom_command(TARGET witd POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${profile_inputs}"
+          "${CMAKE_CURRENT_BINARY_DIR}/active_paths.txt"
+  VERBATIM
+)
 target_link_libraries(witd PRIVATE WIT::runtime)
 if(WIT_WITH_PINOCCHIO)
   target_link_libraries(witd PRIVATE WIT::pinocchio)
@@ -93,7 +105,23 @@ target_compile_definitions(witd PRIVATE
 )
 
 if(WIT_BUILD_TESTS)
-  add_executable(wit_runtime_test tests/cpp/test_runtime.cpp)
+  set(profile_test_header "${CMAKE_CURRENT_BINARY_DIR}/generated/profile_expectations.hpp")
+  set(profile_test_inputs
+      "${WIT_ROBOT_PROFILE}" "${WIT_CALIBRATION_PROFILE}" "${WIT_DEPLOYMENT_PROFILE}"
+      "${WIT_GRAVITY_PROFILE}" "${WIT_MIT_PROFILE}" "${WIT_POSVEL_PROFILE}")
+  set(profile_test_generator "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/profile_expectations.py")
+  add_custom_command(
+    OUTPUT "${profile_test_header}"
+    COMMAND "${Python3_EXECUTABLE}" "${profile_test_generator}"
+            "${profile_test_header}" ${profile_test_inputs}
+    DEPENDS "${profile_test_generator}" "${profile_inputs}" ${profile_test_inputs}
+    VERBATIM
+  )
+  add_executable(wit_runtime_test tests/cpp/test_runtime.cpp "${profile_test_header}")
+  target_include_directories(wit_runtime_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_compile_options(wit_runtime_test PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
   target_link_libraries(wit_runtime_test PRIVATE WIT::runtime)
   add_test(NAME wit_runtime_test COMMAND wit_runtime_test)
   # Keep the optional Wit_Rebot_HT product files buildable without selecting them

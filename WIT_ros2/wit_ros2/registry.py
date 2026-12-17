@@ -19,7 +19,6 @@ SIMULATION_PACKAGES = ("wit_gazebo",)
 COMMON_PACKAGES = (
     "wit_description_ros",
     "wit_moveit_humble_compat",
-    "wit_pinocchio_moveit_plugin",
     "wit_runtime_ros2_control",
 )
 PREFERRED_PRODUCTS = ("wit_rebot_ht_v1", "dm_rebot_v1")
@@ -116,6 +115,10 @@ def discover_packages(workspace: Path) -> dict[str, Path]:
     if not source.is_dir():
         return discovered
     for manifest in sorted(source.rglob("package.xml")):
+        # Match colcon's treatment of disabled packages and subtrees.
+        if any((directory / "COLCON_IGNORE").is_file()
+               for directory in manifest.parents if directory.is_relative_to(source)):
+            continue
         root = ET.parse(manifest).getroot()
         name_node = root.find("name")
         if name_node is None or not (name_node.text or "").strip():

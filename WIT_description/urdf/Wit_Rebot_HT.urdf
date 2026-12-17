@@ -359,7 +359,7 @@
     <parent link="link3" />
     <child link="link4" />
     <axis xyz="0 -1 0" />
-    <limit lower="-1.6" upper="1.6" effort="21" velocity="1.0" />
+    <limit lower="-2.0943951023931953" upper="1.5707963267948966" effort="21" velocity="1.0" />
   </joint>
   <joint name="joint5" type="revolute">
     <origin xyz="0.07 0 0.034989" rpy="0 0 0" />

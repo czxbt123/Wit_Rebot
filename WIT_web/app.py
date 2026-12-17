@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 import sys
 from typing import Any
 from xml.etree import ElementTree as ET
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, FiniteFloat, field_validator
 
@@ -22,7 +25,7 @@ from backend.witd_client import (
     TRANSPORT_NAME,
     WitdClientController,
 )
-from backend.profile import joint_config
+from backend.profile import active_profile, joint_config
 from backend.runtime_registry import RuntimeRegistry
 from backend.services.batch_control import BatchControlService
 from backend.services.ros_control import (
@@ -36,9 +39,7 @@ from backend.services.demo_tasks import (
     DemoSafetyError,
     DemoTaskService,
 )
-from backend.services.camera_preview import CameraPreview
 from backend.services.diagnostic_recording import DiagnosticRecording
-from backend.services.vision_algorithms import VisionAlgorithmControl
 from backend.services.sdk_demos import demo_catalog
 from backend.local_runtime import LocalRuntime
 from backend.services.active_robot_model import (
@@ -47,24 +48,33 @@ from backend.services.active_robot_model import (
     accessory_options,
     active_urdf,
     model_signature,
-    selected_camera_mesh,
     update_accessory_configuration,
 )
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 STATIC = ROOT / "static"
-APP_VERSION = "0.7.0"
+APP_VERSION = "0.8.0"
+UI_BUILD = hashlib.sha256((STATIC / "index.html").read_bytes()).hexdigest()[:12]
 DESCRIPTION = (
     ROOT / "WIT_description"
     if getattr(sys, "frozen", False)
     else Path(__file__).resolve().parents[1] / "WIT_description"
 )
 REPOSITORY = DESCRIPTION.parent
-app = FastAPI(title="WTZN Motion Studio", version=APP_VERSION)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await startup()
+    try:
+        yield
+    finally:
+        await shutdown()
+
+
+app = FastAPI(title="WTZN Motion Studio", version=APP_VERSION, lifespan=lifespan)
 controller = RuntimeRegistry()
 local_runtime = LocalRuntime(REPOSITORY)
 batch_service = BatchControlService(controller)
-camera_preview = CameraPreview(REPOSITORY)
-vision_algorithms = VisionAlgorithmControl(REPOSITORY)
 
 
 def direct_diagnostic_snapshot() -> dict[str, Any]:
@@ -110,7 +120,6 @@ demo_tasks: DemoTaskService
 control_connection_lock = asyncio.Lock()
 motion_request_lock = asyncio.Lock()
 urdf_lock = asyncio.Lock()
-vision_resource_lock = asyncio.Lock()
 urdf_xml: bytes | None = None
 urdf_xml_signature: tuple[tuple[str, int, int], ...] | None = None
 event_loop: asyncio.AbstractEventLoop | None = None
@@ -145,16 +154,6 @@ class AccessoryConfigurationBody(BaseModel):
     camera_model: str = Field(min_length=1, max_length=80)
     finger_rings_enabled: bool = False
     handle_enabled: bool = False
-
-
-class CameraConnectBody(BaseModel):
-    device: str | None = None
-
-
-class VisionAlgorithmBody(BaseModel):
-    mode: str = "detect"
-    target_class: str = Field(min_length=1, max_length=80)
-    classes: list[str] = Field(default_factory=list, max_length=12)
 
 
 class DiagnosticPlotBody(BaseModel):
@@ -365,33 +364,6 @@ class DemoStopBody(RosSessionBody):
     pass
 
 
-class BananaDemoStartBody(RosSessionBody):
-    directory: str = Field(min_length=1, max_length=1024)
-    safety_confirmed: bool = False
-
-
-class BananaDemoStageBody(RosSessionBody):
-    stage: str = Field(min_length=1, max_length=120)
-
-
-class BananaDemoMoveBody(RosSessionBody):
-    positions: tuple[
-        FiniteFloat, FiniteFloat, FiniteFloat,
-        FiniteFloat, FiniteFloat, FiniteFloat,
-    ] | None = None
-    gripper_position: float | None = Field(None, ge=0.0, le=0.04)
-    velocity_scaling: float = Field(0.2, gt=0.0, le=1.0)
-
-
-class BananaDemoGraspBody(RosSessionBody):
-    grip: str = "soft"
-    minimum_travel_rad: float = Field(ge=0.0, le=1.96)
-
-
-class BananaDemoFinishBody(RosSessionBody):
-    safe_home: bool = False
-
-
 def _put_latest(queue: asyncio.Queue[str], payload: str) -> None:
     """Keep a slow read-only mirror client on the newest ROS sample."""
     if queue.full():
@@ -444,7 +416,7 @@ def broadcast_ros(message: dict[str, Any]) -> None:
 
 ros_control = RosControlSession(broadcast_ros)
 teaching = TeachingPlayback(ros_control)
-demo_tasks = DemoTaskService(WitdClientController(), ros_control, camera_preview)
+demo_tasks = DemoTaskService(WitdClientController(), ros_control)
 
 
 def on_controller_event(message: dict) -> None:
@@ -474,7 +446,6 @@ app.mount(
 )
 
 
-@app.on_event("startup")
 async def startup() -> None:
     global event_loop
     event_loop = asyncio.get_running_loop()
@@ -487,18 +458,18 @@ async def startup() -> None:
     )
 
 
-@app.on_event("shutdown")
 async def shutdown() -> None:
     global event_loop
     event_loop = None
     await teaching.shutdown()
     await demo_tasks.close_session()
     await ros_control.shutdown()
-    await vision_algorithms.shutdown()
-    await camera_preview.shutdown()
     await diagnostic_recording.shutdown()
     await asyncio.to_thread(controller.disconnect_all)
-    await asyncio.to_thread(local_runtime.stop)
+    try:
+        await asyncio.to_thread(local_runtime.stop)
+    except (ValueError, OSError, RuntimeError) as exc:
+        LOGGER.warning("已保留本机 witd 进程，请检查运行状态，%s", exc)
 
 
 @app.get("/")
@@ -530,6 +501,8 @@ def official_joint_config() -> list[dict]:
 @app.get("/api/config")
 async def official_config() -> dict:
     """Compatibility surface for the official Panthera-HT Host frontend."""
+    model = ET.fromstring(await asyncio.to_thread(canonical_panthera_urdf))
+    tcp = model.find("./joint[@name='tcp_joint']/origin")
     return {
         "robot_name": "Panthera-HT",
         "joints": official_joint_config(),
@@ -542,11 +515,12 @@ async def official_config() -> dict:
         "direct_control_modes": ["pos_vel"],
         "keyboard_control": False,
         "end_effector_link": "tcp_link",
-        "end_effector_offset": 0.170100805,
+        "end_effector_offset": float(tcp.attrib["xyz"].split()[0]),
         "gripper_limits": [0.0, 2.0],
         "backend": controller.backend,
         "backend_label": controller.backend_label,
         "runtime_name": controller.runtime_name,
+        "features": sorted(controller.features) if controller.connected else [],
         "accessories": accessory_configuration(DESCRIPTION),
     }
 
@@ -602,7 +576,7 @@ async def sdk_firmware() -> dict:
         if "unknown" in str(exc).lower() or "HARDWARE_INFO" in str(exc):
             raise HTTPException(
                 409,
-                "当前 witd 版本过旧，不支持固件查询；请停止 Web，更新代码后重新启动以自动重编译 Runtime",
+                "当前 witd 不支持固件查询，请确认使用 HT 实机服务且已重新构建 Runtime",
             ) from exc
         raise HTTPException(400, str(exc)) from exc
     versions = {
@@ -641,18 +615,11 @@ async def sdk_gravity_start(body: DirectGravityDemoBody) -> dict:
             remote = await asyncio.to_thread(controller.rpc, "DEMO STATUS")
             if remote.get("task", {}).get("active"):
                 raise HTTPException(409, "已有受控 Demo 正在运行")
-            # Gravity mode owns J1--J6 directly and therefore requires the
-            # ordinary hold controller to release the whole arm first.  This
-            # happens through the same connected WITD, so no second serial
-            # process is created.
-            await asyncio.to_thread(controller.release_arm)
-            enabled = [
-                int(motor.get("motor_id", index + 1))
-                for index, motor in enumerate(controller.motors()[:6])
-                if motor.get("enabled_hint") is True
-            ]
-            if enabled:
-                raise HTTPException(409, f"J1～J6 尚未完全失能：{enabled}")
+            # Never send RELEASE as a side effect of selecting a Demo. witd
+            # checks the whole arm again in the same critical section as START.
+            motors = {motor["motor_id"]: motor for motor in controller.motors()}
+            if any(motors.get(axis, {}).get("enabled_hint") is not False for axis in range(1, 8)):
+                raise HTTPException(409, "请先支撑机械臂并确认七轴均已失能。已保留当前控制状态")
             command = "DEMO START GRAVITY {} {} {}".format(
                 body.mode,
                 ",".join(map(str, body.motor_ids)),
@@ -686,8 +653,12 @@ async def sdk_gravity_stop() -> dict:
 async def configure_web_accessories(body: AccessoryConfigurationBody) -> dict:
     global urdf_xml, urdf_xml_signature
     async with control_connection_lock:
-        if controller.connected or ros_control.status().get("connected"):
+        if controller.connected or ros_control.reserved or ros_control.status().get("connected"):
             raise HTTPException(409, "请先断开机械臂，再修改配件和负载")
+        try:
+            await asyncio.to_thread(local_runtime.prepare_configuration_change)
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise HTTPException(409, str(exc)) from exc
         try:
             value = await asyncio.to_thread(
                 update_accessory_configuration,
@@ -701,13 +672,12 @@ async def configure_web_accessories(body: AccessoryConfigurationBody) -> dict:
                     "handle": {"enabled": body.handle_enabled},
                 },
             )
-            await asyncio.to_thread(local_runtime.stop)
             urdf_xml = None
             urdf_xml_signature = None
             return {
                 "ok": True,
                 "configuration": value,
-                "message": "实例配置已保存；Web、SDK、ROS 2 与下次 witd 连接将使用同一装配状态",
+                "message": "HT 配件已保存，请重启已运行的模型和控制程序以加载新配置",
             }
         except (OSError, RuntimeError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -740,131 +710,14 @@ async def robot_description() -> Response:
         raise HTTPException(500, str(exc)) from exc
 
 
-@app.get("/api/vision/model/camera.stl")
-async def vision_camera_model() -> FileResponse:
-    mesh = selected_camera_mesh(DESCRIPTION)
-    if mesh is None:
-        raise HTTPException(404, "配件配置中未启用相机")
-    if not mesh.is_file():
-        raise HTTPException(404, f"未找到相机三维模型：{mesh.name}")
-    return FileResponse(mesh, media_type="model/stl", filename=mesh.name)
-
-
-@app.get("/api/vision/camera/status")
-async def vision_camera_status() -> dict:
-    if demo_tasks.banana_active:
-        task = demo_tasks.status().get("task", {})
-        return {
-            "state": "demo", "connected": True, "previewing": True,
-            "device": "14 号香蕉抓取 · 带标注 RGB-D",
-            "model": "Orbbec Gemini Pro Plus",
-            "frame_sequence": None, "frame_age_ms": None,
-            "error": task.get("error") or None,
-            "selected_device": None,
-            "demo_stage": task.get("stage", ""),
-        }
-    return camera_preview.status()
-
-
-@app.get("/api/vision/camera/devices")
-async def vision_camera_devices() -> dict:
-    return await asyncio.to_thread(camera_preview.scan)
-
-
-@app.post("/api/vision/camera/connect")
-async def vision_camera_connect(body: CameraConnectBody | None = None) -> dict:
-    async with vision_resource_lock:
-        if demo_tasks.banana_active:
-            raise HTTPException(409, "14 号 Demo 正在独占 RGB-D 相机")
-        if vision_algorithms.status()["running"]:
-            raise HTTPException(409, "视觉算法正在占用 RGB-D 相机")
-        try:
-            return await camera_preview.start(body.device if body else None)
-        except (OSError, RuntimeError, PermissionError) as exc:
-            raise HTTPException(503, str(exc)) from exc
-
-
-@app.post("/api/vision/camera/disconnect")
-async def vision_camera_disconnect() -> dict:
-    async with vision_resource_lock:
-        if demo_tasks.banana_active:
-            raise HTTPException(409, "14 号 Demo 正在独占 RGB-D 相机")
-        return await camera_preview.stop()
-
-
-@app.get("/api/vision/camera/stream")
-async def vision_camera_stream() -> StreamingResponse:
-    if demo_tasks.banana_active:
-        async def banana_frames():
-            previous = None
-            while demo_tasks.banana_active:
-                path = demo_tasks.banana_preview_path
-                try:
-                    stamp = path.stat().st_mtime_ns if path else None
-                    if path and stamp != previous:
-                        frame = await asyncio.to_thread(path.read_bytes)
-                        previous = stamp
-                        yield (
-                            b"--frame\r\nContent-Type: image/jpeg\r\n"
-                            + f"Content-Length: {len(frame)}\r\n\r\n".encode()
-                            + frame + b"\r\n"
-                        )
-                except (FileNotFoundError, OSError):
-                    pass
-                await asyncio.sleep(0.03)
-        return StreamingResponse(
-            banana_frames(),
-            media_type="multipart/x-mixed-replace; boundary=frame",
-            headers={"Cache-Control": "no-store"},
-        )
-    if not camera_preview.status()["previewing"]:
-        raise HTTPException(409, "相机尚未连接")
-    return StreamingResponse(
-        camera_preview.frames(),
-        media_type="multipart/x-mixed-replace; boundary=frame",
-        headers={"Cache-Control": "no-store, max-age=0"},
-    )
-
-
-@app.get("/api/vision/algorithm/status")
-async def vision_algorithm_status() -> dict:
-    return vision_algorithms.status()
-
-
-@app.post("/api/vision/algorithm/start", status_code=202)
-async def vision_algorithm_start(body: VisionAlgorithmBody) -> dict:
-    # Both algorithms own the RGB-D camera while capturing their input.  Stop
-    # the lightweight color preview first so the SDK receives exclusive access.
-    async with vision_resource_lock:
-        if demo_tasks.banana_active:
-            raise HTTPException(409, "14 号 Demo 正在独占 RGB-D 相机")
-        await camera_preview.stop()
-        try:
-            return await vision_algorithms.start(body.mode, body.target_class, body.classes)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-        except (OSError, RuntimeError) as exc:
-            raise HTTPException(409, str(exc)) from exc
-
-
-@app.post("/api/vision/algorithm/stop")
-async def vision_algorithm_stop() -> dict:
-    return await vision_algorithms.stop()
-
-
-@app.get("/api/vision/algorithm/result/{token}")
-async def vision_algorithm_result(token: str) -> FileResponse:
-    try:
-        result = vision_algorithms.result(token)
-    except FileNotFoundError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    return FileResponse(result)
-
-
 @app.get("/api/status")
 async def status() -> dict:
     return {
         "app_version": APP_VERSION,
+        "web_only": os.environ.get("WTZN_WEB_ONLY") == "1",
+        "ui_build": UI_BUILD,
+        "product": active_profile()["robot_model"],
+        "features": sorted(controller.features) if controller.connected else [],
         "connected": controller.connected,
         "interface": controller.interface,
         "protocol": PROTOCOL_NAME,
@@ -941,7 +794,7 @@ async def runtimes() -> dict:
 @app.post("/api/runtimes/select")
 async def select_runtime(body: RuntimeSelectBody) -> dict:
     async with control_connection_lock:
-        if ros_control.status().get("connected"):
+        if ros_control.reserved or ros_control.status().get("connected"):
             raise HTTPException(409, "ROS 2 会话仍在连接，请先断开")
         return await select_runtime_channel(body)
 
@@ -966,12 +819,16 @@ async def select_runtime_channel(body: RuntimeSelectBody) -> dict:
 @app.post("/api/connect")
 async def connect(body: ConnectBody) -> dict:
     async with control_connection_lock:
-        if ros_control.status().get("connected"):
+        if ros_control.reserved or ros_control.status().get("connected"):
             raise HTTPException(409, "ROS 2 会话仍在连接，请先断开")
         return await connect_runtime(body)
 
 
 async def connect_runtime(body: ConnectBody) -> dict:
+    if body.interface != "witd":
+        raise HTTPException(400, "普通连接只支持 witd")
+    if controller.connected and controller.channel != body.channel:
+        raise HTTPException(409, "请先断开当前普通连接，再切换端口")
     try:
         try:
             await asyncio.to_thread(
@@ -980,11 +837,10 @@ async def connect_runtime(body: ConnectBody) -> dict:
                 body.channel,
                 body.bitrate,
             )
-        except (ConnectionError, OSError, RuntimeError):
+        except ConnectionRefusedError:
             if not body.auto_start or body.interface != "witd":
                 raise
-            local_runtime.endpoint = body.channel
-            await asyncio.to_thread(local_runtime.start)
+            await asyncio.to_thread(local_runtime.start, body.channel)
             await asyncio.to_thread(
                 controller.connect,
                 body.interface,
@@ -994,6 +850,7 @@ async def connect_runtime(body: ConnectBody) -> dict:
         return {
             "ok": True,
             "interface": controller.interface,
+            "features": sorted(controller.features),
             "channel": controller.channel,
             "bitrate": controller.bitrate,
             "runtime_name": controller.runtime_name,
@@ -1010,7 +867,8 @@ async def connect_runtime(body: ConnectBody) -> dict:
 
 @app.post("/api/disconnect")
 async def disconnect() -> dict:
-    await asyncio.to_thread(controller.disconnect)
+    async with control_connection_lock:
+        await asyncio.to_thread(controller.disconnect)
     return {"ok": True}
 
 
@@ -1018,7 +876,7 @@ async def disconnect() -> dict:
 async def ros_connect(body: RosConnectBody) -> dict:
     async with control_connection_lock:
         if controller.connected:
-            raise HTTPException(409, "遗留 WITD Web 直控仍连接，请先断开")
+            raise HTTPException(409, "普通连接仍在使用，请先断开")
         try:
             status = await ros_control.connect(body.domain_id)
             await demo_tasks.watch_session(status["session_id"])
@@ -1249,63 +1107,6 @@ async def demos_gravity(body: GravityDemoBody) -> dict:
 async def demos_stop(body: DemoStopBody) -> dict:
     try:
         return await demo_tasks.stop(body.session_id)
-    except Exception as exc:
-        raise _demo_http_error(exc) from exc
-
-
-@app.post("/api/demos/banana/start", status_code=202)
-async def demos_banana_start(body: BananaDemoStartBody) -> dict:
-    try:
-        async with motion_request_lock, vision_resource_lock:
-            if teaching.active:
-                raise DemoConflictError("示教回放正在运行，请先停止回放")
-            if vision_algorithms.status()["running"]:
-                raise DemoConflictError("视觉算法正在运行，请先停止")
-            return await demo_tasks.start_banana(
-                body.session_id, body.directory, body.safety_confirmed
-            )
-    except Exception as exc:
-        raise _demo_http_error(exc) from exc
-
-
-@app.post("/api/demos/banana/stage")
-async def demos_banana_stage(body: BananaDemoStageBody) -> dict:
-    try:
-        return await demo_tasks.banana_stage(body.session_id, body.stage)
-    except Exception as exc:
-        raise _demo_http_error(exc) from exc
-
-
-@app.post("/api/demos/banana/move")
-async def demos_banana_move(body: BananaDemoMoveBody) -> dict:
-    try:
-        return await demo_tasks.banana_move(
-            body.session_id,
-            list(body.positions) if body.positions is not None else None,
-            body.velocity_scaling,
-            body.gripper_position,
-        )
-    except Exception as exc:
-        raise _demo_http_error(exc) from exc
-
-
-@app.post("/api/demos/banana/grasp")
-async def demos_banana_grasp(body: BananaDemoGraspBody) -> dict:
-    try:
-        return await demo_tasks.banana_grasp(
-            body.session_id, body.grip, body.minimum_travel_rad
-        )
-    except Exception as exc:
-        raise _demo_http_error(exc) from exc
-
-
-@app.post("/api/demos/banana/finish")
-async def demos_banana_finish(body: BananaDemoFinishBody) -> dict:
-    try:
-        async with motion_request_lock, vision_resource_lock:
-            return await demo_tasks.finish_banana(
-                body.session_id, safe_home=body.safe_home
-            )
     except Exception as exc:
         raise _demo_http_error(exc) from exc
 

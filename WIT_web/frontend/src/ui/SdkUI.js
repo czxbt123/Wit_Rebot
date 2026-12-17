@@ -273,7 +273,10 @@ export class SdkUI {
     }
 
     renderControls() {
-        const runnable = Boolean(this.selected?.web_runnable);
+        const available = this.selected?.web_action !== 'firmware'
+            || this.connection.supports('hardware_info');
+        const runnable = available && Boolean(this.selected?.web_runnable);
+        if (this.runButton) this.runButton.title = available ? '' : i18n.t('sdkRequiresHardwareInfo');
         if (this.runButton) this.runButton.disabled = this.pending || this.active || !runnable;
         if (this.stopButton) this.stopButton.disabled = this.pending || !this.active;
     }

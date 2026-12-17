@@ -262,6 +262,10 @@ export class RobotConnection {
     async fetchConfig() { return this.request('/api/config'); }
     getState() { return this.currentState; }
     getConfig() { return this.robotConfig; }
+    supports(feature) {
+        return this.connected && this.connectionType === 'witd'
+            && Boolean(this.robotConfig?.features?.includes(feature));
+    }
     getMode() { return this.controlMode; }
     isConnected() { return this.connected; }
     isDemoMode() { return this.demoMode; }
@@ -654,6 +658,7 @@ export class RobotConnection {
             throw new Error(this.t('directConnectionRequired', '该 TCP 直线执行需要普通 WITD 连接'));
         }
         if (!this.canSendMotion()) throw new Error('请先点击“使能并保持”并等待完整实测反馈');
+        if (!this.supports('arm_path')) throw new Error('当前 witd 缺少 ARM_PATH，请更新 HT Runtime');
         const path = points?.map(point => point?.slice(0, 6).map(Number));
         if (!Array.isArray(path) || path.length < 2 ||
             path.some(point => point?.length !== 6 || !point.every(Number.isFinite))) {
@@ -786,6 +791,7 @@ export class RobotConnection {
         if ([...this.motors.values()].some(motor => motor.enabled_hint)) {
             throw new Error(this.t('setMotorZeroDisableFirst', 'Disable all motors before setting motor zero'));
         }
+        if (!this.supports('zero_all')) throw new Error('当前 witd 未提供 ZERO_ALL，无法批量设零');
         const result = await this.request('/api/arm/set-zero', {
             method: 'POST', body: JSON.stringify({ safety_confirmed: true }),
         });

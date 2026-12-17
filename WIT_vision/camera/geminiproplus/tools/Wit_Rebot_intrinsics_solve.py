@@ -2,6 +2,7 @@
 """Solve color intrinsics from the captured ChArUco dataset."""
 
 import argparse
+import os
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +12,7 @@ from wit_vision.calibration.config_io import write_intrinsics
 from wit_vision.calibration.dataset import load_manifest
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("WIT_CAMERA_ROOT", Path(__file__).resolve().parents[1]))
 MANIFEST = ROOT / "records" / "calibration" / "intrinsics" / "dataset.json"
 
 

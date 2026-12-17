@@ -310,3 +310,20 @@ def test_split_target_environment_removes_target_surface():
     assert np.allclose(environment, [[0.1, 0.0, 0.5]])
 
 
+
+
+def test_adaptive_context_bounds_outliers_and_collision_radius():
+    from graspnet.tools.Wit_Rebot_infer import adaptive_radii
+
+    cfg = dict(radius_m=0.06, collision_radius_m=0.15,
+               adaptive=dict(min_radius_m=0.035, max_radius_m=0.06,
+                             step_m=0.005, minimum_candidates=4))
+    target = np.zeros((101, 3))
+    target[:, 0] = np.linspace(-0.042, 0.042, 101)
+    target[-1] = 1
+    assert adaptive_radii(target, cfg) == [0.04, 0.035, 0.045, 0.06]
+    assert adaptive_radii(target * 3, cfg) == [0.06, 0.055]
+    assert adaptive_radii(target * 0.1, cfg) == [0.035, 0.04, 0.06]
+    cfg["collision_radius_m"] = 0.04
+    with np.testing.assert_raises(ValueError):
+        adaptive_radii(target, cfg)

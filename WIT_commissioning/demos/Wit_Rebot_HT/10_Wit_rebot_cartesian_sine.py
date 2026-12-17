@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""笛卡尔正弦。"""
+"""笛卡尔正弦轨迹。"""
 
 from pathlib import Path
 import sys

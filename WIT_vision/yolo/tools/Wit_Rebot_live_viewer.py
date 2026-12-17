@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Continuously display YOLOE segmentation from Gemini Pro Plus."""
+"""Continuously display YOLOE segmentation from the selected RGB-D camera."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ GRASPNET_ROOT = VISION / "graspnet"
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(VISION))
 sys.path.insert(0, str(GRASPNET_ROOT))
+
+from wit_vision.camera.selection import selected_camera_paths  # noqa: E402
 
 from wit_graspnet.geometry import (  # noqa: E402
     adjust_grasp_depths_for_tcp_mesh,
@@ -644,6 +646,7 @@ def publish_grasp_result(
     color_from_depth: np.ndarray,
     result: tuple,
     *,
+    depth_intrinsic: np.ndarray,
     show_3d: bool,
 ) -> tuple[str, Path]:
     """Persist one completed background result and optionally show Open3D."""
@@ -663,7 +666,7 @@ def publish_grasp_result(
     result_path = grasp_output_dir / f"live_grasp_{stamp}.json"
     document = {
         "schema_version": 1,
-        "source": "geminiproplus_live_viewer_g_key",
+        "source": "live_viewer_g_key",
         "target": selected.to_dict(),
         "scene_points": len(scene_cloud),
         "target_depth_points": len(target_cloud),
@@ -684,6 +687,8 @@ def publish_grasp_result(
         result_path.with_suffix(".npz"),
         color_bgr=frame.color_bgr,
         depth_mm=frame.depth_mm,
+        intrinsic=depth_intrinsic,
+        color_from_depth=color_from_depth,
         scene_cloud=scene_cloud,
         target_cloud=target_cloud,
         inference_cloud=inference_cloud,
@@ -720,6 +725,10 @@ def main() -> None:
     args = arguments()
     cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
     grasp_cfg = yaml.safe_load(args.grasp_config.read_text(encoding="utf-8"))
+    camera_config, factory_path, intrinsics_path = (
+        selected_camera_paths(cfg, base=ROOT)
+        if cfg.get("camera") else selected_camera_paths(grasp_cfg)
+    )
     classes = args.classes or list(cfg["classes"])
     if args.target_class and args.target_class.lower() not in {
         name.lower() for name in classes
@@ -736,27 +745,20 @@ def main() -> None:
         float(model_cfg["iou_threshold"]),
     )
 
-    camera_root = VISION / "camera/geminiproplus"
-    sys.path.insert(0, str(camera_root / "src"))
-    from camera import GeminiProPlusCamera
+    from wit_vision.camera import open_camera
 
     output_dir = resolve(cfg["output"]["directory"])
     grasp_output_dir = resolve_grasp(grasp_cfg["output"]["directory"])
     output_dir.mkdir(parents=True, exist_ok=True)
     grasp_output_dir.mkdir(parents=True, exist_ok=True)
-    factory_intrinsic, factory_size, color_from_depth = load_factory(
-        resolve_grasp(grasp_cfg["camera"]["factory_rgbd"])
-    )
-    color_intrinsic, color_distortion, color_size = load_color_intrinsics(
-        resolve_grasp(grasp_cfg["camera"]["color_intrinsics"])
-    )
+    factory_intrinsic, factory_size, color_from_depth = load_factory(factory_path)
+    color_intrinsic, color_distortion, color_size = load_color_intrinsics(intrinsics_path)
     grasp_runtime = None
     grasp_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="graspnet")
     grasp_future: Future | None = None
     grasp_started_s = 0.0
     grasp_snapshot_frame = None
     grasp_snapshot_selected = None
-    grasp_wait_canvas: np.ndarray | None = None
     quit_after_grasp = False
     last_grasp_result: tuple | None = None
     grasp_summary = "press G to run GraspNet on the selected target"
@@ -769,7 +771,7 @@ def main() -> None:
     show_masks = True
 
     try:
-        with GeminiProPlusCamera(resolve(cfg["camera"]["config"])) as camera:
+        with open_camera(camera_config) as camera:
             while True:
                 frame = camera.read(2000)
                 if grasp_future is not None:
@@ -787,6 +789,10 @@ def main() -> None:
                                 grasp_output_dir,
                                 color_from_depth,
                                 grasp_result,
+                                depth_intrinsic=scale_intrinsics(
+                                    factory_intrinsic, factory_size,
+                                    grasp_snapshot_frame.depth_mm.shape[::-1],
+                                ),
                                 show_3d=False,
                             )
                             last_grasp_result = grasp_result
@@ -798,22 +804,17 @@ def main() -> None:
                             grasp_future = None
                             grasp_snapshot_frame = None
                             grasp_snapshot_selected = None
-                            grasp_wait_canvas = None
                             previous = time.perf_counter()
                         if quit_after_grasp:
                             break
                         continue
 
                     elapsed = time.perf_counter() - grasp_started_s
-                    if grasp_wait_canvas is None:
-                        if frame is None or frame.color_bgr is None:
-                            key = cv2.waitKey(25) & 0xFF
-                            if key in (ord("q"), 27):
-                                quit_after_grasp = True
-                            continue
-                        waiting = frame.color_bgr.copy()
-                    else:
-                        waiting = grasp_wait_canvas.copy()
+                    # Only the worker uses the G-key snapshot. Keep displaying live RGB.
+                    waiting = (
+                        frame.color_bgr if frame is not None and frame.color_bgr is not None
+                        else grasp_snapshot_frame.color_bgr
+                    ).copy()
                     cv2.rectangle(
                         waiting,
                         (0, 0),
@@ -833,7 +834,7 @@ def main() -> None:
                     )
                     cv2.putText(
                         waiting,
-                        "Camera UI is responsive; repeated G is disabled",
+                        "GraspNet is processing the G-key snapshot",
                         (20, 82),
                         cv2.FONT_HERSHEY_SIMPLEX,
                         0.72,
@@ -960,7 +961,6 @@ def main() -> None:
                         bbox_xyxy=selected.bbox_xyxy,
                         mask=selected.mask.copy(),
                     )
-                    grasp_wait_canvas = canvas.copy()
                     grasp_started_s = time.perf_counter()
                     grasp_summary = "GraspNet background inference started"
                     print(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wit_Rebot_HT + Gemini Pro Plus 一键 Eye-in-Hand 手眼标定 Demo。"""
+"""Wit_Rebot_HT 当前所选相机的一键 Eye-in-Hand 手眼标定 Demo。"""
 
 from __future__ import annotations
 
@@ -10,18 +10,22 @@ import shutil
 import subprocess
 import sys
 
+ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 import yaml
 
+from WIT_commissioning.common.camera_selection import (
+    CameraSelection,
+    probe_selected_camera_identity,
+    require_calibration_serial,
+    selected_ht_camera,
+    verify_selected_camera_usb,
+)
 
-ROOT = Path(__file__).resolve().parents[3]
-CAMERA = ROOT / "WIT_vision/camera/geminiproplus"
-CAMERA_RUN = CAMERA / "Wit_Rebot_run.sh"
 ACTIVE_CONFIG = ROOT / "configs/active.yaml"
-ACTIVE_HAND_EYE = CAMERA / "calibration/hand_eye.yaml"
-BOARD = CAMERA / "calibration/board.yaml"
-INTRINSICS = CAMERA / "calibration/intrinsics.yaml"
 DEFAULT_PLAN = Path(__file__).resolve().parent / "config/hand_eye_25_pose.yaml"
-DEFAULT_RECORDS = CAMERA / "records/calibration/hand_eye_demo"
 
 
 def _load_yaml(path: Path) -> dict:
@@ -31,13 +35,19 @@ def _load_yaml(path: Path) -> dict:
     return value
 
 
-def _preflight(plan_path: Path) -> tuple[dict, dict, dict]:
+def _preflight(
+    plan_path: Path, camera: CameraSelection
+) -> tuple[dict, dict, dict]:
+    camera_run = camera.root / "Wit_Rebot_run.sh"
+    active_hand_eye = camera.root / "calibration/hand_eye.yaml"
+    board = camera.root / "calibration/board.yaml"
+    intrinsics = camera.root / "calibration/intrinsics.yaml"
     required = (
         ACTIVE_CONFIG,
-        ACTIVE_HAND_EYE,
-        BOARD,
-        INTRINSICS,
-        CAMERA_RUN,
+        active_hand_eye,
+        board,
+        intrinsics,
+        camera_run,
         plan_path,
     )
     missing = [str(path) for path in required if not path.exists()]
@@ -50,7 +60,7 @@ def _preflight(plan_path: Path) -> tuple[dict, dict, dict]:
             "请先在 configs/active.yaml 选择 product: WIT_REBOT_HT_V1"
         )
 
-    current = _load_yaml(ACTIVE_HAND_EYE)
+    current = _load_yaml(active_hand_eye)
     installation = current.get("installation") or {}
     expected = (active["product"], "tcp_link")
     actual = (
@@ -120,12 +130,24 @@ def _capture_text(command: list[str | Path], log_path: Path) -> int:
     return result.returncode
 
 
-def _write_candidate_metadata(candidate_path: Path, current: dict) -> dict:
+def _write_candidate_metadata(
+    candidate_path: Path,
+    current: dict,
+    camera_model: str,
+    camera_serial: str,
+) -> dict:
     candidate = _load_yaml(candidate_path)
     installation = current.get("installation")
     if not isinstance(installation, dict):
         raise ValueError("当前 hand_eye.yaml 缺少 installation 元数据")
+    installation = dict(installation)
+    installation["camera_model"] = camera_model
+    installation["camera_serial"] = camera_serial
+    installation["note"] = (
+        "Per-device calibration; rerun demo 15 after moving or replacing the camera."
+    )
     candidate["installation"] = installation
+    candidate["calibrated"] = True
     candidate_path.write_text(
         yaml.safe_dump(candidate, sort_keys=False), encoding="utf-8"
     )
@@ -145,6 +167,9 @@ def _write_report(
 ) -> None:
     selected = candidate["selected"]
     metrics = selected["metrics"]
+    sample_filter = candidate.get("sample_filter") or {}
+    automatic_filter = sample_filter.get("automatic_outlier_rejection") or {}
+    auto_excluded = automatic_filter.get("excluded_one_based_indices") or []
     translation_mm = float(metrics["static_board_translation_rms_m"]) * 1000.0
     rotation_deg = float(metrics["static_board_rotation_rms_deg"])
     poses = plan["poses"]
@@ -157,6 +182,7 @@ def _write_report(
         f"- 控制模式：`{control_mode.upper()}`",
         f"- 求解方法：`{selected['method']}`",
         f"- 有效样本：`{selected['sample_count']}` / 计划 `{captures}`",
+        f"- 自动排除异常姿态：`{auto_excluded if auto_excluded else '无'}`",
         f"- 标定姿态：`{len(poses)}`（无插值过渡姿态）",
         f"- 静态标定板平移 RMS：`{translation_mm:.3f} mm`",
         f"- 静态标定板旋转 RMS：`{rotation_deg:.4f}°`",
@@ -165,7 +191,7 @@ def _write_report(
         "",
         "## 文件",
         "",
-        "- `dataset.json`：本轮 25 个相机/机械臂同步样本",
+        f"- `dataset.json`：本轮 {selected['sample_count']} 个有效相机/机械臂同步样本",
         "- `images/`：本轮彩色图与深度图",
         "- `hand_eye_candidate.yaml`：本轮候选手眼外参",
         "- `capture.log`：ChArUco 采集日志",
@@ -173,15 +199,24 @@ def _write_report(
         "- `solve.log`：五种 OpenCV 手眼算法求解日志",
         "- `validate.log`：独立验收日志",
         "",
-        "> 未使用 `--promote` 时，正式的 `calibration/hand_eye.yaml` 不会改变。",
+        (
+            "> 本轮候选结果已通过验收并写入正式外参。"
+            if promoted
+            else "> 未使用 `--promote` 时，正式的 `calibration/hand_eye.yaml` 不会改变。"
+        ),
         "",
     ]
     report_path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def _promote(candidate_path: Path, run_dir: Path, candidate: dict) -> None:
+def _promote(
+    candidate_path: Path,
+    run_dir: Path,
+    candidate: dict,
+    active_hand_eye: Path,
+) -> None:
     backup = run_dir / "hand_eye_before_promotion.yaml"
-    shutil.copy2(ACTIVE_HAND_EYE, backup)
+    shutil.copy2(active_hand_eye, backup)
     candidate["promotion"] = {
         "promoted_local": datetime.now().astimezone().isoformat(),
         "source": str(candidate_path),
@@ -191,7 +226,7 @@ def _promote(candidate_path: Path, run_dir: Path, candidate: dict) -> None:
     candidate_path.write_text(
         yaml.safe_dump(candidate, sort_keys=False), encoding="utf-8"
     )
-    shutil.copy2(candidate_path, ACTIVE_HAND_EYE)
+    shutil.copy2(candidate_path, active_hand_eye)
 
 
 def main() -> int:
@@ -217,6 +252,11 @@ def main() -> int:
     parser.add_argument("--motion-velocity-limit", type=float, default=1.0)
     parser.add_argument("--move-duration-s", type=float, default=1.0)
     parser.add_argument("--maximum-reprojection-error", type=float, default=1.0)
+    parser.add_argument(
+        "--no-auto-exclude-outliers",
+        action="store_true",
+        help="关闭默认的静态标定板残差异常姿态自动剔除",
+    )
     parser.add_argument("--maximum-translation-rms-mm", type=float, default=8.0)
     parser.add_argument("--maximum-rotation-rms-deg", type=float, default=1.0)
     args = parser.parse_args()
@@ -238,18 +278,23 @@ def main() -> int:
     if args.motion_velocity_limit <= 0 or args.move_duration_s <= 0:
         parser.error("运动速度和时长必须为正数")
 
+    camera = selected_ht_camera()
+    camera_run = camera.root / "Wit_Rebot_run.sh"
+    active_hand_eye = camera.root / "calibration/hand_eye.yaml"
+    default_records = camera.root / "records/calibration/hand_eye_demo"
     plan_path = args.plan.expanduser().resolve()
-    _, current, plan = _preflight(plan_path)
+    _, current, plan = _preflight(plan_path, camera)
     poses = plan["poses"]
     captures = sum(bool(pose.get("capture")) for pose in poses)
     print("Wit_Rebot_HT Eye-in-Hand 手眼标定", flush=True)
+    print(f"相机：{camera.model}（{camera.root}）", flush=True)
     print(f"轨迹：{len(poses)} 个运动节点 / {captures} 个拍摄位", flush=True)
     print(f"控制：{args.control_mode.upper()}，关节限速 {args.motion_velocity_limit:g} rad/s", flush=True)
     print("要求：CC200-15-11.25 标定板必须固定不动；清空路径并准备断电。", flush=True)
 
     execute_base: list[str | Path] = [
-        CAMERA_RUN,
-        CAMERA / "tools/Wit_Rebot_hand_eye_execute.py",
+        camera_run,
+        camera.root / "tools/Wit_Rebot_hand_eye_execute.py",
         "--control-mode",
         args.control_mode,
         "--motion-velocity-limit",
@@ -257,7 +302,10 @@ def main() -> int:
         "--move-duration-s",
         str(args.move_duration_s),
         "--capture-timeout",
-        "60",
+        "6",
+        "--skip-missed-captures",
+        "--minimum-final-samples",
+        "8",
         "--maximum-adjacent-step",
         "2.0",
         "--continuous-capture",
@@ -267,10 +315,42 @@ def main() -> int:
         print("检查通过：未使能电机、未打开相机、未修改正式外参。")
         return 0
 
+    usb_device = verify_selected_camera_usb(camera)
+    camera_identity = probe_selected_camera_identity(camera)
+    print(
+        "相机USB检查通过："
+        f"{usb_device.product or camera.model}，SDK序列号={camera_identity.serial}，"
+        f"USB描述符={usb_device.serial or '未知'}，"
+        f"速度={usb_device.speed_mbps or '未知'} Mbps",
+        flush=True,
+    )
+    intrinsics_path = camera.root / "calibration/intrinsics.yaml"
+    try:
+        require_calibration_serial(
+            intrinsics_path, camera_identity.serial, "彩色内参"
+        )
+    except RuntimeError as identity_error:
+        exporter = camera.root / "tools/Wit_Rebot_export_factory_calibration.py"
+        print(
+            f"检测到新相机或旧内参身份不匹配：{identity_error}\n"
+            "正在从当前实机导出出厂 RGB-D 标定；此阶段不会启动机械臂。",
+            flush=True,
+        )
+        _stream([camera_run, exporter])
+        try:
+            require_calibration_serial(
+                intrinsics_path, camera_identity.serial, "彩色内参"
+            )
+        except RuntimeError as export_error:
+            raise RuntimeError(
+                f"自动导出后仍无法获得当前实机内参：{export_error}\n"
+                "该型号可能不提供有效彩色出厂内参，请先完成 ChArUco 内参标定。"
+            ) from export_error
+
     run_dir = (
         args.output.expanduser().resolve()
         if args.output is not None
-        else DEFAULT_RECORDS / datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
+        else default_records / datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
     )
     if run_dir.exists() and not args.resume:
         raise FileExistsError(f"记录目录已存在：{run_dir}")
@@ -291,12 +371,16 @@ def main() -> int:
     if args.resume:
         execute.append("--resume")
     print(f"本轮记录：{run_dir}", flush=True)
-    _stream(execute, run_dir / "execute.log")
+    try:
+        _stream(execute, run_dir / "execute.log")
+    except subprocess.CalledProcessError as exc:
+        print(f"标定执行失败，未进入求解。详情见 {run_dir / 'execute.log'}", file=sys.stderr)
+        return exc.returncode if exc.returncode > 0 else 1
 
     candidate_path = run_dir / "hand_eye_candidate.yaml"
     solve = [
-        CAMERA_RUN,
-        CAMERA / "tools/Wit_Rebot_hand_eye_solve.py",
+        camera_run,
+        camera.root / "tools/Wit_Rebot_hand_eye_solve.py",
         "--manifest",
         run_dir / "dataset.json",
         "--maximum-reprojection-error",
@@ -304,12 +388,19 @@ def main() -> int:
         "--output",
         candidate_path,
     ]
+    if not args.no_auto_exclude_outliers:
+        solve.append("--auto-exclude-outliers")
     _stream(solve, run_dir / "solve.log")
-    candidate = _write_candidate_metadata(candidate_path, current)
+    candidate = _write_candidate_metadata(
+        candidate_path,
+        current,
+        camera.model,
+        camera_identity.serial,
+    )
 
     validate = [
-        CAMERA_RUN,
-        CAMERA / "tools/Wit_Rebot_hand_eye_validate.py",
+        camera_run,
+        camera.root / "tools/Wit_Rebot_hand_eye_validate.py",
         "--result",
         candidate_path,
         "--maximum-translation-rms-mm",
@@ -324,9 +415,9 @@ def main() -> int:
         if not validation_passed:
             print("验收未通过，拒绝覆盖正式手眼外参。", file=sys.stderr)
         else:
-            _promote(candidate_path, run_dir, candidate)
+            _promote(candidate_path, run_dir, candidate, active_hand_eye)
             promoted = True
-            print(f"正式外参已更新：{ACTIVE_HAND_EYE}", flush=True)
+            print(f"正式外参已更新：{active_hand_eye}", flush=True)
 
     _write_report(
         run_dir / "REPORT.md",

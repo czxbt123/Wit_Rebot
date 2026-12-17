@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="40 118 640 245" fill="none" stroke="#1e68b0" stroke-width="3">
+  <!-- Six contours of the WIT mark in WIT_description/branding/Wit_Rebot_logo_no_tagline.png -->
+  <path d="M48 184 H175 L113 276 Z"/>
+  <path d="M123 290 L196 184 H287 L168 355 Z"/>
+  <path d="M188 355 L307 184 H396 L276 355 Z"/>
+  <path d="M301 355 L417 184 H485 L368 355 Z"/>
+  <path d="M424 174 L456 126 H524 L491 174 Z"/>
+  <path d="M470 237 L504 184 H673 L639 237 H585 L505 355 H437 L517 237 Z"/>
+</svg>

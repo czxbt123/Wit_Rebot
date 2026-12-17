@@ -12,8 +12,9 @@
 #include <stdexcept>
 #include <vector>
 
-int main() {
-  wit::pinocchio::PinocchioGravityModel model(WIT_TEST_URDF_PATH);
+int main(int argc, char** argv) {
+  const char* urdf_path = argc > 1 ? argv[1] : WIT_TEST_URDF_PATH;
+  wit::pinocchio::PinocchioGravityModel model(urdf_path);
   assert(model.degreesOfFreedom() > 0);
   const auto gravity = model.gravity(
       std::vector<double>(model.degreesOfFreedom(), 0.0));
@@ -21,15 +22,16 @@ int main() {
   for (const auto value : gravity) assert(std::isfinite(value));
 
   wit::pinocchio::PinocchioKinematicsModel kinematics(
-      WIT_TEST_URDF_PATH, "tcp_link", 6);
-  std::ifstream urdf_stream(WIT_TEST_URDF_PATH);
+      urdf_path, "tcp_link", 6);
+  std::ifstream urdf_stream(urdf_path);
   assert(urdf_stream.good());
   const std::string urdf_xml{
       std::istreambuf_iterator<char>(urdf_stream),
       std::istreambuf_iterator<char>()};
   wit::pinocchio::PinocchioKinematicsModel xml_kinematics(
       urdf_xml, "tcp_link", 6, wit::pinocchio::UrdfSource::xml);
-  const std::vector<double> seed{0.0, -0.5, -1.0, 0.0, 0.0, 0.0};
+  const double direction = argc > 1 ? 1.0 : -1.0;
+  const std::vector<double> seed{0.0, 0.5 * direction, direction, 0.0, 0.0, 0.0};
   const auto start_pose = kinematics.forward(seed);
   const auto xml_start_pose = xml_kinematics.forward(seed);
   for (std::size_t index = 0; index < 3; ++index) {
@@ -113,7 +115,7 @@ int main() {
   assert(invalid_rotation_rejected);
 
   wit::pinocchio::PinocchioDynamicsModel dynamics(
-      WIT_TEST_URDF_PATH, 6);
+      urdf_path, 6);
   const std::vector<double> zero_velocity(6, 0.0);
   const std::vector<double> zero_acceleration(6, 0.0);
   const auto dynamics_gravity = dynamics.gravity(seed);
@@ -183,7 +185,7 @@ int main() {
       0.0, 0.001, 0.0,
       0.0, 0.0, 0.001};
   wit::pinocchio::PinocchioDynamicsModel loaded_dynamics(
-      WIT_TEST_URDF_PATH, 6, payload);
+      urdf_path, 6, payload);
   const auto loaded_gravity = loaded_dynamics.gravity(seed);
   double payload_delta = 0.0;
   for (std::size_t index = 0; index < 6; ++index) {
@@ -215,7 +217,7 @@ int main() {
   // The lightweight gravity adapter used by witd must apply the identical
   // payload, not only the full dynamics API used by offline checks.
   wit::pinocchio::PinocchioGravityModel loaded_gravity_model(
-      WIT_TEST_URDF_PATH, payload);
+      urdf_path, payload);
   std::vector<double> full_seed(
       loaded_gravity_model.degreesOfFreedom(), 0.0);
   std::copy(seed.begin(), seed.end(), full_seed.begin());

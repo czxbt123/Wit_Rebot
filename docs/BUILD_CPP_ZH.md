@@ -2,6 +2,20 @@
 
 这些命令不会连接机械臂；只有显式启动带确认参数的实机命令才会使能电机。
 
+## 推荐的 HT 构建入口
+
+新环境从仓库根目录运行 `./Wit_Rebot_setup.sh runtime`。已有依赖时直接执行以下命令。
+
+```bash
+miniforge3/envs/wit-rebot/bin/python tools/build_runtime.py
+./Wit_Rebot_setup.sh runtime --check
+```
+
+脚本使用活动部署中 `runtime.executable` 的构建目录。CMake 校验产品、传输协议与实例，
+并在构建目录的 `WIT_runtime/active_paths.txt` 保存输入绝对路径和 SHA256。变更 YAML 或 URDF
+后重新构建。切换产品时使用不同目录，避免继承旧缓存。单独验证可以加
+`--build-dir build/verify-setup`，自检加同样的目录参数和 `--check`。
+
 ## 基础协议、控制器和 witd 安全骨架
 
 ```bash
@@ -32,15 +46,16 @@ cmake -S . -B build/cpp-pinocchio \
   -DWIT_BUILD_TESTS=ON \
   -DWIT_BUILD_RUNTIME=ON \
   -DWIT_WITH_PINOCCHIO=ON \
-  -DCMAKE_PREFIX_PATH="$PWD/miniforge3/envs/wit-pinocchio/lib/python3.11/site-packages/cmeel.prefix;/opt/ros/humble"
+  -DPython3_EXECUTABLE="$PWD/miniforge3/envs/wit-rebot/bin/python" \
+  -DCMAKE_PREFIX_PATH="$PWD/miniforge3/envs/wit-rebot/lib/python3.11/site-packages/cmeel.prefix;/opt/ros/humble"
 
 cmake --build build/cpp-pinocchio --parallel 2
 ctest --test-dir build/cpp-pinocchio --output-on-failure
 ```
 
-未显式传入产品 profile 时，该测试使用 CMake 的 DM 默认值；Panthera-HT 完整
-构建参数见 `vendors/high_torque/Wit_Rebot_HT_ADAPTER_ZH.md`。两种构建都会真实加载
-对应 URDF 并计算一次有限的重力向量，但不会创建 CAN/串口连接。
+手工运行 CMake 时默认读取 `configs/active.yaml`，可传入另一份完整的
+`-DWIT_ACTIVE_CONFIG=/path/to/active.yaml`。上面的手动命令用于离线验证，
+HT SDK 与实机部署使用本页顶部的统一构建入口。
 
 ## 检查 200 Hz runtime 调度
 
@@ -61,14 +76,9 @@ build/cpp/WIT_runtime/witd --self-test
 
 ## 启动唯一硬件所有者
 
-当前 Wit_Rebot_HT 构建示例：
-
-```bash
-./build/wit-rebot-ht/WIT_runtime/witd \
-  --serve --instance-id wit_rebot_ht --backend high_torque \
-  --vendor-config configs/vendors/high_torque/Wit_Rebot_HT_follower_sdk.yaml \
-  --rpc-host 127.0.0.1 --rpc-port 8765
-```
+使用 [Web 普通连接](WIT_REBOT_HT_GETTING_STARTED_ZH.md) 时，Web 会尝试启动
+`configs/active.yaml` 所选部署的 `runtime.executable`，并传入相应的设备与负载参数。
+更新 C++ 或编译配置后先正常结束现有会话，再按本页顶部的命令重建并检查。
 
 服务启动只进入 `ready`，不会自动使能。之后 Web/ROS2/Python 工具只能通过
 `WIT_RPC/1` 发送语义化请求，不能再打开同一组设备。不得同时启动厂家 Host、

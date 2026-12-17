@@ -19,6 +19,9 @@ ZERO_MAINTENANCE_TIMEOUT_S = 30.0
 
 BACKEND_LABELS = {
     "dm": "DM",
+    "mujoco": "MuJoCo 仿真",
+    "gazebo": "Gazebo 仿真",
+    "isaac": "Isaac Sim 仿真",
     "high_torque": "高擎 Panthera-HT",
     "panthera_ht": "高擎 Panthera-HT",
 }
@@ -43,6 +46,7 @@ class WitdClientController:
         # owning WITD RPC lease alive at 100 Hz so normal Python scheduling
         # jitter cannot turn a latched POS_VEL waypoint into protective hold.
         self.telemetry_hz = 100.0
+        self.features: frozenset[str] = frozenset()
         self.instance_id = ""
         self.backend = ""
         self.motion_protocol = ""
@@ -84,11 +88,12 @@ class WitdClientController:
 
     @staticmethod
     def _endpoint(channel: str) -> tuple[str, int]:
-        value = channel if ":" in channel else os.environ.get("WITD_ENDPOINT", "127.0.0.1:8765")
-        host, port = value.rsplit(":", 1)
+        host, _, port = channel.rpartition(":")
         if host not in {"127.0.0.1", "localhost"}:
             raise ValueError("witd 只允许连接本机 127.0.0.1")
-        return host, int(port)
+        if not port.isdecimal() or not 1 <= int(port) <= 65535:
+            raise ValueError("witd 端口无效")
+        return "127.0.0.1", int(port)
 
     def adapters(self) -> list[dict]:
         return [{
@@ -129,6 +134,17 @@ class WitdClientController:
             hello = self._rpc("HELLO")
             if hello.get("protocol") != PROTOCOL_NAME or hello.get("service") != "witd":
                 raise RuntimeError("端点未提供 WIT_RPC/1 witd 服务")
+            if hello.get("read_only"):
+                raise RuntimeError("当前端口是只读监视服务，请选择可控的 witd 端口")
+            simulated = (
+                hello.get("backend") in {"mujoco", "isaac", "gazebo"}
+                and hello.get("motion_protocol") == "wit_simulator_motor_bridge"
+            )
+            if hello.get("product") != "WIT_REBOT_HT_V1" or (
+                not simulated and hello.get("backend") not in {"high_torque", "panthera_ht"}
+            ):
+                raise RuntimeError("当前端点未确认 HT 产品和后端，请重新构建匹配的 witd")
+            self.features = frozenset(hello.get("features", []))
             self._apply_metadata(hello)
             self._apply_snapshot(self._rpc("SNAPSHOT"))
         except Exception:
@@ -173,6 +189,9 @@ class WitdClientController:
             sock = self._socket
             if not sock:
                 raise RuntimeError("尚未连接 witd")
+            method = command.partition(" ")[0]
+            if method in {"ZERO_ALL", "ARM_PATH", "HARDWARE_INFO"} and method.lower() not in self.features:
+                raise RuntimeError(f"当前 witd 缺少 {method} 能力，请更新并重新构建 HT Runtime")
             # If the previous read timed out, its response is still pending on
             # this ordered RPC stream. Consume it before sending another
             # command so a late SNAPSHOT can never be mistaken for a MOVE.
@@ -551,18 +570,33 @@ class WitdClientController:
     def safe_exit(self, policy: str = "home", velocity_limit: float = 0.2) -> dict:
         """Request an explicit controlled exit from the hardware-owning runtime.
 
-        A transport disconnect is intentionally not treated as a home request:
-        witd immediately disables on disconnect because communication state is
-        no longer trustworthy.
+        Only EXIT home requests a trajectory. Losing the transport does
+        not confirm completion and may leave the runtime holding position.
         """
         if policy not in {"home", "disable"}:
             raise ValueError("退出策略必须是 home 或 disable")
         command = "EXIT disable" if policy == "disable" else (
             f"EXIT home {float(velocity_limit):.12g}"
         )
-        response = self._rpc(command)
-        self.arm_mode = False
+        if policy == "home":
+            if not 0.05 <= velocity_limit <= 1.0:
+                raise ValueError("回零速度应在 0.05 到 1 rad/s 之间")
+            # A minimum-jerk move needs 1.875 * distance / velocity. Allow
+            # for the full joint range and settling on this blocking RPC.
+            limits = [joint_config(axis) for axis in range(1, 7)]
+            distance = max(max(abs(j["position_min"]), abs(j["position_max"])) for j in limits)
+            response = self._rpc_with_timeout(command, 1.875 * distance / velocity_limit + 10.0)
+        else:
+            response = self._rpc(command)
         self._apply_snapshot(response)
+        if policy == "home" and (
+            response.get("completed") is not True or response.get("accepted") is not True
+            or response.get("state") != "ready"
+        ):
+            raise RuntimeError(
+                f"回零未通过到位检查，状态 {response.get('state', 'unknown')}，"
+                f"最大误差 {response.get('maximum_error_rad', 'unknown')} rad"
+            )
         return response
 
     def read_dm_diagnostics(self, motor_id: int, timeout_ms: int = 500) -> dict:

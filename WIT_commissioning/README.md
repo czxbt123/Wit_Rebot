@@ -1,5 +1,10 @@
 # WIT commissioning
 
+HT Demo 12、13 共用[绘图流程](../WIT_ros2/docs/EXAMPLES_ZH.md)，默认只预演。用 `--sim` 选择仿真，`--real` 选择实机。
+`config/Wit_Rebot_commissioning.yaml` 中的 `drawing` 独立管理绘图限速和轨迹显示阈值。
+
+从仓库根目录运行 `./Wit_Rebot_setup.sh runtime`，可加 `--check` 仅检查环境。参见[修改记录](CHANGELOG.md)。
+
 该目录负责调试入口、应用 Demo 和离线分析。
 
 ```text

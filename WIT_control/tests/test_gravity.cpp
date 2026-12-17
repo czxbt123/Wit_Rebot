@@ -167,7 +167,9 @@ int main() {
   lock.reset(closed_position);
 
   GravityClosedLoopOutput lock_output;
-  for (int cycle = 1; cycle <= 12; ++cycle) {
+  // Startup captures the initial lock. The minimum hold duration then
+  // elapses independently before a manual push can release that lock.
+  for (int cycle = 1; cycle <= 15; ++cycle) {
     lock_output = lock.update(
         closed_position, closed_velocity, 0.05, cycle * 0.05);
   }
@@ -179,7 +181,7 @@ int main() {
   moved_position[0] = 0.05;
   moved_velocity[0] = 0.10;
   lock_output = lock.update(
-      moved_position, moved_velocity, 0.05, 0.65);
+      moved_position, moved_velocity, 0.05, 0.80);
   assert(lock_output.velocity_lock_following);
   assert(lock_output.target_position == moved_position);
   assert(lock_output.kp == lock_config.kp);
@@ -188,7 +190,7 @@ int main() {
   moved_velocity[0] = 0.0;
   for (int cycle = 0; cycle < 5; ++cycle) {
     lock_output = lock.update(
-        moved_position, moved_velocity, 0.05, 0.70 + cycle * 0.05);
+        moved_position, moved_velocity, 0.05, 0.85 + cycle * 0.05);
   }
   assert(!lock_output.velocity_lock_following);
   assert(lock_output.target_position == moved_position);
@@ -196,33 +198,38 @@ int main() {
   auto displaced_after_lock = moved_position;
   displaced_after_lock[0] += 0.01;
   lock_output = lock.update(
-      displaced_after_lock, closed_velocity, 0.05, 1.00);
+      displaced_after_lock, closed_velocity, 0.05, 1.10);
   assert(!lock_output.velocity_lock_following);
   assert(lock_output.target_position == moved_position);
   assert(lock_output.velocity_lock_integral_nm[0] < 0.0);
+
+  // Respect the minimum hold interval after relocking, too.
+  lock_output = lock.update(
+      displaced_after_lock, closed_velocity, 0.05, 1.15);
+  assert(!lock_output.velocity_lock_following);
 
   // Continuous drift cannot keep FOLLOW active forever. The controller first
   // enters damping-only BRAKING, then captures the stopped position.
   auto drifting_position = displaced_after_lock;
   drifting_position[0] += 0.05;
   lock_output = lock.update(
-      drifting_position, closed_velocity, 0.05, 1.05);
+      drifting_position, closed_velocity, 0.05, 1.20);
   assert(lock_output.velocity_lock_following);
   for (int cycle = 1; cycle <= 16; ++cycle) {
     drifting_position[0] += 0.005;
     lock_output = lock.update(
-        drifting_position, closed_velocity, 0.05, 1.05 + cycle * 0.05);
+        drifting_position, closed_velocity, 0.05, 1.20 + cycle * 0.05);
   }
   assert(!lock_output.velocity_lock_following);
   assert(lock_output.velocity_lock_braking);
   for (int cycle = 1; cycle <= 10; ++cycle) {
     lock_output = lock.update(
-        drifting_position, closed_velocity, 0.05, 1.85 + cycle * 0.05);
+        drifting_position, closed_velocity, 0.05, 2.00 + cycle * 0.05);
   }
   assert(!lock_output.velocity_lock_braking);
   const auto captured_position = lock_output.target_position;
   lock_output = lock.update(
-      drifting_position, closed_velocity, 0.05, 2.40);
+      drifting_position, closed_velocity, 0.05, 2.55);
   assert(!lock_output.velocity_lock_following);
   assert(lock_output.target_position == captured_position);
 
@@ -288,6 +295,8 @@ int main() {
   auto residual_joint_velocity = closed_velocity;
   residual_joint_velocity[0] = 0.01;
   for (int cycle = 1; cycle <= 10; ++cycle) {
+    // Release speed is calculated from encoder displacements.
+    braking_position[0] += 0.05 * residual_joint_velocity[0];
     lock_output = contact_lock.update(
         braking_position, residual_joint_velocity, no_external_torque,
         0.05, 0.35 + cycle * 0.05);

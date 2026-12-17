@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one YOLOE segmentation on an image or a live Gemini Pro Plus frame."""
+"""Run one YOLOE segmentation on an image or a live configured RGB-D frame."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(VISION))
 
 from wit_yolo.runtime import YoloERuntime, draw_detections  # noqa: E402
+from wit_vision.camera import open_camera  # noqa: E402
+from wit_vision.camera.selection import selected_camera_paths  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -39,19 +41,15 @@ def resolve(value: str | Path) -> Path:
 
 
 def capture_live(camera_config: Path):
-    camera_root = VISION / "camera/geminiproplus"
-    sys.path.insert(0, str(camera_root / "src"))
-    from camera import GeminiProPlusCamera
-
-    with GeminiProPlusCamera(camera_config) as camera:
+    with open_camera(camera_config) as camera:
         frame = None
         for _ in range(120):
             candidate = camera.read(2000)
             if candidate is not None and candidate.color_bgr is not None:
                 frame = candidate
         if frame is None or frame.color_bgr is None:
-            raise RuntimeError("Gemini Pro Plus did not return a color frame")
-        return frame.color_bgr
+            raise RuntimeError("configured RGB-D camera did not return a color frame")
+        return frame.color_bgr, camera.__class__.__name__
 
 
 def main() -> None:
@@ -63,8 +61,8 @@ def main() -> None:
             raise RuntimeError(f"cannot read image: {args.image}")
         source = str(args.image)
     else:
-        image = capture_live(resolve(cfg["camera"]["config"]))
-        source = "geminiproplus_live"
+        image, backend_name = capture_live(selected_camera_paths(cfg, base=ROOT)[0])
+        source = f"{backend_name}_live"
 
     model_cfg = cfg["model"]
     classes = args.classes or list(cfg["classes"])

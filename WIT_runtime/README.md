@@ -1,30 +1,32 @@
 # WIT runtime
 
+从仓库根目录运行 `./Wit_Rebot_setup.sh runtime`，可加 `--check` 仅检查环境。参见[修改记录](CHANGELOG.md)。
+
 `witd` 是唯一硬件所有者，负责控制循环、使能/失能生命周期、
 SafetySupervisor、CommandArbiter、Watchdog、状态缓存和异步日志。
 
-当前已实现基于 `std::chrono::steady_clock` 的 200 Hz 固定周期线程、MIT 与
-POS_VEL 命令锁存及周期重发、启动前目标预装载、Watchdog 保护、DM USB2CAN
-串口传输、MIT 反馈解码、Pinocchio 重力闭环以及周期统计。生产迁移闸门仍保持
-关闭；硬件功能只能由明确的 commissioning 子命令进入。
+## HT 运行环境
 
-执行以下命令进行一秒离线时序自检：
+从 `configs/active.yaml` 选择机器人、标定、控制器与部署配置。HT 的部署配置为
+`configs/deployments/Wit_Rebot_HT_linux.yaml`，其中 `runtime.executable` 指向编译好的程序。
+控制循环默认使用 200 Hz，串口由 HT SDK 后端访问。
+
+在仓库根目录运行以下离线检查，确认当前程序、产品配置及链接库一致。第一行会重新编译，
+第二行不会打开串口。具体步骤见[离线构建](../docs/BUILD_CPP_ZH.md)。
 
 ```bash
-build/cpp/WIT_runtime/witd --self-test
+miniforge3/envs/wit-rebot/bin/python tools/build_runtime.py
+./Wit_Rebot_setup.sh --check runtime
 ```
 
-输出包含实测频率、周期数、deadline miss、最大周期、最大唤醒延迟和最大执行
-时间。这个测试只验证 C++ 调度；实机频率仍应以 CSV 的 measured rate 验收。
+构建期间 `cmake/generate_wit_profile.py` 生成 C++ profile。修改产品 YAML 或 URDF 后需要重新编译。
+运行时由 `witd` 接收原生任务和 ROS 2 的命令。HT 实机操作请看[调试说明](../WIT_commissioning/README.md)。
 
-机器人事实与控制参数分别来自 `configs/robots/` 和 `configs/controllers/`。
-CMake 构建时运行 `cmake/generate_wit_profile.py`，合并机器人、实例标定、控制器、
-安全和部署 YAML，生成 C++ profile；禁止手工维护第二份产品常量。设备、波特率、
-常规控制频率、commissioning 起始频率和日志目录来自
-`configs/deployments/Wit_Rebot_DM_linux.yaml`，命令行参数仍可显式覆盖。
+## DM 专用示例
 
-当前生产链路固定使用 Classic CAN。MIT、POS_VEL、速度、使能、失能和 WIT
-私有对象访问都通过原 WIT USB 转 CAN 串口适配器发送。
+以下示例仅适用于单独构建的 DM 产品。DM 使用 Classic CAN 和 USB 转 CAN 串口适配器。
+在 DM 版本下可以先用 `build/cpp-pinocchio-fresh/WIT_runtime/witd --self-test` 离线查看
+实测频率、周期数、超期次数和执行时间。
 
 机械臂保持失能时，可先验证 J1～J7 通信与反馈：
 

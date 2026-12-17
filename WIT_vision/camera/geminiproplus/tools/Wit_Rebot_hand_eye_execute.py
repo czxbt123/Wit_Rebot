@@ -11,21 +11,23 @@ import subprocess
 import sys
 import time
 
+import pexpect
 import yaml
 
 from wit_vision.calibration.robot_pose import WitdSnapshotClient
 
 
-CAMERA_ROOT = Path(__file__).resolve().parents[1]
+CAMERA_ROOT = Path(
+    os.environ.get("WIT_CAMERA_ROOT", Path(__file__).resolve().parents[1])
+)
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(PROJECT_ROOT))
-sys.path.insert(0, str(PROJECT_ROOT / "WIT_core"))
-from WIT_commissioning.common.kinematics_session import KinematicsSession  # noqa: E402
+TOOL_ROOT = Path(__file__).resolve().parent
 PLAN = CAMERA_ROOT / "records" / "calibration" / "hand_eye_auto" / "plan.yaml"
 DATASET = CAMERA_ROOT / "records" / "calibration" / "hand_eye" / "dataset.json"
 CAPTURE_LOG = (
     CAMERA_ROOT / "records" / "calibration" / "hand_eye_auto" / "capture.log"
 )
+GRIPPER_OPEN_POSITION_RAD = 2.0
 
 
 def _sample_count(dataset: Path) -> int:
@@ -43,20 +45,54 @@ def _wait_for_sample(
     expected: int,
     timeout_s: float,
     collector: subprocess.Popen | None = None,
-) -> None:
+) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         count = _sample_count(dataset)
         if count >= expected:
-            return
+            return True
         if collector is not None and collector.poll() is not None:
             raise RuntimeError(
                 f"camera collector exited with code {collector.returncode} "
                 f"before sample {expected}"
             )
         time.sleep(0.2)
+    return False
+
+
+def _log_tail(path: Path, maximum_lines: int = 20) -> str:
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    return "\n".join(lines[-maximum_lines:])
+
+
+def _wait_for_camera_ready(
+    collector: subprocess.Popen,
+    ready_path: Path,
+    log_path: Path,
+    timeout_s: float,
+) -> None:
+    """Wait for the first rendered frame, not merely a live child process."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if ready_path.is_file():
+            return
+        returncode = collector.poll()
+        if returncode is not None:
+            tail = _log_tail(log_path)
+            detail = f"\n{tail}" if tail else ""
+            raise RuntimeError(
+                f"camera collector exited with code {returncode} before its "
+                f"first preview frame; see {log_path}{detail}"
+            )
+        time.sleep(0.1)
+    tail = _log_tail(log_path)
+    detail = f"\n{tail}" if tail else ""
     raise RuntimeError(
-        f"capture timeout: expected sample {expected}, found {_sample_count(dataset)}"
+        f"camera did not produce its first preview frame within {timeout_s:g}s; "
+        f"see {log_path}{detail}"
     )
 
 
@@ -115,23 +151,107 @@ def _joint_command(pose: dict, command_offsets: list[float]) -> str:
 
 
 def _execute_joint_pose(
-    console,
+    console: pexpect.spawn,
     pose: dict,
     command_offsets: list[float],
 ) -> str:
     """Run one reviewed target through either supported console protocol."""
     name = str(pose.get("name", "<unnamed>"))
-    joints = [
-        float(value) + offset
-        for value, offset in zip(pose["joints_rad"], command_offsets)
-    ]
-    return console.move_joints(
-        joints, label=name, phase=name.lower().replace(" ", "_")
+    console.sendline(_joint_command(pose, command_offsets))
+    match = console.expect(
+        [
+            r"Execute this target\? \[y/N\] ",
+            r"Target rejected:",
+            r"WIT> ",
+            pexpect.EOF,
+        ]
     )
+    if match == 0:
+        console.sendline("y")
+        console.expect("WIT> ", timeout=60)
+        output = console.before
+    elif match == 2:
+        output = console.before
+    else:
+        raise RuntimeError(
+            f"{name}: target preview rejected or console exited: "
+            + console.before[-1200:]
+        )
+    if "fault:" in output.lower() or "Target rejected:" in output:
+        raise RuntimeError(f"{name}: motion failed: {output[-1200:]}")
+    return output
 
 
-def _safe_stop_console(child) -> None:
-    child.close(safe_home=True)
+def _open_gripper_for_calibration(console: pexpect.spawn) -> None:
+    """Open J7 fully and keep it there for the complete calibration run."""
+    console.sendline("phase calibration_gripper_open")
+    console.expect("WIT> ")
+    console.sendline(f"g {GRIPPER_OPEN_POSITION_RAD:.6f}")
+    match = console.expect(
+        [
+            r"Execute this gripper target\? \[y/N\] ",
+            r"Gripper target rejected:",
+            pexpect.EOF,
+        ]
+    )
+    if match != 0:
+        raise RuntimeError(
+            "J7 maximum-open command was rejected: " + console.before[-1200:]
+        )
+    console.sendline("y")
+    console.expect("WIT> ", timeout=30)
+    output = console.before
+    if (
+        "Gripper target rejected:" in output
+        or "J7 gripper acceptance:" not in output
+    ):
+        raise RuntimeError(
+            "J7 did not reach the maximum-open calibration position: "
+            + output[-1200:]
+        )
+
+
+def _start_console(child: pexpect.spawn, log_path: Path) -> None:
+    """Keep the complete startup output, including witd's error before its usage text."""
+    stage = "等待启动确认"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as log:
+        child.logfile_read = log
+        try:
+            child.expect("按回车启动（输入 q 取消）> ")
+            stage = "等待运动控制台就绪"
+            child.sendline("")
+            child.expect("WIT> ")
+        except (pexpect.EOF, pexpect.TIMEOUT) as exc:
+            lines = (child.before or "").splitlines()
+            detail = next((line.strip() for line in reversed(lines)
+                           if line.strip().startswith("witd:")), "")
+            if not detail:
+                detail = next((line.strip() for line in reversed(lines) if line.strip()),
+                              "控制台没有输出")
+            reason = "进程提前退出" if isinstance(exc, pexpect.EOF) else "超时"
+            raise SystemExit(
+                f"标定停止（{stage}时{reason}）\n{detail}\n完整启动日志 {log_path}"
+            ) from None
+        finally:
+            child.logfile_read = None
+
+
+def _safe_stop_console(child: pexpect.spawn) -> None:
+    if not child.isalive():
+        return
+    child.sendline("q")
+    try:
+        child.expect(pexpect.EOF, timeout=30)
+        return
+    except (pexpect.TIMEOUT, pexpect.EOF):
+        pass
+    if child.isalive():
+        child.sendcontrol("c")
+        try:
+            child.expect(pexpect.EOF, timeout=30)
+        except (pexpect.TIMEOUT, pexpect.EOF):
+            pass
 
 
 def main() -> int:
@@ -155,6 +275,26 @@ def main() -> int:
         "--control-mode", choices=("mit", "posvel"), default="mit"
     )
     parser.add_argument("--capture-timeout", type=float, default=45.0)
+    parser.add_argument(
+        "--camera-ready-timeout",
+        type=float,
+        default=15.0,
+        help="seconds allowed for the camera window to render its first frame",
+    )
+    parser.add_argument(
+        "--skip-missed-captures",
+        action="store_true",
+        help=(
+            "continue to the next reviewed pose when no valid ChArUco sample "
+            "is captured before --capture-timeout"
+        ),
+    )
+    parser.add_argument(
+        "--minimum-final-samples",
+        type=int,
+        default=8,
+        help="minimum accepted samples required after skipped poses",
+    )
     parser.add_argument(
         "--capture-minimum-corners",
         type=int,
@@ -211,6 +351,15 @@ def main() -> int:
 
     if args.capture_minimum_corners < 4:
         raise ValueError("--capture-minimum-corners must be at least 4")
+    if args.camera_ready_timeout <= 0.0:
+        raise ValueError("--camera-ready-timeout must be positive")
+    if args.minimum_final_samples < 3:
+        raise ValueError("--minimum-final-samples must be at least 3")
+    if args.skip_missed_captures and args.resume:
+        raise ValueError(
+            "--resume is not supported with --skip-missed-captures; "
+            "start a fresh run so pose/sample association stays explicit"
+        )
     if args.motion_report is not None and not args.motion_only:
         raise ValueError("--motion-report requires --motion-only")
 
@@ -222,6 +371,7 @@ def main() -> int:
     dataset = args.dataset.expanduser().resolve()
     capture_log_path = args.capture_log.expanduser().resolve()
     capture_trigger_path = dataset.parent / "capture.trigger"
+    capture_ready_path = dataset.parent / "capture.ready"
     plan = yaml.safe_load(plan_path.read_text(encoding="utf-8")) or {}
     poses = plan.get("poses")
     if plan.get("mode") != "full" or not isinstance(poses, list):
@@ -229,18 +379,28 @@ def main() -> int:
     capture_count = sum(bool(pose.get("capture", False)) for pose in poses)
     if capture_count < 8:
         raise ValueError("automatic hand-eye plan requires at least 8 captures")
-    for pose in poses:
-        _joint_command(pose, command_offsets)
-        if (
-            float(pose.get("maximum_step_from_previous_rad", 99.0))
-            > args.maximum_adjacent_step
-        ):
-            raise ValueError(f"{pose.get('name')}: unsafe adjacent joint step")
     ready_pose = plan.get("ready_pose")
     if ready_pose is not None:
         if not isinstance(ready_pose, dict):
             raise ValueError("ready_pose must be a mapping")
         _joint_command(ready_pose, command_offsets)
+
+    previous_pose = ready_pose
+    for pose in poses:
+        _joint_command(pose, command_offsets)
+        if previous_pose is not None:
+            actual_step = max(
+                abs(float(current) - float(previous))
+                for current, previous in zip(
+                    pose["joints_rad"], previous_pose["joints_rad"]
+                )
+            )
+            if actual_step > args.maximum_adjacent_step:
+                raise ValueError(
+                    f"{pose.get('name')}: unsafe adjacent joint step "
+                    f"{actual_step:.6f} rad > {args.maximum_adjacent_step:.6f} rad"
+                )
+        previous_pose = pose
 
     print(
         f"Validated plan: {len(poses)} motion poses, {capture_count} captures",
@@ -274,27 +434,42 @@ def main() -> int:
             flush=True,
         )
 
+    commissioning_python = (
+        PROJECT_ROOT / "miniforge3" / "envs" / "wit-rebot" / "bin" / "python"
+    )
+    console_script = (
+        PROJECT_ROOT / "WIT_commissioning" / "demos" / "02_Wit_rebot_kinematics.py"
+    )
     camera_run = CAMERA_ROOT / "Wit_Rebot_run.sh"
 
-    session_timing = {}
+    console_environment = dict(os.environ)
     if args.motion_velocity_limit is not None:
         if args.motion_velocity_limit <= 0.0:
             raise ValueError("--motion-velocity-limit must be positive")
-        session_timing["joint_velocity_limits_rad_s"] = [args.motion_velocity_limit] * 6
+        six_velocity = ",".join([f"{args.motion_velocity_limit:g}"] * 6)
+        console_environment["WIT_KINEMATICS_JOINT_VELOCITY_LIMITS"] = six_velocity
+        console_environment["WIT_KINEMATICS_POSVEL_MAX_VELOCITIES"] = six_velocity
     if args.move_duration_s is not None:
         if args.move_duration_s <= 0.0:
             raise ValueError("--move-duration-s must be positive")
-        session_timing["minimum_move_s"] = args.move_duration_s
+        console_environment["WIT_KINEMATICS_MOVE_DURATION_S"] = (
+            f"{args.move_duration_s:g}"
+        )
 
-    console = KinematicsSession(
-        PROJECT_ROOT, args.control_mode, timing=session_timing,
-        safety_confirmed=True,
+    console = pexpect.spawn(
+        str(commissioning_python),
+        [str(console_script), "--mode", args.control_mode],
+        cwd=str(PROJECT_ROOT),
+        env=console_environment,
+        encoding="utf-8",
+        timeout=45,
     )
     capture = None
     capture_log = None
     motion_samples: list[dict] = []
     completed = False
     try:
+        _start_console(console, dataset.parent / "console_startup.log")
         runtime_mode_name = (
             "MIT" if args.control_mode == "mit" else "POS_VEL"
         )
@@ -311,10 +486,11 @@ def main() -> int:
 
         if args.continuous_capture and not args.motion_only:
             capture_trigger_path.unlink(missing_ok=True)
+            capture_ready_path.unlink(missing_ok=True)
             capture = subprocess.Popen(
                 [
                     str(camera_run),
-                    "tools/Wit_Rebot_hand_eye_capture.py",
+                    str(TOOL_ROOT / "Wit_Rebot_hand_eye_capture.py"),
                     "--output",
                     str(dataset.parent),
                     "--auto",
@@ -322,6 +498,8 @@ def main() -> int:
                     str(capture_count),
                     "--external-trigger-file",
                     str(capture_trigger_path),
+                    "--ready-file",
+                    str(capture_ready_path),
                     "--settle-seconds",
                     "1.5",
                     "--minimum-corners",
@@ -342,23 +520,36 @@ def main() -> int:
                 stderr=subprocess.STDOUT,
                 env={**os.environ, "PYTHONUNBUFFERED": "1"},
             )
-            time.sleep(1.0)
-            if capture.poll() is not None:
-                raise RuntimeError(
-                    f"camera collector exited with code {capture.returncode}; "
-                    f"see {capture_log_path}"
-                )
+            _wait_for_camera_ready(
+                capture,
+                capture_ready_path,
+                capture_log_path,
+                args.camera_ready_timeout,
+            )
             print(
-                "Continuous ChArUco camera window active; "
+                "Continuous ChArUco camera window verified by first frame; "
                 "capture is armed only at reviewed poses",
                 flush=True,
             )
 
+        _open_gripper_for_calibration(console)
+        print(
+            f"J7 gripper opened to {GRIPPER_OPEN_POSITION_RAD:.1f} rad and "
+            "will remain open during calibration",
+            flush=True,
+        )
+
         expected_samples = existing_samples
+        skipped_captures: list[str] = []
         capture_pose_index = 0
         if ready_pose is not None:
             _execute_joint_pose(console, ready_pose, command_offsets)
             if not args.motion_only:
+                if capture is not None and capture.poll() is not None:
+                    raise RuntimeError(
+                        f"camera collector exited with code {capture.returncode}; "
+                        f"see {capture_log_path}\n{_log_tail(capture_log_path)}"
+                    )
                 print(
                     "已到与抓取 Demo 相同的观察位。确认标定板完整清晰且固定不动，"
                     "按 Enter 继续（输入 q 退出）。",
@@ -369,6 +560,10 @@ def main() -> int:
                     raise RuntimeError(
                         "operator cancelled at calibration ready pose"
                     )
+                print(
+                    "已确认标定板；从当前观察位直接进入第一个拍摄姿态，不执行回零。",
+                    flush=True,
+                )
         for zero_index in range(len(poses)):
             if (
                 args.continuous_capture
@@ -439,7 +634,7 @@ def main() -> int:
                     capture = subprocess.Popen(
                         [
                             str(camera_run),
-                            "tools/Wit_Rebot_hand_eye_capture.py",
+                            str(TOOL_ROOT / "Wit_Rebot_hand_eye_capture.py"),
                             "--output",
                             str(dataset.parent),
                             "--auto",
@@ -464,12 +659,33 @@ def main() -> int:
                         stderr=subprocess.STDOUT,
                         env={**os.environ, "PYTHONUNBUFFERED": "1"},
                     )
-                _wait_for_sample(
+                captured = _wait_for_sample(
                     dataset,
                     expected_samples,
                     args.capture_timeout,
                     capture,
                 )
+                if not captured:
+                    found_samples = _sample_count(dataset)
+                    # Cover the boundary case where the collector commits the
+                    # sample just after the final polling interval.
+                    if found_samples >= expected_samples:
+                        captured = True
+                if not captured:
+                    found_samples = _sample_count(dataset)
+                    if not args.skip_missed_captures:
+                        raise RuntimeError(
+                            "capture timeout: expected sample "
+                            f"{expected_samples}, found {found_samples}"
+                        )
+                    expected_samples = found_samples
+                    skipped_captures.append(name)
+                    print(
+                        f"[{index:02d}/{len(poses):02d}] {name}: "
+                        "未识别到有效标定板，已跳过",
+                        flush=True,
+                    )
+                    continue
                 if not args.continuous_capture:
                     capture.wait(timeout=10)
                     if capture.returncode != 0:
@@ -516,19 +732,41 @@ def main() -> int:
                 encoding="utf-8",
             )
             print(f"Motion report: {report_path}", flush=True)
+        elif args.skip_missed_captures:
+            accepted_samples = _sample_count(dataset)
+            if accepted_samples < args.minimum_final_samples:
+                raise RuntimeError(
+                    f"only {accepted_samples} valid samples were captured; "
+                    f"need at least {args.minimum_final_samples}"
+                )
+            print(
+                f"Capture summary: accepted={accepted_samples}, "
+                f"skipped={len(skipped_captures)}"
+                + (
+                    " (" + ", ".join(skipped_captures) + ")"
+                    if skipped_captures
+                    else ""
+                ),
+                flush=True,
+            )
         elif _sample_count(dataset) != capture_count:
             raise RuntimeError(
                 f"collector result samples={_sample_count(dataset)}"
             )
         if args.continuous_capture and capture is not None:
-            capture.wait(timeout=10)
-            if capture.returncode != 0:
-                raise RuntimeError(
-                    f"camera collector exited with code {capture.returncode}; "
-                    f"see {capture_log_path}"
-                )
+            if args.skip_missed_captures and _sample_count(dataset) < capture_count:
+                capture.terminate()
+                capture.wait(timeout=5)
+            else:
+                capture.wait(timeout=10)
+                if capture.returncode != 0:
+                    raise RuntimeError(
+                        f"camera collector exited with code {capture.returncode}; "
+                        f"see {capture_log_path}"
+                    )
             capture = None
-        console.close(safe_home=True)
+        console.sendline("q")
+        console.expect(pexpect.EOF, timeout=30)
         completed = True
         print("Automatic trajectory complete; safe-home finished", flush=True)
         return 0
@@ -546,6 +784,7 @@ def main() -> int:
             capture_log.close()
         if args.continuous_capture:
             capture_trigger_path.unlink(missing_ok=True)
+            capture_ready_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

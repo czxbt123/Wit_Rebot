@@ -1,5 +1,7 @@
 # WIT Gazebo backend
 
+从仓库根目录运行 `./Wit_Rebot_setup.sh gazebo`，可加 `--check` 仅检查环境。参见[修改记录](CHANGELOG.md)。
+
 Gazebo Sim is a physics backend of `witd`; it is not a second robot-control
 stack.  The production path is:
 

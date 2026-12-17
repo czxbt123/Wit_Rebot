@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""绘制文字。"""
+"""绘制英文或 SVG 轮廓。"""
 
 from pathlib import Path
 import sys

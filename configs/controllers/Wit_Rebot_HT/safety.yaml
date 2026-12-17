@@ -17,5 +17,6 @@ joint_overrides:
   joint4: {position_limit_tolerance_rad: 0.02}
   joint5: {position_limit_tolerance_rad: 0.02}
   joint6: {position_limit_tolerance_rad: 0.02}
-  joint7: {position_limit_tolerance_rad: 0.05}
+  # J7 仅允许反馈在行程两端各超出 5°，指令仍限于 0～2 rad。
+  joint7: {position_limit_tolerance_rad: 0.08726646259971647}
 

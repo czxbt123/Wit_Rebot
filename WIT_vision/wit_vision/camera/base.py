@@ -117,6 +117,12 @@ class CameraBackend(ABC):
     def stop(self) -> None:
         """Stop streams and release the device."""
 
+    @property
+    def serial_number(self) -> str | None:
+        """Return the opened device serial when the backend exposes one."""
+
+        return None
+
     def __enter__(self) -> "CameraBackend":
         self.start()
         return self

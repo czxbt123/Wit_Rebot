@@ -23,6 +23,8 @@ struct MotorBackendCapabilities
   bool vendor_parameter_access{false};
   bool temperature_feedback{true};
   bool posvel_torque_limit{false};
+  bool broadcast_zero{false};
+  bool hardware_info{false};
 };
 
 struct MotorFirmwareVersion

@@ -1,7 +1,7 @@
 schema_version: 1
 device:
   model: SV1301S_U3
-  serial_number: AY0PC011713
+  serial_number: EXAMPLE-GEMINIPROPLUS
   depth_pid: 0x0614
   firmware: RD3018
 

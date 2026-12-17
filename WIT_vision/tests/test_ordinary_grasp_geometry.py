@@ -18,6 +18,8 @@ from wit_vision.grasping.ordinary_geometry import (  # noqa: E402
     estimate_local_support_height,
     fingertip_tcp_from_pinch,
     lift_tcp_for_front_mesh_clearance,
+    local_target_section,
+    local_target_section_from_pixels,
     lower_tcp_to_front_mesh_clearance,
     oblique_leading_edge_lowering,
     robust_target_height_band,
@@ -97,6 +99,68 @@ def test_target_height_uses_segmented_object_not_pedestal() -> None:
     assert band.top_m == pytest.approx(0.052, abs=0.002)
     assert band.span_m == pytest.approx(0.022, abs=0.003)
     assert target_pinch_height(band, 0.5) == pytest.approx(0.041, abs=0.002)
+
+
+def test_local_target_section_ignores_higher_curved_object_ends() -> None:
+    rng = np.random.default_rng(41)
+    local = np.column_stack(
+        (
+            rng.normal(0.0, 0.002, 500),
+            rng.normal(0.0, 0.002, 500),
+            rng.normal(0.0225, 0.0005, 500),
+        )
+    )
+    raised_ends = np.column_stack(
+        (
+            rng.choice((-1.0, 1.0), 1200) * rng.uniform(0.025, 0.050, 1200),
+            rng.normal(0.0, 0.004, 1200),
+            rng.normal(0.0280, 0.0007, 1200),
+        )
+    )
+
+    section = local_target_section(
+        np.vstack((local, raised_ends)),
+        np.array([0.0, 0.0, 1.0]),
+        0.0,
+        np.array([0.0, 0.0, 0.0225]),
+        initial_radius_m=0.005,
+        maximum_radius_m=0.015,
+        minimum_points=40,
+    )
+
+    assert section.top_m == pytest.approx(0.0233, abs=0.001)
+    assert section.radius_m == pytest.approx(0.005)
+    assert section.point_count >= 40
+
+
+def test_local_target_pixel_section_matches_reviewed_grasp_point() -> None:
+    local = np.array(
+        [[0.0, 0.0, 0.022 + 0.0001 * index] for index in range(10)]
+    )
+    raised = np.array(
+        [[0.03, 0.0, 0.030 + 0.0001 * index] for index in range(20)]
+    )
+    cloud = np.vstack((local, raised))
+    pixels = np.vstack(
+        (
+            np.column_stack((np.linspace(99.0, 101.0, 10), np.full(10, 50.0))),
+            np.column_stack((np.linspace(130.0, 150.0, 20), np.full(20, 50.0))),
+        )
+    )
+
+    section = local_target_section_from_pixels(
+        cloud,
+        pixels,
+        np.array([100.0, 50.0]),
+        np.array([0.0, 0.0, 1.0]),
+        0.0,
+        initial_radius_px=2.0,
+        maximum_radius_px=10.0,
+        minimum_points=8,
+    )
+
+    assert section.top_m == pytest.approx(0.022855, abs=0.0002)
+    assert section.radius_px == pytest.approx(2.0)
 
 
 @pytest.mark.parametrize(

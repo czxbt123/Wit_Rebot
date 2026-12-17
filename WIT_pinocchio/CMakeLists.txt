@@ -39,7 +39,10 @@ target_include_directories(wit_pinocchio
     $<INSTALL_INTERFACE:include>
 )
 target_compile_features(wit_pinocchio PUBLIC cxx_std_17)
-target_compile_options(wit_pinocchio PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(wit_pinocchio PRIVATE
+  $<$<CXX_COMPILER_ID:MSVC>:/W4>
+  $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>
+)
 target_compile_definitions(wit_pinocchio PUBLIC WIT_WITH_PINOCCHIO=1)
 target_link_libraries(wit_pinocchio PUBLIC
   WIT::control
@@ -49,8 +52,13 @@ target_link_libraries(wit_pinocchio PUBLIC
 if(WIT_BUILD_TESTS)
   add_executable(wit_pinocchio_test tests/cpp/test_pinocchio_models.cpp)
   target_link_libraries(wit_pinocchio_test PRIVATE WIT::pinocchio)
+  target_compile_options(wit_pinocchio_test PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
   target_compile_definitions(wit_pinocchio_test PRIVATE
     WIT_TEST_URDF_PATH="${CMAKE_SOURCE_DIR}/WIT_description/urdf/Wit_Rebot_DM.urdf"
   )
   add_test(NAME wit_pinocchio_test COMMAND wit_pinocchio_test)
+  add_test(NAME wit_pinocchio_ht_test COMMAND wit_pinocchio_test
+    "${CMAKE_SOURCE_DIR}/WIT_description/urdf/Wit_Rebot_HT.urdf")
 endif()

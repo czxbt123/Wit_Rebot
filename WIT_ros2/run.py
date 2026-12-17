@@ -72,6 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="WIT ROS2统一入口；机器人型号自动读取 configs/active.yaml"
     )
+    parser.add_argument("--drawing", "--heart", dest="drawing", action="store_true", help="HT runtime 使用绘图独立关节限速")
     parser.add_argument(
         "command",
         choices=("doctor", "list", "validate", "build", "test", "monitor", "record-tracking", "demo", *ENTRYPOINTS),
@@ -153,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.drawing and args.command != "runtime":
+        parser.error("--drawing 仅用于 runtime")
     if args.mode is not None and args.command != "gravity":
         parser.error("只有 gravity 命令可以指定重力模式")
     if args.csv_mode is not None and args.command != "gravity":
@@ -185,6 +188,15 @@ def main(argv: list[str] | None = None) -> int:
     cli_args = [
         "run", "--product", product_id, "--entrypoint", entrypoint,
     ]
+    if args.drawing:
+        if product_id != "wit_rebot_ht_v1":
+            parser.error("--drawing 仅支持 HT")
+        from WIT_commissioning.common.moveit_demo import drawing_settings
+        try:
+            speed = drawing_settings()["joint_velocity_rad_s"]
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            parser.error(f"绘图配置不可用，{error}")
+        cli_args.extend(["--launch-arg", f"velocity_limit:={speed}"])
     if args.command == "gravity":
         cli_args.extend(["--launch-arg", f"mode:={args.mode or 'menu'}"])
         if args.csv_mode is not None:

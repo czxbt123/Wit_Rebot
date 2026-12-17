@@ -23,8 +23,7 @@ selection:
   mask_erosion_px: 2
   mask_dilation_px: 0
 
-camera:
-  config: ../camera/geminiproplus/config/camera.yaml
+# By default use the camera and calibration in Wit_Rebot_HT_accessories.yaml.
 
 output:
   directory: records

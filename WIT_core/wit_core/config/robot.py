@@ -1,4 +1,4 @@
-"""Load the active DM robot product and calibration profiles."""
+"""Load the active robot product and calibration profiles."""
 
 from __future__ import annotations
 
@@ -12,8 +12,7 @@ from typing import Any
 import yaml
 
 
-PROTOCOL_NAME = "DM_native"
-TRANSPORT_NAME = "DM_USB2CAN_SERIAL"
+TRANSPORTS = {"DM_native": "DM_USB2CAN_SERIAL", "HIGH_TORQUE_native": "high_torque_sdk_serial"}
 
 
 def _profile_path(env_name: str, source: str, packaged: str) -> Path:
@@ -21,6 +20,10 @@ def _profile_path(env_name: str, source: str, packaged: str) -> Path:
     if override:
         return Path(override).expanduser().resolve()
     monorepo = Path(__file__).resolve().parents[3]
+    active = monorepo / "configs/active.yaml"
+    if active.is_file():
+        key = {"WIT_ROBOT_PROFILE": "robot_profile", "WIT_CALIBRATION_PROFILE": "calibration"}[env_name]
+        return (monorepo / yaml.safe_load(active.read_text(encoding="utf-8"))[key]).resolve(strict=True)
     candidate = monorepo / source
     if candidate.is_file():
         return candidate
@@ -43,13 +46,17 @@ def _default_calibration_path() -> Path:
     )
 
 
-@lru_cache(maxsize=4)
 def load_calibration_profile(
     path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     profile_path = (
         Path(path).expanduser().resolve() if path else _default_calibration_path()
     )
+    return _load_calibration(profile_path, profile_path.stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=4)
+def _load_calibration(profile_path, revision):
     profile = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
     if not isinstance(profile, dict) or not isinstance(profile.get("joints"), dict):
         raise ValueError("calibration profile must contain a joints mapping")
@@ -63,14 +70,18 @@ def load_calibration_profile(
     return profile
 
 
-@lru_cache(maxsize=4)
 def load_robot_profile(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
     profile_path = Path(path).expanduser().resolve() if path else _default_profile_path()
+    return _load_robot(profile_path, profile_path.stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=4)
+def _load_robot(profile_path, revision):
     profile = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
     if not isinstance(profile, dict):
         raise ValueError("robot profile must be a YAML mapping")
-    if profile.get("protocol") != PROTOCOL_NAME:
-        raise ValueError(f"protocol must be {PROTOCOL_NAME!r}")
+    if profile.get("protocol") not in TRANSPORTS:
+        raise ValueError("unsupported robot protocol")
     description = profile.get("description")
     if not isinstance(description, dict) or not description.get("urdf"):
         raise ValueError("robot profile must define description.urdf")
@@ -113,11 +124,19 @@ def joint_config(motor_id: int) -> dict[str, Any]:
     result = deepcopy(item)
     result["model"] = result["motor_model"]
     result["protocol"] = profile["protocol"]
-    result["transport"] = TRANSPORT_NAME
+    result["transport"] = TRANSPORTS[profile["protocol"]]
     result["sdk_model"] = result.get("compatibility_profile", "")
-    calibration = load_calibration_profile()["joints"].get(result["joint_name"])
+    instance = load_calibration_profile()
+    if instance["profile"] != profile["robot_model"]:
+        raise ValueError("calibration and product do not match")
+    calibration = instance["joints"].get(result["joint_name"])
     if not isinstance(calibration, dict):
         raise ValueError(f"calibration for {result['joint_name']} is invalid")
     result["direction"] = int(calibration["direction"])
     result["zero_offset"] = float(calibration["zero_offset_rad"])
     return result
+
+
+# Legacy import constants describe the product selected at process start.
+PROTOCOL_NAME = load_robot_profile()["protocol"]
+TRANSPORT_NAME = TRANSPORTS[PROTOCOL_NAME]

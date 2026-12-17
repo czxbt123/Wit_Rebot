@@ -1,0 +1,54 @@
+# WIT reBot 修改记录
+
+## 2026-12-17 · HT Demo 12、13 绘图和安装依赖
+
+绘图共用二维几何和运行端检查。新环境编译需要 Eigen、FreeType、libxml2 和 JsonCpp，
+已补入 ROS 2 安装流程。用 `./Wit_Rebot_setup.sh ros2 --dry-run` 核对依赖清单。
+已在现有环境构建和测试，未做全新系统安装。见[绘图说明](WIT_ros2/docs/EXAMPLES_ZH.md)
+和[仿真测量记录](WIT_commissioning/CHANGELOG.md)。
+
+## 2026-12-17 · HT 夹爪反馈容差
+
+J7 的旧容差 0.05 rad 会拒绝越过端点约 2.86° 到 5° 的反馈。仅将 HT safety.yaml 的
+joint7 反馈容差改为 5°，指令仍为 0～2 rad。运行 `cmake --build build/wit-rebot-ht-check --parallel 2`
+和 `ctest --test-dir build/wit-rebot-ht-check --output-on-failure`，11 项通过。
+另用离线输入验证两端越界 5° 时反馈截到端点，再多 0.000001 rad 则拒绝。未驱动实机。
+
+## 2026-12-17 · HT J4 限位
+
+HT 的 J4 原限位 ±1.6 rad 与指定行程不符。产品配置改为 −120°～+90°，同步模型和 LeRobot。运行 `cmake --build build/wit-rebot-ht-check --parallel 2` 和 `ctest --test-dir build/wit-rebot-ht-check --output-on-failure`，11 项通过。用 `build/wit-rebot-ht-check/WIT_runtime/witd --fk-preview --joints 0,0,0,-2.095,0,0` 复核，两个边界均通过，−2.095 和 1.571 rad 均被拒绝。未做实机验证。
+
+## 2026-12-17 · Web 普通连接与新机安装
+
+- 新用户只运行旧 Web 安装脚本时会缺少普通连接依赖的 `witd`。Web 和根目录入口现在
+  共用 `tools/setup.py`，默认先按活动部署构建并检查 runtime。使用已有网关或只看界面
+  可加 `--web-only`。Web 应用和绘图依赖保留在独立环境。
+- 旧启动脚本写死了上位机版本，更新后可能复用旧服务。启动时改为从当前应用读取
+  版本并核对前端构建指纹、协议和网页模式。仅网页模式不自动启动 `witd`。自检加载实际应用并检查
+  首页引用的脚本和样式是否存在。
+- Windows 首次下载使用[高擎 SDK 固定版本](https://github.com/HighTorque-Robotics/Panthera-HT_SDK/blob/24014d2c38b1ed7f96ae7b48da449602dd9f743a/panthera_cpp/motor_cpp/CMakeLists.txt)，
+  保留已有 SDK 工作目录。产品和控制器从活动配置读取，部署采用 HT Windows 配置。
+  PowerShell 启动脚本只检查可执行文件，点击普通连接时才由 Web 请求启动硬件网关。
+- 快速入门区分 Web 普通连接和 ROS 2 联调，统一仓库目录大小写、安装入口和项目
+  Python 路径。只适用于包含根目录安装脚本的完整源码版本。
+- 在仓库根目录执行 `./Wit_Rebot_setup.sh --dry-run web` 查看计划，
+  `./WIT_web/Wit_Rebot_setup_ubuntu.sh --web-only --check` 检查 Web，
+  `./Wit_Rebot_setup.sh --check web` 同时检查本机 runtime。
+  离线回归见 `WIT_runtime/tests/python/test_active_setup.py`，覆盖依赖选择、入口、
+  构建资源缺失和旧版本拒绝。未在空白系统安装，未验证 Windows 和实机。
+
+## 2026-12-16 · HT 教程准备
+
+- 统一构建、安装和检查入口。新安装请从 [README](README.md) 选择应用。
+- 14、16、17、18 复用 [WIT_tasks](WIT_tasks/README.md)，支持历史记录复算、MoveIt 和本机模拟器路由。
+- 统一仿真附件选择，保留静态示例和上游来源。各模块的原因、改动与回归方法见各自的 CHANGELOG。
+- 以同一份 D405 的 17 号记录测量无界面规划子进程。修改前单次为 9.36 秒、924280 KiB，
+  修改后为 4.23 秒、510360 KiB。剔除生成时间后计划一致。未计入相机、模型推理、等待操作员与电机动作。
+- 本机改动前快照为 `802d814`，本地标签为 `backup/pre-consolidation-20261216`。
+  如需独立对照，可在仓库根目录执行以下命令。不会切换当前工作区。
+
+```bash
+git worktree add --detach ../WIT_rebot_before backup/pre-consolidation-20261216
+```
+
+Git 不包含各机器的虚拟环境、模型权重、现场记录或硬件零位。切回旧版后仍需按该版本的配置重新编译。

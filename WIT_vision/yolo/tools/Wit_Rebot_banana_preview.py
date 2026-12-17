@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""14 号 Demo 的相机窗口。只采集 RGB-D，电机由调用方管理。"""
+"""香蕉 Demo 的实时预览。确认后只显示视频，电机由调用方管理。"""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import re
 import select
-import subprocess
 import sys
 import time
 
@@ -16,9 +14,20 @@ import yaml
 
 VISION = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(VISION / "graspnet/tools"))
-from Wit_Rebot_infer import load_factory, resolve, scale_intrinsics, target_detector
-from camera import GeminiProPlusCamera
+sys.path.insert(0, str(VISION / "yolo"))
+from Wit_Rebot_infer import (
+    load_factory,
+    scale_intrinsics,
+    selected_camera_paths,
+    target_detector,
+)
+from wit_vision.camera import open_camera
+from wit_vision.preview_layout import screen_at, split_view
 from wit_yolo.runtime import banana_grasp_pixel
+
+
+STARTUP_FRAME_TIMEOUT_S = 30.0
+RUNTIME_FRAME_TIMEOUT_S = 8.0
 
 
 def save_frame(
@@ -93,16 +102,7 @@ def draw_label(image, text, point):
 def fullscreen_size(window):
     # Qt HighGUI can center a native-size image even inside a fullscreen window.
     x, y, w, h = cv2.getWindowImageRect(window)
-    try:
-        monitors = subprocess.check_output(["xrandr", "--listactivemonitors"], text=True,
-                                          stderr=subprocess.DEVNULL, timeout=1)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    for width, height, left, top in re.findall(r"(\d+)/\d+x(\d+)/\d+([+-]\d+)([+-]\d+)", monitors):
-        width, height, left, top = map(int, (width, height, left, top))
-        if left <= x + w // 2 < left + width and top <= y + h // 2 < top + height:
-            return width, height
-    return None
+    return screen_at(x + w // 2, y + h // 2)
 
 
 def poll_terminal_action(stream=None):
@@ -139,8 +139,9 @@ def main():
     )
     args = parser.parse_args()
     cfg = yaml.safe_load((VISION / "graspnet/config/graspnet.yaml").read_text())
-    factory, size, transform = load_factory(resolve(cfg["camera"]["factory_rgbd"]))
-    window = "Gemini Pro Plus | Banana"
+    camera_config, factory_path, _ = selected_camera_paths(cfg)
+    factory, size, transform = load_factory(factory_path)
+    window = "WIT RGB-D | Banana"
     directory = args.directory
     confirmed = False
     waiting_for_frame = time.monotonic()
@@ -154,17 +155,32 @@ def main():
     chosen_destination = None
     terminal_confirmation_requested = False
     terminal_input_open = True
-    source = GeminiProPlusCamera(resolve(cfg["camera"]["config"]))
-    source.settings["color_controls"]["exposure"] = cfg["banana_demo"]["color_exposure"]
+    source = open_camera(camera_config)
+    exposure_override = cfg["banana_demo"].get("color_exposure")
+    if exposure_override is not None:
+        controls = source.settings.setdefault("color_controls", {})
+        if source.settings.get("backend") == "realsense_d405":
+            controls["exposure_us"] = int(exposure_override)
+        else:
+            controls["exposure"] = int(exposure_override)
     camera_ready = False
-    last_web_preview = 0.0
     observation_at = None
     with source as camera, ThreadPoolExecutor(1) as pool:
-        serial = camera.pipeline.get_device().get_device_info().get_serial_number()
+        # Model loading can briefly hold the Python runtime on its first CUDA
+        # initialization.  Start the camera deadline only after the pipeline
+        # is open, and give startup a separate allowance from runtime stalls.
+        waiting_for_frame = time.monotonic()
+        serial = camera.serial_number
         if serial != args.serial:
             raise ValueError(f"相机序列号 {serial} 与手眼标定不符")
         cv2.namedWindow(window, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_NORMAL)
-        cv2.resizeWindow(window, 1280, 720)
+        layout = split_view(right=False)
+        if layout:
+            left, top, width, height = layout
+            cv2.resizeWindow(window, width, height)
+            cv2.moveWindow(window, left, top)
+        else:
+            cv2.resizeWindow(window, 1280, 720)
         opts = argparse.Namespace(yolo_classes=None, target_class="banana", yolo_device="auto")
         loading = pool.submit(target_detector, opts, cfg)
         pending = None
@@ -176,28 +192,16 @@ def main():
             observation_ready = (directory / "observation.ready").exists()
             frame = camera.read(200)
             color_valid = frame is not None and frame.color_bgr is not None
-            depth_ready = color_valid and frame.depth_mm is not None
-            valid = color_valid and depth_ready
+            valid = color_valid and frame.depth_mm is not None
             if color_valid:
                 live = frame.color_bgr.copy()
-                if not depth_ready:
-                    draw_label(
-                        live,
-                        (
-                            "Depth unavailable - confirmed path continues"
-                            if confirmed
-                            else "Depth unavailable - waiting, grasp disabled"
-                        ),
-                        (20, 88),
-                    )
-                    cv2.imshow(window, live)
-                    if not confirmed and time.monotonic() - waiting_for_frame > 8:
-                        raise RuntimeError(
-                            "深度连续 8 秒无有效数据；请检查激光/LDP和相机连接"
-                        )
-                else:
+                if valid or confirmed:
                     waiting_for_frame = time.monotonic()
-            if valid:
+                else:
+                    draw_label(live, "Depth unavailable - waiting, grasp disabled", (20, 88))
+                    cv2.imshow(window, live)
+            # After publication only the live RGB stream matters.
+            if valid or (confirmed and color_valid):
                 if observation_at is None and observation_ready:
                     observation_at = waiting_for_frame
                 # Draw on a display copy; confirmation saves the unmarked RGB-D pair.
@@ -248,7 +252,7 @@ def main():
                 if selectable:
                     cv2.drawMarker(live, marker, (0, 0, 255), cv2.MARKER_CROSS, 32, 3)
                 if confirmed:
-                    label = "Confirmed | Ctrl+C in terminal to stop"
+                    label = "Live only | Q: close view | Stop: terminal Ctrl+C"
                 elif observation_at is None:
                     label = "Preparing observation pose | Esc: cancel"
                 else:
@@ -278,26 +282,28 @@ def main():
                     rates += f"   YOLO {yolo_rate} Hz ({loading.result().device})"
                 draw_label(live, rates, (20, 44))
                 draw_label(live, label + " | F: fullscreen", (20, live.shape[0] - 24))
-                # Motion Studio streams this annotated frame while the Demo
-                # owns the camera. Replace atomically so its MJPEG reader never
-                # observes a partially written JPEG.
-                if now - last_web_preview >= 0.10:
-                    encoded_ok, encoded = cv2.imencode(
-                        ".jpg", live, [cv2.IMWRITE_JPEG_QUALITY, 88]
-                    )
-                    if encoded_ok:
-                        temporary = directory / "preview.jpg.tmp"
-                        temporary.write_bytes(encoded.tobytes())
-                        temporary.replace(directory / "preview.jpg")
-                        last_web_preview = now
                 if fullscreen and screen:
                     height, width = live.shape[:2]
                     scale = min(screen[0] / width, screen[1] / height)
                     if scale != 1:
                         live = cv2.resize(live, (round(width * scale), round(height * scale)))
                 cv2.imshow(window, live)
-            elif not confirmed and time.monotonic() - waiting_for_frame > 8:
-                raise RuntimeError("相机连续 8 秒没有返回完整 RGB-D 帧")
+            elif confirmed:
+                # Never leave a stale image labelled "Live" on the screen.
+                if time.monotonic() - waiting_for_frame > 0.5:
+                    live.fill(0)
+                    draw_label(live, "Waiting for RGB - terminal Ctrl+C to stop", (20, 60))
+                    cv2.imshow(window, live)
+            else:
+                timeout_s = (
+                    RUNTIME_FRAME_TIMEOUT_S
+                    if camera_ready
+                    else STARTUP_FRAME_TIMEOUT_S
+                )
+                if time.monotonic() - waiting_for_frame > timeout_s:
+                    raise RuntimeError(
+                        f"相机连续 {timeout_s:g} 秒没有返回完整 RGB-D 帧"
+                    )
             key = cv2.waitKey(1) & 0xff
             if key in (27, ord("q")) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                 return 0
@@ -319,7 +325,7 @@ def main():
                 fullscreen = not fullscreen
                 cv2.setWindowProperty(window, cv2.WND_PROP_FULLSCREEN,
                                       cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL)
-            if valid and (
+            if not confirmed and valid and (
                 key in (10, 13)
                 or args.auto_confirm
                 or terminal_confirmation_requested
@@ -334,6 +340,11 @@ def main():
                     chosen_destination,
                 )
                 confirmed = True
+                # No more detection requests or terminal reads during motion.
+                # Drop the last YOLO inputs and outputs, including any mask.
+                loading = detector = pending = processing = None
+                chosen_frame = chosen_target = chosen_destination = None
+                selected_target = selected_destination = None
                 terminal_confirmation_requested = False
     return 0
 

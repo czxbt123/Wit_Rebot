@@ -1,15 +1,18 @@
-# 本文件只保存产品配件事实，不保存某台机械臂的安装状态。
-# 实机选择位于 configs/instances/Wit_Rebot_HT_local.yaml。
-# 独立展开 xacro 时使用下面的无附件显示默认值；正式启动器会传入实例选择。
-display_defaults:
-  camera: {enabled: false, model: gemini_pro_plus}
-  finger_rings: {enabled: false}
-  handle: {enabled: false}
+# HT 相机的唯一选择入口：视觉预览、抓取、手眼标定、模型和动力学负载
+# 都读取这里的 enabled/model。0 拆除，1 安装；修改后重新启动相关程序。
+camera:
+  enabled: 1
+  model: realsense_d405  # gemini_pro_plus、realsense_d405 或 gemini_305
+finger_rings:
+  enabled: 0  # 1 同时安装左右两只，共 25.5 g
+handle:
+  enabled: 0  # 1 安装腕部下方的长握把，60 g
 
 # 相机负载、网格和碰撞尺寸。
 camera_profiles:
   gemini_pro_plus:
     schema_version: 1
+    camera_directory: geminiproplus
     payload: wit_rebot_ht_gemini_pro_plus
     mass_source: measured
     center_of_mass_source: cad
@@ -28,11 +31,15 @@ camera_profiles:
       size_m: [0.0780028775334, 0.0685427635908, 0.0939555093646]
   realsense_d405:
     schema_version: 1
+    camera_directory: realsense_d405
     payload: wit_rebot_ht_realsense_d405
-    mass_source: manufacturer_reference
+    mass_source: measured
+    center_of_mass_source: cad
+    inertia_source: cad
     frame: camera_link
-    # HT Python SDK V1.1.0 D405 and bracket, expressed in WIT camera_link.
-    # The STL has the same rigid transform applied, relative to link6.
+    # D405 and bracket total mass measured on the installed assembly.
+    # Retain the existing dynamics estimates. The +1.63 mm mount correction
+    # is already baked into the three D405 meshes and the box below.
     mass_kg: 0.08
     center_of_mass_m: [-0.019527765782231, 0.00030792788744445, -0.038386615442118]
     inertia_kg_m2:
@@ -43,8 +50,30 @@ camera_profiles:
     visual_black_mesh: Wit_Rebot_HT/accessories/realsense_d405_black.stl
     visual_silver_mesh: Wit_Rebot_HT/accessories/realsense_d405_silver.stl
     collision_box:
-      center_m: [-0.029780092649162, 0.00035446137189865, -0.046827758604195]
-      size_m: [0.083079809322953, 0.064999997615814, 0.090964490664192]
+      center_m: [-0.02815009234473, 0.00035446137189865, -0.046827758604195]
+      size_m: [0.08307980839163, 0.064999997615814, 0.090964490664192]
+  gemini_305:
+    schema_version: 1
+    camera_directory: gemini305
+    payload: wit_rebot_ht_orbbec_gemini_305
+    mass_source: measured
+    center_of_mass_source: installation_estimate
+    inertia_source: conservative_box_estimate
+    frame: camera_link
+    # Installed camera and bracket total mass supplied as 100 g. The exact
+    # bracket CAD is not available yet, so the mass is placed at camera_link
+    # and the inertia remains a conservative compact-camera estimate.
+    mass_kg: 0.10
+    center_of_mass_m: [0.0, 0.0, 0.0]
+    inertia_kg_m2:
+      - [5.0e-05, 0.0, 0.0]
+      - [0.0, 5.0e-05, 0.0]
+      - [0.0, 0.0, 5.0e-05]
+    # Keep the original placeholder independent of the D405 mounting offset.
+    mesh: Wit_Rebot_HT/accessories/gemini_305_placeholder.stl
+    collision_box:
+      center_m: [0.0, 0.0, 0.0]
+      size_m: [0.10, 0.08, 0.06]
 
 # 指环和握把的参数使用各自父连杆的局部坐标。
 parts:

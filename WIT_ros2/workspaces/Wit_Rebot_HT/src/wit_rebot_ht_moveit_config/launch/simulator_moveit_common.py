@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import os
+import sys
 from pathlib import Path
 
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
@@ -111,10 +112,12 @@ def _launch_setup(context, *, backend: str, shadow: bool):
     # RPC timeout while still bounding a failed shutdown.
     shutdown_grace = 50.0
 
-    witd = root / "build/wit-rebot-ht-check/WIT_runtime/witd"
+    sys.path.insert(0, str(root))
+    from WIT_commissioning.common.witd_launcher import deployment_executable
+    witd = deployment_executable("WIT_REBOT_HT_V1")
     if not witd.is_file():
         raise FileNotFoundError(
-            f"witd does not exist: {witd}; build build/wit-rebot-ht-check first"
+            f"witd does not exist: {witd}; run ./Wit_Rebot_setup.sh runtime first"
         )
     waiter = (
         Path(get_package_prefix("wit_runtime_ros2_control"))
@@ -189,6 +192,7 @@ def _launch_setup(context, *, backend: str, shadow: bool):
         ),
         launch_arguments={
             "use_rviz": LaunchConfiguration("use_rviz"),
+            "runtime_backend": "hardware" if shadow else backend,
             "runtime_port": str(runtime_port),
             "runtime_wait_timeout": str(startup_timeout),
             "controller_config": "runtime_ros2_controllers_gazebo.yaml",

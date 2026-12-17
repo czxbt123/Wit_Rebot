@@ -2,6 +2,7 @@
 """Validate a saved hand-eye result against the static-board constraint."""
 
 import argparse
+import os
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +12,7 @@ from wit_vision.calibration.dataset import load_manifest
 from wit_vision.calibration.hand_eye import HandEyeSample, evaluate_solution
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("WIT_CAMERA_ROOT", Path(__file__).resolve().parents[1]))
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 
 

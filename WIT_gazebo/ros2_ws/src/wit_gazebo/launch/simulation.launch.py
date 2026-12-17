@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
@@ -185,7 +186,9 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration("start_witd")),
     )
     repository_root = _repository_root()
-    default_witd = repository_root / "build/wit-rebot-ht-check/WIT_runtime/witd"
+    sys.path.insert(0, str(repository_root))
+    from WIT_commissioning.common.witd_launcher import deployment_executable
+    default_witd = deployment_executable("WIT_REBOT_HT_V1")
     monitor = Node(
         package="wit_runtime_ros2_control",
         executable="simulator_state_publisher",

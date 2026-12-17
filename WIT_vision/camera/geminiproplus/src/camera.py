@@ -248,6 +248,14 @@ class GeminiProPlusCamera(CameraBackend):
             raise RuntimeError("Camera is not started")
         return self.pipeline.get_camera_param()
 
+    @property
+    def serial_number(self) -> str | None:
+        if not self._started or self.pipeline is None:
+            return None
+        return str(
+            self.pipeline.get_device().get_device_info().get_serial_number()
+        )
+
     @staticmethod
     def _intrinsics(value: Any, distortion: Any) -> CameraIntrinsics | None:
         if int(value.width) <= 0 or int(value.height) <= 0 or value.fx <= 0 or value.fy <= 0:

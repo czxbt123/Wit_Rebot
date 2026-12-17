@@ -1,0 +1,16 @@
+schema_version: 1
+deployment: wit_rebot_ht_windows
+runtime:
+  # Windows keeps the same WIT_RPC/1 hardware-owner boundary as Ubuntu.
+  # The official HighTorque Windows SDK discovers the communication board by
+  # USB VID/PID and interface number; COM port numbers are not assumed.
+  executable: build/wit-rebot-ht-windows/bin/witd.exe
+  transport:
+    type: high_torque_sdk_serial
+    vendor_config: configs/vendors/high_torque/Wit_Rebot_HT_follower_sdk.yaml
+  device: auto
+  baud: 4000000
+  control_rate_hz: 200
+  feedback_timeout_ms: 30
+  commissioning_rate_hz: 25
+  log_root: logs/witd/wit_rebot_ht_windows

@@ -1,5 +1,9 @@
 # WIT ROS2
 
+HT 的[画爱心、写字和画 SVG 标志](docs/EXAMPLES_ZH.md)默认仅预演。更新后请重新构建公共桥接和 HT 工作区，重启 MoveIt 后再使用 `--sim` 或 `--real`。
+
+从仓库根目录运行 `./Wit_Rebot_setup.sh ros2`，可加 `--check` 仅检查环境。参见[修改记录](CHANGELOG.md)。
+
 本目录管理同一套 **WIT reBot 机械臂平台** 的 ROS 2 适配。`Wit_Rebot_DM` 与
 `Wit_Rebot_HT` 只区分产品配置和 runtime 后端；ROS 2 不加载厂商 SDK、不打开
 串口/CAN，真机统一由 `WIT_runtime/witd` 拥有。
@@ -11,11 +15,10 @@
 | `wit_rebot_ht_v1` | Wit_Rebot_HT | 高擎电机 | `workspaces/Wit_Rebot_HT/` | 3 |
 | `dm_rebot_v1` | ReBot机械臂 | 达妙电机 | `workspaces/Wit_Rebot_DM/` | 3 |
 
-公共工作区包含四个薄适配包：
+公共工作区默认构建三个适配包。
 
 - `wit_description_ros`：从顶层`WIT_description`安装唯一模型资产；
 - `wit_moveit_humble_compat`：隔离Humble `move_group`的已知退出析构缺陷；
-- `wit_pinocchio_moveit_plugin`：把MoveIt运动学接口转给顶层唯一的`WIT_pinocchio`实现；
 - `wit_runtime_ros2_control`：把`ros2_control`位置接口适配到本机`WIT_RPC/1`。
 
 ## 统一命令
@@ -98,19 +101,25 @@ python WIT_ros2/run.py mit
 python WIT_ros2/run.py posvel
 ```
 
-这些真机任务与`runtime` MoveIt入口互斥：启动重力补偿或MIT前，先关闭
-`witd --serve`、`ros2_control_node`和旧的真机控制终端。退出时仍执行现有
-安全回零策略；不要在机械臂悬空运动过程中直接杀死`witd`。
+这些真机任务与 `runtime` MoveIt 入口互斥。切换前，先在原会话完成回零，确认机械臂有可靠支撑且已失能，
+再退出原控制终端和服务。若绘图中断，先按[绘图中断处理](docs/EXAMPLES_ZH.md#ht-drawing-recovery)核对状态。
 
-运动学有两个调用入口，但只有一份算法实现：
+## 运动学求解器
 
-- commissioning/MIT/重力动力学直接调用顶层`WIT_pinocchio`模型；
-- MoveIt规划经公共的`wit_pinocchio_moveit_plugin`薄适配层调用同一模型，MoveIt只负责碰撞检查与规划。
+HT 和 DM 的 MoveIt `arm` 组都使用官方 `moveit_kinematics` 包中的 KDL 插件。
+两套配置均对 `base_link` 到 `tcp_link` 的位置和姿态求解，默认搜索超时为 0.05 秒。
+原生控制台、重力补偿和视觉抓取预检继续使用 Pinocchio。相同末端位姿可能对应不同关节解。
 
-两条入口共用同一URDF、`tcp_link`、Pinocchio IK算法和默认求解参数；调用方传入的种子或
-MoveIt碰撞约束不同时，同一末端目标仍可能得到不同但都有效的关节解。
+升级后运行 `python WIT_ros2/run.py build`，再重新启动 MoveIt。启动后在已加载 ROS 环境的终端执行
+`ros2 param get /move_group robot_description_kinematics.arm.kinematics_solver`，
+应返回 `kdl_kinematics_plugin/KDLKinematicsPlugin`。
 
-连接真机时先单独启动 `witd --serve`，再运行 `runtime` 入口。正常退出由 ROS2 请求受控回零。命令超时或 RPC 意外断开时，电机反馈有效的整机 POS_VEL 会话进入 `protective_hold`，保持使能并等待显式回零或失能指令。
+## HT 实机退出
+
+先启动 `witd --serve`，再运行 `runtime`。Demo 12、13 正常执行时会规划回零，核验六轴反馈后才停用硬件。
+**Ctrl+C 不保证回零，手动停用硬件会直接失能。** 若绘图中断后组件仍为 `active`，保留原服务，不要重启或接管。
+命令超时或控制连接断开时，整机 POS_VEL 会话仅在反馈等条件满足时才可能进入 `protective_hold`。
+请按[原会话恢复流程](docs/EXAMPLES_ZH.md#ht-drawing-recovery)操作。
 
 详细说明：
 

@@ -1,12 +1,12 @@
 # YOLOE 目标分割
 
-本模块使用 `yoloe-26l-seg.pt` 对 Gemini Pro Plus 彩色图像做开放词汇检测和
+本模块使用 `yoloe-26l-seg.pt` 对[当前相机](../README.md#独立视觉入口)的彩色图像做开放词汇检测和
 实例分割。它与 GraspNet 共用 `WIT_vision/graspnet/env`，不会重复安装 PyTorch
 和 CUDA，也不直接访问机械臂控制接口。
 
 ```text
 yolo/
-├── config/yoloe.yaml       # 模型、提示词、阈值和相机配置
+├── config/yoloe.yaml       # 模型、提示词和阈值
 ├── models/                 # YOLOE与MobileCLIP权重，不提交Git
 ├── records/                # 标注图与检测JSON，不提交Git
 ├── tools/Wit_Rebot_detect.py         # 图片/相机单帧检测
@@ -30,8 +30,7 @@ cd "$(git rev-parse --show-toplevel)/WIT_vision/yolo"
 
 窗口按键：
 
-- `G`：冻结当前 RGB-D 帧，在后台运行一次 GraspNet；窗口会持续显示耗时，不会因
-  模型加载和碰撞过滤阻塞桌面事件。
+- `G` 锁定当前 RGB-D 帧并在后台运行一次 GraspNet。窗口继续刷新实时画面和耗时，保存的结果对应按键时的帧。
 - `V`：按需查看最近一次完成的 GraspNet 3D 候选；该窗口会等待手动关闭。
 - `M`：显示或隐藏彩色掩膜；只改变画面，后台抓取计算仍使用掩膜。
 - `S`：保存当前 YOLOE 画面。
@@ -52,9 +51,9 @@ cd "$(git rev-parse --show-toplevel)/WIT_vision/yolo"
 ./Wit_Rebot_run.sh tools/Wit_Rebot_observe_and_detect.py --target-class banana
 ```
 
-程序默认使用 MIT 和 `graspnet/config/graspnet.yaml` 中保存的
-`banana_demo.observation_joints_rad`。现有运动学控制台会检查
-关节限位、生成轨迹预览，并要求再次输入 `y` 才执行。到位后自动打开实时窗口；按
+程序默认使用 POS_VEL 和 `graspnet/config/graspnet.yaml` 中保存的
+`banana_demo.observation_joints_rad`，可用 `--control-mode mit` 切换控制模式。
+按终端提示输入 `y` 确认前往观察位。到位后自动打开实时窗口。按
 `G` 等待候选保存完成后，直接按 `Q`/`Esc` 即可进入 MeshCat 规划。关闭规划后按现有
 安全流程回零并失能。换用另一处工作区时，可通过 `--pose` 指向另一份
 经过实机验证且包含 `ready_joints_rad` 的姿态文件。

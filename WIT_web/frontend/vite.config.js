@@ -17,19 +17,19 @@ export default defineConfig({
     port: 3000,
     proxy: {
       '/api': {
-        target: 'http://localhost:5000',
+        target: 'http://127.0.0.1:8088',
         changeOrigin: true
       },
       '/arm_description': {
-        target: 'http://localhost:5000',
+        target: 'http://127.0.0.1:8088',
         changeOrigin: true
       },
       '/description': {
-        target: 'http://localhost:5000',
+        target: 'http://127.0.0.1:8088',
         changeOrigin: true
       },
-      '/socket.io': {
-        target: 'http://localhost:5000',
+      '/ws': {
+        target: 'http://127.0.0.1:8088',
         ws: true
       }
     }

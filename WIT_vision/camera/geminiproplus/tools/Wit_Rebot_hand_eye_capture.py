@@ -3,14 +3,13 @@
 
 import argparse
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import time
 
 import cv2
 import numpy as np
-from pyorbbecsdk import OBPropertyID
-
-from camera import GeminiProPlusCamera
+from wit_vision.camera import open_camera
 from wit_vision.calibration import (
     HandEyeAutoCaptureGate,
     detect_charuco,
@@ -22,7 +21,7 @@ from wit_vision.calibration.dataset import append_sample, load_manifest
 from wit_vision.calibration.robot_pose import WitdRobotPoseSource, stationary_pair
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("WIT_CAMERA_ROOT", Path(__file__).resolve().parents[1]))
 OUTPUT = ROOT / "records" / "calibration" / "hand_eye"
 MANIFEST = OUTPUT / "dataset.json"
 
@@ -34,6 +33,14 @@ def _requested_sample_count(trigger_path: Path | None, existing: int) -> int:
         return int(trigger_path.read_text(encoding="utf-8").strip())
     except (FileNotFoundError, OSError, ValueError):
         return existing
+
+
+def _signal_camera_ready(path: Path) -> None:
+    """Atomically tell the motion coordinator that the first frame is visible."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text("ready\n", encoding="utf-8")
+    temporary.replace(path)
 
 
 def _central_gray_mean(image: np.ndarray) -> float:
@@ -125,6 +132,14 @@ def main() -> int:
             "contains a requested sample count greater than the current count"
         ),
     )
+    parser.add_argument(
+        "--ready-file",
+        type=Path,
+        help=(
+            "write this file after the camera has delivered its first color "
+            "frame and the ChArUco window has been created"
+        ),
+    )
     parser.add_argument("--target-count", type=int, default=25)
     parser.add_argument("--settle-seconds", type=float, default=3.0)
     parser.add_argument("--verification-interval", type=float, default=0.5)
@@ -169,6 +184,12 @@ def main() -> int:
         if args.external_trigger_file is not None
         else None
     )
+    ready_path = (
+        args.ready_file.expanduser().resolve()
+        if args.ready_file is not None
+        else None
+    )
+    ready_signaled = False
     if args.single_shot:
         args.target_count = existing + 1
     mode = "AUTO" if args.auto else "MANUAL"
@@ -198,7 +219,7 @@ def main() -> int:
         )
 
     last_status_log_s = 0.0
-    with GeminiProPlusCamera(ROOT / "config" / "camera.yaml") as camera:
+    with open_camera(ROOT / "config" / "camera.yaml") as camera:
         tuning = camera.settings.get("brightness_tuning") or {}
         tuning_enabled = bool(tuning.get("enabled", False) and args.auto)
         target_gray = float(tuning.get("target_gray_mean", 105.0))
@@ -210,7 +231,15 @@ def main() -> int:
         )
         maximum_gain_step = max(1, int(tuning.get("maximum_gain_step", 5)))
         required_stable_frames = max(1, int(tuning.get("stable_frames", 12)))
-        device = camera.pipeline.get_device()
+        device = None
+        OBPropertyID = None
+        if tuning_enabled:
+            # The legacy Gemini tuning path uses Orbbec-specific properties.
+            # D405 keeps fixed controls in camera.yaml and never enters here.
+            from pyorbbecsdk import OBPropertyID as OrbbecPropertyID
+
+            OBPropertyID = OrbbecPropertyID
+            device = camera.pipeline.get_device()
         gain = int(
             (camera.settings.get("color_controls") or {}).get("gain", 0)
         )
@@ -252,6 +281,7 @@ def main() -> int:
                     )
                     next_gain = int(np.clip(gain + step, gain_min, gain_max))
                     if next_gain != gain:
+                        assert device is not None and OBPropertyID is not None
                         device.set_int_property(
                             OBPropertyID.OB_PROP_COLOR_GAIN_INT, next_gain
                         )
@@ -266,6 +296,7 @@ def main() -> int:
                     and bool(tuning.get("lock_white_balance", True))
                     and not white_balance_locked
                 ):
+                    assert device is not None and OBPropertyID is not None
                     white_balance = device.get_int_property(
                         OBPropertyID.OB_PROP_COLOR_WHITE_BALANCE_INT
                     )
@@ -347,6 +378,10 @@ def main() -> int:
             )
             cv2.imshow("Eye-in-Hand capture", preview)
             key = cv2.waitKey(1) & 0xFF
+            if ready_path is not None and not ready_signaled:
+                _signal_camera_ready(ready_path)
+                ready_signaled = True
+                print("Camera ready: first ChArUco preview frame is visible", flush=True)
             if key in (ord("q"), 27):
                 break
             automatic_capture = bool(

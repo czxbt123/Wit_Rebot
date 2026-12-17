@@ -2,13 +2,20 @@
 
 Run with Python, NumPy and OpenUSD (pxr). No Isaac application or GPU is needed.
 """
+import hashlib
 from pathlib import Path
+import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 import numpy as np
 from pxr import Gf, Usd, UsdGeom, UsdPhysics, Vt
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from WIT_description import simulation_model
+
 SCENE = ROOT / "WIT_mujoco/models/Wit_Rebot_HT/Wit_Rebot_HT.xml"
 MESHES = ROOT / "WIT_description/meshes/Wit_Rebot_HT/cad2"
 OUTPUT = ROOT / "WIT_isaac_sim/assets/Wit_Rebot_HT"
@@ -36,9 +43,9 @@ def set_mass(prim, inertial):
     mass.CreatePrincipalAxesAttr(Gf.Quatf(orientation))
 
 
-def build():
-    output = OUTPUT / "Wit_Rebot_HT.usda"
-    geometry_file = OUTPUT / "cad_meshes.usdc"
+def build(directory=OUTPUT):
+    output = directory / "Wit_Rebot_HT.usda"
+    geometry_file = directory / "cad_meshes.usdc"
     geom_stage = Usd.Stage.CreateNew(str(geometry_file))
     stage = Usd.Stage.CreateNew(str(output))
     UsdGeom.SetStageMetersPerUnit(stage, 1)
@@ -47,6 +54,7 @@ def build():
     stage.SetDefaultPrim(root)
     UsdPhysics.ArticulationRootAPI.Apply(root)
     scene = ET.parse(SCENE)
+    simulation_model.apply_ht_accessories(scene.getroot())
     assets = {m.get("name"): MESHES / m.attrib["file"] for m in scene.findall("asset/mesh")}
     joints = root.GetPath().AppendChild("Joints")
 
@@ -85,6 +93,7 @@ def build():
                     # Isaac's public coordinate denotes opening; MJCF starts open and closes.
                     world_at_closed = world + axis * upper
                     xform.GetOrderedXformOps()[0].Set(Gf.Vec3d(*world_at_closed))
+                    world = world_at_closed
                     offset = offset + axis * upper
                     axis = -axis
                     sign = -1 if jname == "L_finger_joint" else 1
@@ -128,6 +137,28 @@ def build():
     add_body(scene.find("worldbody/body[@name='base_link']"), None, np.zeros(3))
     geom_stage.GetRootLayer().Save()
     stage.GetRootLayer().Save()
+
+
+def active_asset():
+    """Publish geometry and articulation together, keeping the checked-in example intact."""
+    key = hashlib.sha256()
+    for path in (Path(__file__), Path(simulation_model.__file__), SCENE, simulation_model.ACCESSORIES):
+        key.update(path.read_bytes())
+    for path in sorted(MESHES.parent.rglob("*.stl")):
+        stat = path.stat()
+        key.update(f"{path.name}:{stat.st_size}:{stat.st_mtime_ns}".encode())
+    cache = ROOT / "build/isaac_ht" / key.hexdigest()
+    asset = cache / "Wit_Rebot_HT.usda"
+    if not asset.exists():
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache.parent) as temp:
+            build(Path(temp))
+            try:
+                Path(temp).rename(cache)
+            except OSError:
+                if not asset.exists():
+                    raise
+    return asset
 
 
 if __name__ == "__main__":

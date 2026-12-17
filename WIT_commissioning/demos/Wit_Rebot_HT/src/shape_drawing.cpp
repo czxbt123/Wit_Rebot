@@ -1,19 +1,27 @@
 #include "shape_drawing.hpp"
 
-#include <ft2build.h>
-#include FT_FREETYPE_H
-#include FT_OUTLINE_H
+#include "drawing/shapes.hpp"
+#include "drawing/canvas.hpp"
+#include "drawing/timing.hpp"
+#include "drawing_runtime.hpp"
+#include "drawing_arrival.hpp"
+#include "drawing_feedback.hpp"
 
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/pose.hpp>
 #include <moveit/move_group_interface/move_group_interface.h>
 #include <moveit/robot_state/robot_state.h>
+#include <moveit/robot_state/conversions.h>
+#include <moveit_msgs/msg/display_trajectory.hpp>
 #include <moveit_msgs/msg/robot_trajectory.hpp>
 #include <rclcpp/executors.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/color_rgba.hpp>
 #include <visualization_msgs/msg/marker.hpp>
+#include <optional>
+#include <termios.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -38,25 +46,6 @@ namespace wit_rebot_ht_shape_drawing
 namespace
 {
 
-using Point2 = std::pair<double, double>;
-using Stroke2 = std::vector<Point2>;
-using Shape2 = std::vector<Stroke2>;
-
-struct TextStrokeLabel
-{
-  char letter;
-  std::size_t stroke_number;
-};
-
-struct SolidCell
-{
-  std::array<Point2, 4> corners;
-  Point2 center;
-};
-
-using SolidText = std::vector<SolidCell>;
-
-constexpr int kMaximumStrokeMarkers = 128;
 constexpr int kTargetMarkerBaseId = 0;
 
 // CENTERLINE is the default robot-writing mode: every displayed LINE_STRIP is
@@ -65,971 +54,6 @@ constexpr int kTargetMarkerBaseId = 0;
 enum class TextDrawingMode {CENTERLINE, OUTLINE, SOLID};
 constexpr TextDrawingMode kTextDrawingMode = TextDrawingMode::CENTERLINE;
 constexpr char kDefaultFontPath[] = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
-
-struct DrawingFrame
-{
-  Eigen::Vector3d horizontal;
-  Eigen::Vector3d vertical;
-  Eigen::Vector3d lift;
-};
-
-class TcpPositionMonitor
-{
-public:
-  TcpPositionMonitor(
-    const rclcpp::Node::SharedPtr & node,
-    const moveit::core::RobotModelConstPtr & robot_model,
-    std::string end_effector_link,
-    const Eigen::Vector3d & tcp_offset)
-  : state_(robot_model), end_effector_link_(std::move(end_effector_link)),
-    tcp_offset_(tcp_offset)
-  {
-    state_.setToDefaultValues();
-    subscription_ = node->create_subscription<sensor_msgs::msg::JointState>(
-      "/joint_states", rclcpp::SensorDataQoS(),
-      [this](const sensor_msgs::msg::JointState::SharedPtr message) {
-        if (message->name.size() != message->position.size()) {
-          return;
-        }
-        std::lock_guard<std::mutex> lock(mutex_);
-        state_.setVariablePositions(message->name, message->position);
-        state_.update();
-        // The MoveIt end-effector link is located at the finger joint roots,
-        // not at the physical center between the jaws. Apply the same local
-        // TCP offset used when generating planning targets so progress follows
-        // the point that is actually drawing.
-        position_ =
-        state_.getGlobalLinkTransform(end_effector_link_) * tcp_offset_;
-        received_ = true;
-      });
-  }
-
-  bool position(Eigen::Vector3d & result) const
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!received_) {
-      return false;
-    }
-    result = position_;
-    return true;
-  }
-
-private:
-  mutable std::mutex mutex_;
-  moveit::core::RobotState state_;
-  std::string end_effector_link_;
-  Eigen::Vector3d tcp_offset_{Eigen::Vector3d::Zero()};
-  Eigen::Vector3d position_{Eigen::Vector3d::Zero()};
-  bool received_{false};
-  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr subscription_;
-};
-
-class PolylineProgress
-{
-public:
-  explicit PolylineProgress(const std::vector<geometry_msgs::msg::Pose> & waypoints)
-  {
-    points_.reserve(waypoints.size());
-    for (const auto & waypoint : waypoints) {
-      points_.emplace_back(
-        waypoint.position.x, waypoint.position.y, waypoint.position.z);
-    }
-    cumulative_length_.assign(points_.size(), 0.0);
-    segment_length_.reserve(points_.size() > 1 ? points_.size() - 1 : 0);
-    for (std::size_t index = 1; index < points_.size(); ++index) {
-      const double length = (points_[index] - points_[index - 1]).norm();
-      segment_length_.push_back(length);
-      cumulative_length_[index] = cumulative_length_[index - 1] + length;
-    }
-    total_length_ = cumulative_length_.empty() ? 0.0 : cumulative_length_.back();
-  }
-
-  double update(const Eigen::Vector3d & tcp_position)
-  {
-    if (points_.size() < 2 || total_length_ <= 1e-9) {
-      return 1.0;
-    }
-
-    // Restrict the closest-point search to a forward window. A heart is a
-    // closed curve, so a global search near its start could otherwise jump to
-    // the final segment and turn the whole outline blue immediately.
-    const std::size_t first_segment = cursor_ > 0 ? cursor_ - 1 : 0;
-    const std::size_t last_segment = std::min(
-      points_.size() - 2, cursor_ + static_cast<std::size_t>(12));
-    double best_distance = std::numeric_limits<double>::infinity();
-    double best_length = completed_length_;
-    std::size_t best_segment = cursor_;
-    for (std::size_t index = first_segment; index <= last_segment; ++index) {
-      const Eigen::Vector3d segment = points_[index + 1] - points_[index];
-      const double squared_length = segment.squaredNorm();
-      const double ratio = squared_length > 1e-12 ? std::clamp(
-        (tcp_position - points_[index]).dot(segment) / squared_length, 0.0, 1.0) : 0.0;
-      const Eigen::Vector3d projected = points_[index] + ratio * segment;
-      const double distance = (tcp_position - projected).squaredNorm();
-      const double candidate_length =
-        cumulative_length_[index] + ratio * segment_length_[index];
-      if (candidate_length + 1e-6 < completed_length_) {
-        continue;
-      }
-      if (distance < best_distance) {
-        best_distance = distance;
-        best_length = candidate_length;
-        best_segment = index;
-        projected_position_ = projected;
-        projected_segment_ = index;
-        projected_ratio_ = ratio;
-      }
-    }
-    completed_length_ = std::max(completed_length_, best_length);
-    cursor_ = std::max(cursor_, best_segment);
-    return std::clamp(completed_length_ / total_length_, 0.0, 1.0);
-  }
-
-  const Eigen::Vector3d & projectedPosition() const
-  {
-    return projected_position_;
-  }
-
-  std::size_t projectedSegment() const
-  {
-    return projected_segment_;
-  }
-
-  double projectedRatio() const
-  {
-    return projected_ratio_;
-  }
-
-private:
-  std::vector<Eigen::Vector3d> points_;
-  std::vector<double> cumulative_length_;
-  std::vector<double> segment_length_;
-  double total_length_{0.0};
-  double completed_length_{0.0};
-  std::size_t cursor_{0};
-  Eigen::Vector3d projected_position_{Eigen::Vector3d::Zero()};
-  std::size_t projected_segment_{0};
-  double projected_ratio_{0.0};
-};
-
-constexpr double kPi = 3.14159265358979323846;
-
-Shape2 heartShape(int point_count)
-{
-  Stroke2 raw;
-  raw.reserve(static_cast<std::size_t>(point_count + 1));
-  for (int index = 0; index <= point_count; ++index) {
-    const double t = 2.0 * kPi * static_cast<double>(index) / point_count;
-    const double x = 16.0 * std::pow(std::sin(t), 3);
-    const double y =
-      13.0 * std::cos(t) - 5.0 * std::cos(2.0 * t) -
-      2.0 * std::cos(3.0 * t) - std::cos(4.0 * t);
-    raw.emplace_back(x, y);
-  }
-
-  const auto [min_x, max_x] = std::minmax_element(
-    raw.begin(), raw.end(), [](const Point2 & lhs, const Point2 & rhs) {
-      return lhs.first < rhs.first;
-    });
-  const auto [min_y, max_y] = std::minmax_element(
-    raw.begin(), raw.end(), [](const Point2 & lhs, const Point2 & rhs) {
-      return lhs.second < rhs.second;
-    });
-  const double x_mid = (min_x->first + max_x->first) * 0.5;
-  const double y_mid = (min_y->second + max_y->second) * 0.5;
-  const double x_span = max_x->first - min_x->first;
-  const double y_span = max_y->second - min_y->second;
-  for (auto & point : raw) {
-    point.first = (point.first - x_mid) / x_span;
-    point.second = (point.second - y_mid) / y_span;
-  }
-  return {raw};
-}
-
-#if 1  // Ordered single-line strokes used by CENTERLINE mode.
-Stroke2 ellipticArc(
-  double center_x, double center_y, double radius_x, double radius_y,
-  double start_angle, double end_angle, int segments = 32)
-{
-  segments = std::max(segments, 32);
-  Stroke2 stroke;
-  stroke.reserve(static_cast<std::size_t>(segments + 1));
-  for (int index = 0; index <= segments; ++index) {
-    const double ratio = static_cast<double>(index) / segments;
-    const double angle = start_angle + ratio * (end_angle - start_angle);
-    stroke.emplace_back(
-      center_x + radius_x * std::cos(angle),
-      center_y + radius_y * std::sin(angle));
-  }
-  return stroke;
-}
-
-void appendStroke(Stroke2 & target, const Stroke2 & source);
-
-Stroke2 roundedRectangleGlyph()
-{
-  Stroke2 stroke{{0.25, 0.5}, {0.75, 0.5}};
-  appendStroke(stroke, ellipticArc(0.75, 0.25, 0.25, 0.25, kPi / 2, 0, 6));
-  stroke.emplace_back(1.0, -0.25);
-  appendStroke(stroke, ellipticArc(0.75, -0.25, 0.25, 0.25, 0, -kPi / 2, 6));
-  stroke.emplace_back(0.25, -0.5);
-  appendStroke(stroke, ellipticArc(0.25, -0.25, 0.25, 0.25, -kPi / 2, -kPi, 6));
-  stroke.emplace_back(0.0, 0.25);
-  appendStroke(stroke, ellipticArc(0.25, 0.25, 0.25, 0.25, kPi, kPi / 2, 6));
-  return stroke;
-}
-
-void appendStroke(Stroke2 & target, const Stroke2 & source)
-{
-  if (source.empty()) {
-    return;
-  }
-  const std::size_t first = target.empty() ? 0 : 1;
-  target.insert(target.end(), source.begin() + static_cast<std::ptrdiff_t>(first), source.end());
-}
-
-void appendCubic(
-  Stroke2 & stroke, const Point2 & start, const Point2 & control1,
-  const Point2 & control2, const Point2 & end, int segments = 24)
-{
-  segments = std::max(segments, 24);
-  if (stroke.empty()) {
-    stroke.push_back(start);
-  }
-  for (int index = 1; index <= segments; ++index) {
-    const double t = static_cast<double>(index) / segments;
-    const double one_minus_t = 1.0 - t;
-    const double x =
-      one_minus_t * one_minus_t * one_minus_t * start.first +
-      3.0 * one_minus_t * one_minus_t * t * control1.first +
-      3.0 * one_minus_t * t * t * control2.first +
-      t * t * t * end.first;
-    const double y =
-      one_minus_t * one_minus_t * one_minus_t * start.second +
-      3.0 * one_minus_t * one_minus_t * t * control1.second +
-      3.0 * one_minus_t * t * t * control2.second +
-      t * t * t * end.second;
-    stroke.emplace_back(x, y);
-  }
-}
-
-Shape2 letterGlyph(char letter)
-{
-  switch (letter) {
-    case 'A': return {{{0, -0.5}, {0.5, 0.5}, {1, -0.5}}, {{0.25, 0}, {0.75, 0}}};
-    case 'B': {
-        Stroke2 stroke{{0, -0.5}, {0, 0.5}};
-        appendStroke(stroke, ellipticArc(0, 0.25, 0.9, 0.25, kPi / 2, -kPi / 2));
-        appendStroke(stroke, ellipticArc(0, -0.25, 0.95, 0.25, kPi / 2, -kPi / 2));
-        return {stroke};
-      }
-    case 'C': return {ellipticArc(0.5, 0, 0.5, 0.5, kPi / 4, 7 * kPi / 4, 24)};
-    case 'D': {
-        Stroke2 stroke{{0, -0.5}, {0, 0.5}};
-        appendStroke(stroke, ellipticArc(0, 0, 1.0, 0.5, kPi / 2, -kPi / 2, 24));
-        return {stroke};
-      }
-    case 'E': return {{{1, 0.5}, {0, 0.5}, {0, -0.5}, {1, -0.5}}, {{0, 0}, {0.75, 0}}};
-    case 'F': return {{{0, -0.5}, {0, 0.5}, {1, 0.5}}, {{0, 0}, {0.75, 0}}};
-    case 'G': {
-        auto curve = ellipticArc(0.5, 0, 0.5, 0.5, kPi / 4, 7 * kPi / 4, 24);
-        curve.emplace_back(1, 0);
-        curve.emplace_back(0.55, 0);
-        return {curve};
-      }
-    case 'H': return {{{0, -0.5}, {0, 0.5}}, {{1, -0.5}, {1, 0.5}}, {{0, 0}, {1, 0}}};
-    case 'I': return {{{0, 0.5}, {1, 0.5}}, {{0.5, 0.5}, {0.5, -0.5}},
-        {{0, -0.5}, {1, -0.5}}};
-    case 'J': {
-        Stroke2 stroke{{0, 0.5}, {1, 0.5}, {1, -0.2}};
-        appendCubic(stroke, {1, -0.2}, {1, -0.45}, {0.75, -0.5}, {0.5, -0.5});
-        appendCubic(stroke, {0.5, -0.5}, {0.2, -0.5}, {0, -0.4}, {0, -0.2});
-        return {stroke};
-      }
-    case 'K': return {{{0, -0.5}, {0, 0.5}}, {{1, 0.5}, {0, -0.05}, {1, -0.5}}};
-    case 'L': return {{{0, 0.5}, {0, -0.5}, {1, -0.5}}};
-    case 'M': return {{{0, -0.5}, {0, 0.5}, {0.5, -0.4}, {1, 0.5}, {1, -0.5}}};
-    case 'N': return {{{0, -0.5}, {0, 0.5}, {1, -0.5}, {1, 0.5}}};
-    case 'O': return {roundedRectangleGlyph()};
-    case 'P': {
-        Stroke2 stroke{{0, -0.5}, {0, 0.5}};
-        appendStroke(stroke, ellipticArc(0, 0.25, 1.0, 0.25, kPi / 2, -kPi / 2, 20));
-        return {stroke};
-      }
-    case 'Q': return {roundedRectangleGlyph(), {{0.6, -0.2}, {1, -0.55}}};
-    case 'R': {
-        Stroke2 stroke{{0, -0.5}, {0, 0.5}};
-        appendStroke(stroke, ellipticArc(0, 0.25, 1.0, 0.25, kPi / 2, -kPi / 2, 20));
-        return {stroke, {{0.55, 0}, {1, -0.5}}};
-      }
-    case 'S': {
-        Stroke2 stroke;
-        appendCubic(stroke, {1, 0.4}, {0.8, 0.55}, {0.15, 0.55}, {0.05, 0.25}, 10);
-        appendCubic(stroke, {0.05, 0.25}, {-0.05, 0}, {0.25, 0}, {0.5, 0}, 8);
-        appendCubic(stroke, {0.5, 0}, {0.8, 0}, {1.05, 0}, {0.95, -0.25}, 8);
-        appendCubic(stroke, {0.95, -0.25}, {0.85, -0.55}, {0.2, -0.55}, {0, -0.4}, 10);
-        return {stroke};
-      }
-    case 'T': return {{{0, 0.5}, {1, 0.5}}, {{0.5, 0.5}, {0.5, -0.5}}};
-    case 'U': {
-        Stroke2 stroke{{0, 0.5}, {0, -0.2}};
-        appendStroke(stroke, ellipticArc(0.5, -0.2, 0.5, 0.3, kPi, 2 * kPi, 20));
-        stroke.emplace_back(1, 0.5);
-        return {stroke};
-      }
-    case 'V': return {{{0, 0.5}, {0.5, -0.5}, {1, 0.5}}};
-    case 'W': return {{{0, 0.5}, {0.2, -0.5}, {0.5, 0}, {0.8, -0.5}, {1, 0.5}}};
-    case 'X': return {{{0, 0.5}, {1, -0.5}}, {{1, 0.5}, {0, -0.5}}};
-    case 'Y': return {{{0, 0.5}, {0.5, 0}, {1, 0.5}}, {{0.5, 0}, {0.5, -0.5}}};
-    case 'Z': return {{{0, 0.5}, {1, 0.5}, {0, -0.5}, {1, -0.5}}};
-    default: return {};
-  }
-}
-
-Shape2 lowercaseGlyph(char letter)
-{
-  const auto loop = [] {
-      return ellipticArc(0.5, -0.08, 0.4, 0.28, kPi / 2, kPi / 2 - 2 * kPi, 48);
-    };
-  const auto open_loop = [] {
-      return ellipticArc(0.5, -0.08, 0.4, 0.28, kPi / 4, 7 * kPi / 4, 20);
-    };
-  const auto right_loop = [] {
-      return ellipticArc(0.5, -0.08, 0.4, 0.28, kPi, -kPi, 48);
-    };
-
-  switch (letter) {
-    // Stroke 1: top start, one clockwise closed ellipse. Stroke 2: a separate
-    // straight downstroke on its right, matching standard single-line writing.
-    case 'a': return {loop(), {{0.9, 0.2}, {0.9, -0.36}}};
-    case 'b': return {{{0.1, 0.5}, {0.1, -0.36}}, right_loop()};
-    case 'c': return {open_loop()};
-    case 'd': return {loop(), {{0.9, 0.5}, {0.9, -0.36}}};
-    case 'e': {
-        // Narrow, regular printed e: a short middle bar followed by one clean
-        // outer arc. The upper counter is closed and the lower-right stays open.
-        Stroke2 outer = ellipticArc(
-          0.5, -0.07, 0.3, 0.29, 0.0, 7.0 * kPi / 4.0, 48);
-        return {{{0.2, -0.07}, {0.8, -0.07}}, outer};
-      }
-    case 'f': {
-        // The short top bar and perfectly straight stem are one continuous
-        // first stroke. The shorter middle bar is the second stroke.
-        return {{{0.68, 0.5}, {0.4, 0.5}, {0.4, -0.36}},
-          {{0.2, 0.12}, {0.62, 0.12}}};
-      }
-    case 'g': {
-        // A narrow regular upper bowl and a distinct lower descender. Stroke 1
-        // omits the right joining arc; stroke 2 supplies it exactly once and
-        // continues into the closed-looking lower hook without retracing.
-        constexpr double center_y = -0.06;
-        constexpr double radius_x = 0.3;
-        constexpr double radius_y = 0.28;
-
-        Stroke2 body = ellipticArc(
-          0.5, center_y, radius_x, radius_y,
-          -kPi / 3.0, -5.0 * kPi / 3.0, 48);
-
-        Stroke2 hook = ellipticArc(
-          0.5, center_y, radius_x, radius_y,
-          kPi / 3.0, -kPi / 3.0, 32);
-        const Point2 arc_end = hook.back();
-        appendCubic(
-          hook, arc_end, {0.79, -0.34}, {0.8, -0.52}, {0.64, -0.56}, 32);
-        appendCubic(
-          hook, {0.64, -0.56}, {0.51, -0.61}, {0.29, -0.57}, {0.22, -0.43}, 32);
-        return {body, hook};
-      }
-    case 'h': {
-        // Straight ascender plus a compact shoulder; avoid the former round n.
-        Stroke2 arch;
-        appendCubic(arch, {0.28, 0.12}, {0.38, 0.23}, {0.67, 0.23}, {0.72, 0.07}, 28);
-        arch.emplace_back(0.72, -0.36);
-        return {{{0.28, 0.5}, {0.28, -0.36}}, arch};
-      }
-    case 'i': return {{{0.5, 0.2}, {0.5, -0.36}}, {{0.5, 0.4}, {0.5, 0.46}}};
-    case 'j': {
-        Stroke2 hook{{0.62, 0.2}, {0.62, -0.3}};
-        appendCubic(hook, {0.62, -0.3}, {0.6, -0.43}, {0.34, -0.46}, {0.24, -0.34}, 28);
-        return {hook, {{0.62, 0.4}, {0.62, 0.46}}};
-      }
-    case 'k': return {
-        {{0.28, 0.5}, {0.28, -0.36}},
-        {{0.75, 0.2}, {0.28, -0.05}, {0.77, -0.36}}};
-    case 'l': return {{{0.5, 0.5}, {0.5, -0.36}}};
-    case 'm': {
-        // Three non-overlapping straight strokes form two crisp shoulders.
-        return {{{0.18, 0.2}, {0.18, -0.36}},
-          {{0.18, 0.2}, {0.34, 0.2}, {0.45, 0.04}, {0.45, -0.36}},
-          {{0.45, 0.2}, {0.61, 0.2}, {0.72, 0.04}, {0.72, -0.36}}};
-      }
-    case 'n': {
-        return {{{0.2, 0.2}, {0.2, -0.36}},
-          {{0.2, 0.2}, {0.42, 0.2}, {0.7, 0.02}, {0.7, -0.36}}};
-      }
-    case 'o': return {loop()};
-    case 'p': {
-        Stroke2 stem{{0.1, 0.2}, {0.1, -0.5}};
-        return {stem, right_loop()};
-      }
-    case 'q': return {loop(), {{0.9, 0.2}, {0.9, -0.5}}};
-    case 'r': {
-        Stroke2 shoulder;
-        appendCubic(shoulder, {0.12, 0.08}, {0.28, 0.25}, {0.65, 0.25}, {0.8, 0.08});
-        return {{{0.12, 0.2}, {0.12, -0.36}}, shoulder};
-      }
-    case 's': {
-        Stroke2 stroke;
-        appendCubic(stroke, {0.86, 0.14}, {0.68, 0.26}, {0.18, 0.25}, {0.12, 0.08}, 8);
-        appendCubic(stroke, {0.12, 0.08}, {0.05, -0.08}, {0.85, -0.05}, {0.88, -0.22}, 8);
-        appendCubic(stroke, {0.88, -0.22}, {0.82, -0.42}, {0.25, -0.43}, {0.08, -0.3}, 8);
-        return {stroke};
-      }
-    case 't': return {{{0.5, 0.48}, {0.5, -0.25}, {0.65, -0.36}, {0.85, -0.3}},
-        {{0.18, 0.15}, {0.82, 0.15}}};
-    case 'u': {
-        Stroke2 stroke{{0.1, 0.2}, {0.1, -0.18}};
-        appendCubic(stroke, {0.1, -0.18}, {0.1, -0.43}, {0.82, -0.43}, {0.88, -0.18});
-        stroke.emplace_back(0.88, 0.2);
-        return {stroke};
-      }
-    case 'v': return {{{0.05, 0.2}, {0.5, -0.36}, {0.95, 0.2}}};
-    case 'w': return {{{0.02, 0.2}, {0.24, -0.36}, {0.5, 0.05}, {0.76, -0.36}, {0.98, 0.2}}};
-    case 'x': return {{{0.08, 0.2}, {0.92, -0.36}}, {{0.92, 0.2}, {0.08, -0.36}}};
-    case 'y': return {{{0.05, 0.2}, {0.5, -0.3}, {0.95, 0.2}}, {{0.5, -0.3}, {0.32, -0.5}}};
-    case 'z': return {{{0.08, 0.2}, {0.92, 0.2}, {0.08, -0.36}, {0.92, -0.36}}};
-    default: return {};
-  }
-}
-
-Shape2 textShape(
-  const std::string & input,
-  std::vector<TextStrokeLabel> * stroke_labels = nullptr)
-{
-  if (input.empty() || input.size() > 12) {
-    throw std::invalid_argument("enter 1 to 12 English letters/spaces");
-  }
-  constexpr double glyph_width = 1.0;
-  constexpr double gap = 0.18;
-  const double total_width = input.size() * glyph_width + (input.size() - 1) * gap;
-  Shape2 result;
-  double cursor = 0.0;
-  for (const unsigned char raw : input) {
-    if (raw == ' ') {
-      cursor += glyph_width + gap;
-      continue;
-    }
-    auto glyph = std::islower(raw) ?
-      lowercaseGlyph(static_cast<char>(raw)) : letterGlyph(static_cast<char>(raw));
-    if (glyph.empty()) {
-      throw std::invalid_argument("only English letters and spaces are supported");
-    }
-    for (std::size_t stroke_index = 0; stroke_index < glyph.size(); ++stroke_index) {
-      auto stroke = std::move(glyph[stroke_index]);
-      for (auto & point : stroke) {
-        point.first = (cursor + point.first) / total_width - 0.5;
-      }
-      result.push_back(std::move(stroke));
-      if (stroke_labels) {
-        stroke_labels->push_back(
-            {
-              static_cast<char>(raw), stroke_index + 1});
-      }
-    }
-    cursor += glyph_width + gap;
-  }
-  if (result.empty() || result.size() > static_cast<std::size_t>(kMaximumStrokeMarkers)) {
-    throw std::invalid_argument("text has too many strokes");
-  }
-  return result;
-}
-
-Shape2 alphabetInspectionShape()
-{
-  constexpr double glyph_width = 1.0;
-  constexpr double gap = 0.22;
-  constexpr double row_scale = 0.30;
-  constexpr double upper_row_y = 0.22;
-  constexpr double lower_row_y = -0.22;
-  const std::string uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  const std::string lowercase = "abcdefghijklmnopqrstuvwxyz";
-  const double total_width =
-    uppercase.size() * glyph_width + (uppercase.size() - 1) * gap;
-  Shape2 result;
-
-  const auto append_row = [&](const std::string & letters, double row_y) {
-      double cursor = 0.0;
-      for (const unsigned char raw : letters) {
-        auto glyph = std::islower(raw) ?
-          lowercaseGlyph(static_cast<char>(raw)) : letterGlyph(static_cast<char>(raw));
-        for (auto stroke : glyph) {
-          for (auto & point : stroke) {
-            point.first = (cursor + point.first) / total_width - 0.5;
-            point.second = row_y + row_scale * point.second;
-          }
-          result.push_back(std::move(stroke));
-        }
-        cursor += glyph_width + gap;
-      }
-    };
-  append_row(uppercase, upper_row_y);
-  append_row(lowercase, lower_row_y);
-  if (result.empty() || result.size() > static_cast<std::size_t>(kMaximumStrokeMarkers)) {
-    throw std::runtime_error("alphabet inspection sheet has too many strokes");
-  }
-  return result;
-}
-#endif
-
-#if 1  // Standard DejaVu Sans outlines extracted through FreeType.
-struct FontOutlineContext
-{
-  Shape2 strokes;
-  Stroke2 current;
-  double offset_x{0.0};
-};
-
-void finishFontContour(FontOutlineContext & context)
-{
-  if (context.current.size() >= 2) {
-    if (context.current.front() != context.current.back()) {
-      context.current.push_back(context.current.front());
-    }
-    context.strokes.push_back(std::move(context.current));
-  }
-  context.current.clear();
-}
-
-int fontMoveTo(const FT_Vector * to, void * user)
-{
-  auto & context = *static_cast<FontOutlineContext *>(user);
-  finishFontContour(context);
-  context.current.emplace_back(context.offset_x + to->x, to->y);
-  return 0;
-}
-
-int fontLineTo(const FT_Vector * to, void * user)
-{
-  auto & context = *static_cast<FontOutlineContext *>(user);
-  context.current.emplace_back(context.offset_x + to->x, to->y);
-  return 0;
-}
-
-int fontConicTo(const FT_Vector * control, const FT_Vector * to, void * user)
-{
-  auto & context = *static_cast<FontOutlineContext *>(user);
-  const Point2 start = context.current.back();
-  const Point2 control_point(context.offset_x + control->x, control->y);
-  const Point2 end(context.offset_x + to->x, to->y);
-  constexpr int segments = 20;
-  for (int index = 1; index <= segments; ++index) {
-    const double t = static_cast<double>(index) / segments;
-    const double u = 1.0 - t;
-    context.current.emplace_back(
-      u * u * start.first + 2.0 * u * t * control_point.first + t * t * end.first,
-      u * u * start.second + 2.0 * u * t * control_point.second + t * t * end.second);
-  }
-  return 0;
-}
-
-int fontCubicTo(
-  const FT_Vector * control1, const FT_Vector * control2,
-  const FT_Vector * to, void * user)
-{
-  auto & context = *static_cast<FontOutlineContext *>(user);
-  const Point2 start = context.current.back();
-  const Point2 first(context.offset_x + control1->x, control1->y);
-  const Point2 second(context.offset_x + control2->x, control2->y);
-  const Point2 end(context.offset_x + to->x, to->y);
-  constexpr int segments = 24;
-  for (int index = 1; index <= segments; ++index) {
-    const double t = static_cast<double>(index) / segments;
-    const double u = 1.0 - t;
-    context.current.emplace_back(
-      u * u * u * start.first + 3.0 * u * u * t * first.first +
-      3.0 * u * t * t * second.first + t * t * t * end.first,
-      u * u * u * start.second + 3.0 * u * u * t * first.second +
-      3.0 * u * t * t * second.second + t * t * t * end.second);
-  }
-  return 0;
-}
-
-Shape2 trueTypeTextShape(const std::string & input, const std::string & font_path)
-{
-  if (input.empty() || input.size() > 12) {
-    throw std::invalid_argument("enter 1 to 12 English letters/spaces");
-  }
-  for (const unsigned char character : input) {
-    if (character != ' ' && !std::isalpha(character)) {
-      throw std::invalid_argument("only English letters and spaces are supported");
-    }
-  }
-
-  FT_Library library = nullptr;
-  if (FT_Init_FreeType(&library) != 0) {
-    throw std::runtime_error("failed to initialize FreeType");
-  }
-  FT_Face face = nullptr;
-  if (FT_New_Face(library, font_path.c_str(), 0, &face) != 0) {
-    FT_Done_FreeType(library);
-    throw std::runtime_error("failed to load font: " + font_path);
-  }
-
-  FontOutlineContext context;
-  double pen_x = 0.0;
-  FT_Outline_Funcs functions{};
-  functions.move_to = fontMoveTo;
-  functions.line_to = fontLineTo;
-  functions.conic_to = fontConicTo;
-  functions.cubic_to = fontCubicTo;
-  functions.shift = 0;
-  functions.delta = 0;
-
-  bool failed = false;
-  for (const unsigned char character : input) {
-    if (FT_Load_Char(face, character, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP) != 0) {
-      failed = true;
-      break;
-    }
-    context.offset_x = pen_x;
-    if (face->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
-      if (FT_Outline_Decompose(&face->glyph->outline, &functions, &context) != 0) {
-        failed = true;
-        break;
-      }
-      finishFontContour(context);
-    }
-    // With FT_LOAD_NO_SCALE, horiAdvance is consistently expressed in font
-    // units and preserves the font's designed spacing between glyphs.
-    pen_x += face->glyph->metrics.horiAdvance;
-  }
-
-  double cap_height = 0.0;
-  if (FT_Load_Char(face, 'H', FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP) == 0) {
-    FT_BBox box;
-    FT_Outline_Get_CBox(&face->glyph->outline, &box);
-    cap_height = static_cast<double>(box.yMax);
-  }
-  FT_Done_Face(face);
-  FT_Done_FreeType(library);
-  if (failed || context.strokes.empty() || cap_height <= 0.0) {
-    throw std::runtime_error("failed to extract TrueType letter outlines");
-  }
-
-  double min_x = std::numeric_limits<double>::infinity();
-  double max_x = -std::numeric_limits<double>::infinity();
-  for (const auto & stroke : context.strokes) {
-    for (const auto & point : stroke) {
-      min_x = std::min(min_x, point.first);
-      max_x = std::max(max_x, point.first);
-    }
-  }
-  const double width = max_x - min_x;
-  if (width <= 1e-9) {
-    throw std::runtime_error("font outline has zero width");
-  }
-  for (auto & stroke : context.strokes) {
-    for (auto & point : stroke) {
-      point.first = (point.first - min_x) / width - 0.5;
-      point.second = point.second / cap_height - 0.5;
-    }
-  }
-  return context.strokes;
-}
-
-SolidText filledTextShape(const Shape2 & contours, double physical_width, double physical_height)
-{
-  if (contours.empty() || physical_width <= 0.0 || physical_height <= 0.0) {
-    throw std::invalid_argument("cannot fill empty text contours");
-  }
-
-  double minimum_y = std::numeric_limits<double>::infinity();
-  double maximum_y = -std::numeric_limits<double>::infinity();
-  for (const auto & contour : contours) {
-    for (const auto & point : contour) {
-      minimum_y = std::min(minimum_y, point.second);
-      maximum_y = std::max(maximum_y, point.second);
-    }
-  }
-  if (!(maximum_y > minimum_y)) {
-    throw std::runtime_error("font contours have zero height");
-  }
-
-  // A 0.12 mm row height is below a visible pixel at normal RViz viewing
-  // distances, so curved DejaVu Sans edges remain smooth. Short horizontal
-  // cells let the physical TCP progressively recolor only the touched area.
-  constexpr double target_row_height = 0.00012;
-  constexpr double target_cell_width = 0.00050;
-  const int row_count = std::max(
-    1, static_cast<int>(std::ceil(
-      (maximum_y - minimum_y) * physical_height / target_row_height)));
-  const double row_height = (maximum_y - minimum_y) / row_count;
-  const double maximum_cell_width = target_cell_width / physical_width;
-
-  SolidText result;
-  std::vector<double> intersections;
-  for (int row = 0; row < row_count; ++row) {
-    const double bottom = minimum_y + row * row_height;
-    const double top = bottom + row_height;
-    const double scan_y = 0.5 * (bottom + top);
-    intersections.clear();
-    for (const auto & contour : contours) {
-      for (std::size_t index = 1; index < contour.size(); ++index) {
-        const auto & first = contour[index - 1];
-        const auto & second = contour[index];
-        // Half-open edge test avoids counting a contour vertex twice.
-        if (!((first.second <= scan_y && second.second > scan_y) ||
-          (second.second <= scan_y && first.second > scan_y)))
-        {
-          continue;
-        }
-        const double ratio =
-          (scan_y - first.second) / (second.second - first.second);
-        intersections.push_back(first.first + ratio * (second.first - first.first));
-      }
-    }
-    std::sort(intersections.begin(), intersections.end());
-    // TrueType contours use non-zero winding, but DejaVu Sans contours do not
-    // self-intersect; even/odd scanline pairs correctly preserve counters in
-    // letters such as a, b, d, e, o, p and q.
-    for (std::size_t index = 1; index < intersections.size(); index += 2) {
-      const double left = intersections[index - 1];
-      const double right = intersections[index];
-      if (right - left <= 1e-9) {
-        continue;
-      }
-      const int column_count = std::max(
-        1, static_cast<int>(std::ceil((right - left) / maximum_cell_width)));
-      const double cell_width = (right - left) / column_count;
-      for (int column = 0; column < column_count; ++column) {
-        const double cell_left = left + column * cell_width;
-        const double cell_right = cell_left + cell_width;
-        result.push_back(
-          {{
-            Point2{cell_left, bottom}, Point2{cell_right, bottom},
-            Point2{cell_right, top}, Point2{cell_left, top}},
-            Point2{0.5 * (cell_left + cell_right), scan_y}});
-      }
-    }
-  }
-  if (result.empty()) {
-    throw std::runtime_error("failed to rasterize filled TrueType text");
-  }
-  return result;
-}
-
-Shape2 filledTextMotionShape(
-  const Shape2 & contours, double physical_height, double brush_radius)
-{
-  if (contours.empty() || physical_height <= 0.0 || brush_radius <= 0.0) {
-    throw std::invalid_argument("cannot create a filled text motion path");
-  }
-
-  double minimum_y = std::numeric_limits<double>::infinity();
-  double maximum_y = -std::numeric_limits<double>::infinity();
-  for (const auto & contour : contours) {
-    for (const auto & point : contour) {
-      minimum_y = std::min(minimum_y, point.second);
-      maximum_y = std::max(maximum_y, point.second);
-    }
-  }
-  const double physical_span = (maximum_y - minimum_y) * physical_height;
-  if (physical_span <= 0.0) {
-    throw std::runtime_error("font contours have zero height");
-  }
-
-  // Adjacent passes overlap their visual brush footprints. This makes the TCP
-  // sweep through the glyph interior instead of tracing its two boundaries.
-  const int row_count = std::max(
-    1, static_cast<int>(std::ceil(physical_span / (brush_radius * 1.35))));
-  const double row_height = (maximum_y - minimum_y) / row_count;
-  Shape2 result;
-  std::vector<std::pair<double, double>> intervals;
-  std::vector<double> intersections;
-  for (int row = 0; row < row_count; ++row) {
-    const double scan_y = minimum_y + (static_cast<double>(row) + 0.5) * row_height;
-    intersections.clear();
-    for (const auto & contour : contours) {
-      for (std::size_t index = 1; index < contour.size(); ++index) {
-        const auto & first = contour[index - 1];
-        const auto & second = contour[index];
-        if (!((first.second <= scan_y && second.second > scan_y) ||
-          (second.second <= scan_y && first.second > scan_y)))
-        {
-          continue;
-        }
-        const double ratio =
-          (scan_y - first.second) / (second.second - first.second);
-        intersections.push_back(first.first + ratio * (second.first - first.first));
-      }
-    }
-    std::sort(intersections.begin(), intersections.end());
-    intervals.clear();
-    for (std::size_t index = 1; index < intersections.size(); index += 2) {
-      if (intersections[index] - intersections[index - 1] > 1e-9) {
-        intervals.emplace_back(intersections[index - 1], intersections[index]);
-      }
-    }
-
-    // Alternate both interval order and travel direction to reduce pen-up
-    // repositioning while never drawing across a letter hole or between glyphs.
-    if (row % 2 == 0) {
-      for (const auto & interval : intervals) {
-        result.push_back(
-            {
-              Point2{interval.first, scan_y}, Point2{interval.second, scan_y}});
-      }
-    } else {
-      for (auto interval = intervals.rbegin(); interval != intervals.rend(); ++interval) {
-        result.push_back(
-            {
-              Point2{interval->second, scan_y}, Point2{interval->first, scan_y}});
-      }
-    }
-  }
-  if (result.empty()) {
-    throw std::runtime_error("failed to create filled text motion paths");
-  }
-  return result;
-}
-#endif
-
-#if 0  // Polygonal Hershey fallback; not used for standard keyboard-style text.
-const char * hersheyGlyph(char character)
-{
-  // OpenCV Hershey Simplex centerline glyphs (BSD-3-Clause), A-Z then a-z.
-  static const char * uppercase[] = {
-    "MWRMNV RMVV PSTS", "MWOMOV OMSMUNUPSQ OQSQURUUSVOV",
-    "MXVNTMRMPNOPOSPURVTVVU", "MWOMOV OMRMTNUPUSTURVOV",
-    "MWOMOV OMUM OQSQ OVUV", "MVOMOV OMUM OQSQ",
-    "MXVNTMRMPNOPOSPURVTVVUVR SRVR", "MWOMOV UMUV OQUQ", "PTRMRV",
-    "NUSMSTRVPVOTOS", "MWOMOV UMOS QQUV", "MVOMOV OVUV",
-    "LXNMNV NMRV VMRV VMVV", "MWOMOV OMUV UMUV",
-    "MXRMPNOPOSPURVSVUUVSVPUNSMRM", "MWOMOV OMSMUNUQSROR",
-    "MXRMPNOPOSPURVSVUUVSVPUNSMRM STVW", "MWOMOV OMSMUNUQSROR RRUV",
-    "MWUNSMQMONOOPPTRUSUUSVQVOU", "MWRMRV NMVM", "MXOMOSPURVSVUUVSVM",
-    "MWNMRV VMRV", "LXNMPV RMPV RMTV VMTV", "MWOMUV UMOV",
-    "MWNMRQRV VMRQ", "MWUMOV OMUM OVUV"
-  };
-  static const char * lowercase[] = {
-    "NWQPTPUQUV URQSPTPUQVSVUU", "MWOMOV OSPURVTUUSTQRPPQOS",
-    "MWUQSPRPPQOSPURVSVUU", "MWUMUV USTQRPPQOSPURVTUUS",
-    "MWOSUSTQRPPQOSPURVTV", "NVUNTMSMRNRV PPTP",
-    "MWUPUVTXRYPY USTQRPPQOSPURVTUUS", "MWOMOV OSPQRPTQUSUV",
-    "PTRLQMRNSMRL RPRV", "PUSLRMSNTMSL SPSXRYQYPX", "NWPMPV UPPT RSUV",
-    "PTRMRV", "KYMPMV MSNQOPPPQQRSRV RSSQTPUPVQWSWV", "MWOPOV OSPQRPTQUSUV",
-    "MWRPPQOSPURVTUUSTQRP", "MWOPOY OSPURVTUUSTQRPPQOS",
-    "MWUPUY USTQRPPQOSPURVTUUS", "NVPPPV PSQQSPTP",
-    "NWUQTPQPPQPRQSTSUTUUTVQVPU", "NVRMRUSVTVUU PPTP",
-    "MWUPUV OPOSPURVTUUS", "NVOPRV UPRV", "LXNPPV RPPV RPTV VPTV",
-    "MWOPUV UPOV", "MWOPRV UPRVQXPYOY", "MWOPUPOVUV"
-  };
-  if (character >= 'A' && character <= 'Z') {
-    return uppercase[character - 'A'];
-  }
-  if (character >= 'a' && character <= 'z') {
-    return lowercase[character - 'a'];
-  }
-  return nullptr;
-}
-
-Shape2 hersheyTextShape(const std::string & input)
-{
-  if (input.empty() || input.size() > 12) {
-    throw std::invalid_argument("enter 1 to 12 English letters/spaces");
-  }
-
-  Shape2 result;
-  double pen_x = 0.0;
-  for (const char character : input) {
-    if (character == ' ') {
-      pen_x += 8.0;
-      continue;
-    }
-    const char * glyph = hersheyGlyph(character);
-    if (!glyph || !glyph[0] || !glyph[1]) {
-      throw std::invalid_argument("only English letters and spaces are supported");
-    }
-    const double left = glyph[0] - 'R';
-    const double right = glyph[1] - 'R';
-    const char * cursor = glyph + 2;
-    Stroke2 stroke;
-    while (*cursor) {
-      if (*cursor == ' ') {
-        if (stroke.size() >= 2) {
-          result.push_back(std::move(stroke));
-          stroke.clear();
-        }
-        ++cursor;
-        continue;
-      }
-      if (!cursor[1]) {
-        break;
-      }
-      const double x = cursor[0] - 'R';
-      const double y = cursor[1] - 'R';
-      stroke.emplace_back(pen_x + x - left, -y);
-      cursor += 2;
-    }
-    if (stroke.size() >= 2) {
-      result.push_back(std::move(stroke));
-    }
-    pen_x += right - left + 2.0;
-  }
-  if (result.empty() || result.size() > static_cast<std::size_t>(kMaximumStrokeMarkers)) {
-    throw std::invalid_argument("text has no drawable strokes or is too complex");
-  }
-
-  double min_x = std::numeric_limits<double>::infinity();
-  double max_x = -std::numeric_limits<double>::infinity();
-  for (const auto & stroke : result) {
-    for (const auto & point : stroke) {
-      min_x = std::min(min_x, point.first);
-      max_x = std::max(max_x, point.first);
-    }
-  }
-  const double width = max_x - min_x;
-  if (width <= 1e-9) {
-    throw std::runtime_error("Hershey text has zero width");
-  }
-  for (auto & stroke : result) {
-    for (auto & point : stroke) {
-      point.first = (point.first - min_x) / width - 0.5;
-      point.second /= 9.0;
-    }
-  }
-  return result;
-}
-#endif
-
-DrawingFrame drawingFrame(
-  const geometry_msgs::msg::Pose & center,
-  const std::string & drawing_plane)
-{
-  if (drawing_plane == "horizontal") {
-    return {
-      Eigen::Vector3d::UnitX(),
-      Eigen::Vector3d::UnitY(),
-      Eigen::Vector3d::UnitZ(),
-    };
-  }
-  if (drawing_plane != "front") {
-    throw std::invalid_argument("drawing_plane must be 'front' or 'horizontal'");
-  }
-
-  Eigen::Vector3d radial(center.position.x, center.position.y, 0.0);
-  if (radial.norm() < 1e-6) {
-    throw std::runtime_error("cannot construct a front-facing plane at the base origin");
-  }
-  radial.normalize();
-  // Keep text readable from the robot-facing side of the canvas. The lift
-  // vector points back toward the robot.
-  return {
-    Eigen::Vector3d(-radial.y(), radial.x(), 0.0),
-    Eigen::Vector3d::UnitZ(),
-    -radial,
-  };
-}
 
 std::vector<geometry_msgs::msg::Pose> worldStroke(
   const Stroke2 & stroke,
@@ -1274,202 +298,344 @@ void clearPreviousDrawing(
   publisher->publish(marker);
 }
 
-void publishTouchedStroke(
-  const rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr & publisher,
-  const rclcpp::Node::SharedPtr & node,
-  const std::string & frame_id,
-  std::size_t stroke_index,
-  const std::vector<geometry_msgs::msg::Pose> & waypoints,
-  const std::vector<double> & touched_fraction,
-  double line_width)
+
+using Arm = moveit::planning_interface::MoveGroupInterface;
+using Stroke = std::vector<geometry_msgs::msg::Pose>;
+using Trace = std::function<void(const Eigen::Vector3d &, double, bool)>;
+using TraceFactory = std::function<Trace(std::size_t)>;
+
+struct DrawingLimits
 {
-  const auto color = [](float red, float green, float blue) {
-      std_msgs::msg::ColorRGBA result;
-      result.r = red;
-      result.g = green;
-      result.b = blue;
-      result.a = 1.0F;
-      return result;
-    };
-  const auto yellow = color(1.0F, 0.82F, 0.05F);
-  const auto blue = color(0.05F, 0.35F, 1.0F);
-  const auto point_from_pose = [](const geometry_msgs::msg::Pose & pose) {
-      geometry_msgs::msg::Point point;
-      point.x = pose.position.x;
-      point.y = pose.position.y;
-      point.z = pose.position.z;
-      return point;
-    };
+  double stroke_speed;
+  double lift_speed;
+  double corner_acceleration;
+  double minimum_point_time;
+};
 
-  visualization_msgs::msg::Marker marker;
-  marker.header.frame_id = frame_id;
-  marker.header.stamp = node->now();
-  marker.ns = "wit_drawing_target";
-  marker.id = kTargetMarkerBaseId + static_cast<int>(stroke_index);
-  marker.pose.orientation.w = 1.0;
-  marker.lifetime = rclcpp::Duration::from_seconds(0.0);
-  marker.type = visualization_msgs::msg::Marker::LINE_STRIP;
-  marker.action = visualization_msgs::msg::Marker::ADD;
-  marker.scale.x = line_width;
-  marker.color.a = 1.0F;
-  const auto append = [&marker](
-    const geometry_msgs::msg::Point & point,
-    const std_msgs::msg::ColorRGBA & point_color)
-    {
-      marker.points.push_back(point);
-      marker.colors.push_back(point_color);
-    };
-
-  std::size_t frontier = 0;
-  while (
-    frontier < touched_fraction.size() &&
-    touched_fraction[frontier] >= 1.0 - 1e-6)
-  {
-    ++frontier;
-  }
-  if (frontier == touched_fraction.size()) {
-    for (const auto & waypoint : waypoints) {
-      append(point_from_pose(waypoint), blue);
-    }
-  } else {
-    const double fraction = std::clamp(touched_fraction[frontier], 0.0, 1.0);
-    if (frontier == 0 && fraction <= 1e-6) {
-      for (const auto & waypoint : waypoints) {
-        append(point_from_pose(waypoint), yellow);
-      }
-    } else {
-      for (std::size_t index = 0; index <= frontier; ++index) {
-        append(point_from_pose(waypoints[index]), blue);
-      }
-      const auto start = point_from_pose(waypoints[frontier]);
-      if (fraction > 1e-6) {
-        const auto end = point_from_pose(waypoints[frontier + 1]);
-        geometry_msgs::msg::Point boundary;
-        boundary.x = start.x + fraction * (end.x - start.x);
-        boundary.y = start.y + fraction * (end.y - start.y);
-        boundary.z = start.z + fraction * (end.z - start.z);
-        append(boundary, blue);
-        append(boundary, yellow);
-      } else {
-        append(start, yellow);
-      }
-      for (std::size_t index = frontier + 1; index < waypoints.size(); ++index) {
-        append(point_from_pose(waypoints[index]), yellow);
-      }
-    }
-  }
-  publisher->publish(marker);
-}
-
-bool moveToPose(
-  moveit::planning_interface::MoveGroupInterface & arm,
-  const geometry_msgs::msg::Pose & tcp_target,
-  const Eigen::Vector3d & tcp_offset,
-  const rclcpp::Logger & logger,
-  const std::string & label)
+bool playStroke(
+  Arm & arm, const Arm::Plan & plan, const Stroke & stroke,
+  const rclcpp::Logger & logger, const std::string & name,
+  const Trace & trace, TcpPositionMonitor & feedback, DrawingSummary & total)
 {
-  arm.setStartStateToCurrentState();
-  arm.setPoseTarget(endEffectorPoseForTcp(tcp_target, tcp_offset));
-  moveit::planning_interface::MoveGroupInterface::Plan plan;
-  const bool planned = arm.plan(plan) == moveit::core::MoveItErrorCode::SUCCESS;
-  arm.clearPoseTargets();
-  if (!planned) {
-    RCLCPP_ERROR(logger, "Failed to plan %s", label.c_str());
-    return false;
+  std::vector<Eigen::Vector3d> reference;
+  reference.reserve(stroke.size());
+  for (const auto & p : stroke) {
+    reference.emplace_back(p.position.x, p.position.y, p.position.z);
   }
-  const auto result = arm.execute(plan);
-  if (result != moveit::core::MoveItErrorCode::SUCCESS) {
-    RCLCPP_ERROR(logger, "Failed to execute %s: %d", label.c_str(), result.val);
-    return false;
-  }
-  return true;
-}
-
-bool executeCartesian(
-  moveit::planning_interface::MoveGroupInterface & arm,
-  const std::vector<geometry_msgs::msg::Pose> & tcp_waypoints,
-  const Eigen::Vector3d & tcp_offset,
-  const rclcpp::Logger & logger,
-  const std::string & label,
-  double eef_step,
-  double point_time,
-  double minimum_fraction,
-  std::function<void(std::size_t, double)> touch_callback = {},
-  std::function<bool(Eigen::Vector3d &)> position_provider = {})
-{
-  moveit_msgs::msg::RobotTrajectory trajectory;
-  arm.setStartStateToCurrentState();
-  const auto end_effector_waypoints =
-    endEffectorWaypointsForTcp(tcp_waypoints, tcp_offset);
-  const double fraction = arm.computeCartesianPath(
-    end_effector_waypoints, eef_step, 0.0, trajectory, true);
-  RCLCPP_INFO(
-    logger, "%s Cartesian fraction: %.3f (%zu trajectory points)",
-    label.c_str(), fraction, trajectory.joint_trajectory.points.size());
-  if (fraction < minimum_fraction || trajectory.joint_trajectory.points.empty()) {
-    RCLCPP_ERROR(
-      logger, "%s path is incomplete; required %.3f", label.c_str(), minimum_fraction);
-    return false;
-  }
-
-  for (std::size_t index = 0; index < trajectory.joint_trajectory.points.size(); ++index) {
-    trajectory.joint_trajectory.points[index].time_from_start =
-      rclcpp::Duration::from_seconds(point_time * static_cast<double>(index + 1));
-  }
-  moveit::planning_interface::MoveGroupInterface::Plan plan;
-  plan.trajectory_ = trajectory;
-  PolylineProgress measured_progress(tcp_waypoints);
+  DrawingMetrics metrics(reference);
+  std::vector<TcpPositionMonitor::Sample> samples;
+  samples.reserve(64);
+  feedback.begin();
   auto execution = std::async(
     std::launch::async, [&arm, &plan]() {return arm.execute(plan);});
-  while (execution.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
-    Eigen::Vector3d tcp_position;
-    if (touch_callback && position_provider && position_provider(tcp_position)) {
-      measured_progress.update(tcp_position);
-      touch_callback(
-        measured_progress.projectedSegment(), measured_progress.projectedRatio());
+  for (;;) {
+    const bool done = execution.wait_for(std::chrono::milliseconds(40)) == std::future_status::ready;
+    feedback.take(samples, done);
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+      const auto & sample = samples[i];
+      trace(sample.point, metrics.add(sample.point, sample.seconds), i + 1 == samples.size());
     }
-    // RViz in this scene renders at about 31 FPS. Keep Marker publication
-    // safely below that rate; otherwise its reliable subscription accumulates
-    // old samples and the blue contact point visibly falls farther behind.
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    if (done) {break;}
   }
-  const auto result = execution.get();
-  if (result != moveit::core::MoveItErrorCode::SUCCESS) {
-    RCLCPP_ERROR(logger, "%s execution failed: %d", label.c_str(), result.val);
-    return false;
-  }
-  Eigen::Vector3d final_tcp_position;
-  if (touch_callback && position_provider && position_provider(final_tcp_position)) {
-    measured_progress.update(final_tcp_position);
-    touch_callback(
-      measured_progress.projectedSegment(), measured_progress.projectedRatio());
-  }
-  if (touch_callback && tcp_waypoints.size() >= 2) {
-    // A successful controller result means the final waypoint was reached
-    // within its configured tolerance. Close only that final measured segment
-    // so the completed drawing cannot remain visually yellow at the endpoint.
-    touch_callback(tcp_waypoints.size() - 2, 1.0);
-  }
-  return true;
+  reportDrawing(logger, name, metrics);
+  total.merge(metrics);
+  return execution.get() == moveit::core::MoveItErrorCode::SUCCESS;
 }
 
-bool returnHome(
-  moveit::planning_interface::MoveGroupInterface & arm,
-  const rclcpp::Logger & logger)
+struct DrawingSegment
 {
-  arm.setStartStateToCurrentState();
-  arm.setNamedTarget("home");
-  moveit::planning_interface::MoveGroupInterface::Plan plan;
-  if (arm.plan(plan) != moveit::core::MoveItErrorCode::SUCCESS) {
-    RCLCPP_ERROR(logger, "Failed to plan return to home");
-    return false;
+  std::string name;
+  Arm::Plan plan;
+  std::optional<std::size_t> stroke_index{};
+};
+
+Arm::Plan planDrawingClose(Arm & gripper, const moveit::core::RobotState & start)
+{
+  Arm::Plan plan;
+  gripper.setStartState(start);
+  gripper.setMaxVelocityScalingFactor(1.0);
+  gripper.setMaxAccelerationScalingFactor(1.0);
+  gripper.setGoalJointTolerance(1e-5);
+  if (!gripper.setNamedTarget("close") ||
+    gripper.plan(plan) != moveit::core::MoveItErrorCode::SUCCESS)
+  {
+    throw std::runtime_error("J7 夹爪闭合规划失败，未执行");
   }
-  const auto result = arm.execute(plan);
-  if (result != moveit::core::MoveItErrorCode::SUCCESS) {
-    RCLCPP_ERROR(logger, "Failed to return home: %d", result.val);
-    return false;
+  const auto & path = plan.trajectory_.joint_trajectory;
+  if (path.joint_names.size() != 1 || path.joint_names.front() != DrawingGripper::joint ||
+    path.points.size() < 2 || !plan.trajectory_.multi_dof_joint_trajectory.points.empty())
+  {
+    throw std::runtime_error("J7 闭合轨迹不完整或包含其他关节");
   }
-  RCLCPP_INFO(logger, "Arm returned to home");
+  double previous_time = -1.0;
+  double previous_position = start.getVariablePosition(DrawingGripper::joint);
+  for (const auto & point : path.points) {
+    const double t = rclcpp::Duration(point.time_from_start).seconds();
+    const double q = DrawingGripper::position(path.joint_names, point.positions);
+    if (t < 0 || t <= previous_time || q < -1e-5 || q > previous_position + 1e-5) {
+      throw std::runtime_error("J7 闭合轨迹时间或方向异常");
+    }
+    previous_time = t;
+    previous_position = q;
+  }
+  DrawingGripper::verify(path.points.front().positions.front(),
+    start.getVariablePosition(DrawingGripper::joint));
+  DrawingGripper::verify(previous_position, DrawingGripper::closed);
+  return plan;
+}
+
+bool runDrawing(
+  const rclcpp::Node::SharedPtr & node, Arm & arm,
+  const std::vector<Stroke> & strokes,
+  const DrawingFrame & frame, const Eigen::Vector3d & offset, double lift,
+  double step, const DrawingLimits & limits, bool home, const TraceFactory & make_trace,
+  TcpPositionMonitor & feedback, DrawingRuntime & runtime)
+{
+  const auto logger = node->get_logger();
+  runtime.checkBeforePlanning();
+  if (runtime.ownsLifecycle() && !home) {throw std::runtime_error("控制会话必须规划回零");}
+  if (runtime.isReal()) {
+    RCLCPP_WARN(logger, "HT 实机模式，确认后先合上夹爪再绘图。请清空夹爪和路径并准备急停。");
+  }
+  auto cursor = arm.getCurrentState(3.0);
+  if (!cursor) {
+    throw std::runtime_error("无法读取当前关节位置，取消规划");
+  }
+  const auto * fingers = cursor->getRobotModel()->getJointModelGroup("gripper");
+  if (!fingers || !fingers->hasJointModel(DrawingGripper::joint) ||
+    !cursor->satisfiesBounds(fingers, DrawingGripper::tolerance))
+  {
+    throw std::runtime_error("请检查 HT 夹爪模型和 J7 行程，取消规划");
+  }
+  cursor->enforceBounds(fingers);
+  const double initial_finger = cursor->getVariablePosition(DrawingGripper::joint);
+  moveit_msgs::msg::DisplayTrajectory preview;
+  preview.model_id = arm.getRobotModel()->getName();
+  moveit::core::robotStateToRobotStateMsg(*cursor, preview.trajectory_start);
+  // Keep J7 separate from the six-axis paths. Replay the very same closure
+  // that was previewed, then use the closed geometry for every arm segment.
+  std::optional<Arm> gripper;
+  Arm::Plan close_plan;
+  if (initial_finger > DrawingGripper::tolerance) {
+    gripper.emplace(node, "gripper");
+    close_plan = planDrawingClose(*gripper, *cursor);
+    preview.trajectory.push_back(close_plan.trajectory_);
+    RCLCPP_INFO(logger, "J7 夹爪闭合已规划，单指 %.2f mm → 0 mm", initial_finger * 1000);
+  }
+  cursor->setVariablePosition(DrawingGripper::joint, DrawingGripper::closed);
+  cursor->update();
+  std::vector<DrawingSegment> segments;
+  constexpr double start_tolerance_rad = DrawingArrival::tolerance;
+  auto append = [&](const std::string & name, Arm::Plan plan) {
+      const auto & path = plan.trajectory_.joint_trajectory;
+      if (path.points.empty() || path.joint_names.size() != 6) {
+        throw std::runtime_error(name + "缺少完整六轴轨迹");
+      }
+      double previous_time = -1.0;
+      for (const auto & point : path.points) {
+        const double t = rclcpp::Duration(point.time_from_start).seconds();
+        if (t < 0 || t <= previous_time) {
+          throw std::runtime_error(name + "轨迹时间未递增");
+        }
+        previous_time = t;
+        if (point.positions.size() != path.joint_names.size() ||
+          !std::all_of(point.positions.begin(), point.positions.end(),
+            [](double q) {return std::isfinite(q);}))
+        {
+          throw std::runtime_error(name + "关节数据无效");
+        }
+      }
+      for (std::size_t j = 0; j < path.joint_names.size(); ++j) {
+        const double gap = cursor->getVariablePosition(path.joint_names[j]) -
+          path.points.front().positions[j];
+        if (!(std::abs(gap) <= start_tolerance_rad)) {
+          throw std::runtime_error(name + "与上一段轨迹不连续");
+        }
+      }
+      cursor->setVariablePositions(path.joint_names, path.points.back().positions);
+      cursor->update();
+      arm.setStartState(*cursor);
+      RCLCPP_INFO(logger, "%s 规划时长 %.2f s", name.c_str(), previous_time);
+      preview.trajectory.push_back(plan.trajectory_);
+      segments.push_back({name, std::move(plan)});
+    };
+  auto joint_move = [&](const std::string & name, bool target_ok) {
+      Arm::Plan plan;
+      if (!target_ok || arm.plan(plan) != moveit::core::MoveItErrorCode::SUCCESS) {
+        throw std::runtime_error(name + "规划失败，未执行");
+      }
+      arm.clearPoseTargets();
+      append(name, std::move(plan));
+    };
+  auto line = [&](const std::string & name, const Stroke & poses, double speed) {
+      Arm::Plan plan;
+      const double fraction = arm.computeCartesianPath(
+        endEffectorWaypointsForTcp(poses, offset), step, 0.0, plan.trajectory_, true);
+      auto & points = plan.trajectory_.joint_trajectory.points;
+      if (!(fraction >= 1.0) || points.size() < 2) {
+        throw std::runtime_error(name + "路径不完整，完成比例 " + std::to_string(fraction));
+      }
+      // Use FK at the planned timestamps. Only stretch the original trajectory,
+      // preserving its relative timing, velocity and acceleration constraints.
+      std::vector<Eigen::Vector3d> tcp;
+      std::vector<double> times;
+      tcp.reserve(points.size());
+      times.reserve(points.size());
+      auto state = *cursor;
+      const auto & joints = plan.trajectory_.joint_trajectory.joint_names;
+      for (const auto & point : points) {
+        if (point.positions.size() != joints.size()) {
+          throw std::runtime_error(name + "笛卡尔段缺少关节数据");
+        }
+        state.setVariablePositions(joints, point.positions);
+        tcp.push_back(state.getGlobalLinkTransform(arm.getEndEffectorLink()) * offset);
+        times.push_back(rclcpp::Duration(point.time_from_start).seconds());
+      }
+      const double scale = drawingTimeScale(
+        tcp, times, speed, limits.corner_acceleration, limits.minimum_point_time);
+      if (times.back() * scale >= std::numeric_limits<std::int32_t>::max()) {
+        throw std::runtime_error(name + "时长超出 ROS Duration 范围");
+      }
+      for (auto & point : points) {
+        point.time_from_start = rclcpp::Duration::from_seconds(
+          rclcpp::Duration(point.time_from_start).seconds() * scale);
+        for (auto & v : point.velocities) {v /= scale;}
+        for (auto & a : point.accelerations) {a /= scale * scale;}
+      }
+      append(name, std::move(plan));
+    };
+  arm.setStartState(*cursor);
+  if (strokes.empty()) {throw std::runtime_error("没有可绘制的笔画");}
+  for (std::size_t i = 0; i < strokes.size(); ++i) {
+    const auto & stroke = strokes[i];
+    if (stroke.size() < 2) {throw std::runtime_error("笔画缺少有效路径");}
+    const auto label = "第 " + std::to_string(i + 1) + " 笔";
+    const auto above = offsetAlongLift(stroke.front(), frame, lift);
+    if (i == 0) {
+      joint_move("进场", arm.setPoseTarget(endEffectorPoseForTcp(above, offset)));
+    } else {
+      // The previous stroke can end at the next start. Do not ask MoveIt
+      // to time a zero-length transfer.
+      const auto & a = strokes[i - 1].back().position;
+      const auto & b = stroke.front().position;
+      if (std::hypot(a.x - b.x, a.y - b.y, a.z - b.z) > 1e-8) {
+        line(label + "移笔", {above}, limits.stroke_speed);
+      }
+    }
+    line(label + "落笔", {stroke.front()}, limits.lift_speed);
+    line(label + "绘制", stroke, limits.stroke_speed);
+    segments.back().stroke_index = i;
+    line(label + "抬笔", {offsetAlongLift(stroke.back(), frame, lift)}, limits.lift_speed);
+  }
+  if (home) {
+    joint_move("回零", arm.setNamedTarget("home"));
+  }
+
+  auto display = node->create_publisher<moveit_msgs::msg::DisplayTrajectory>(
+    "/display_planned_path", rclcpp::QoS(1).transient_local());
+  RCLCPP_INFO(logger, "完整规划通过，共 %zu 段。绘图时夹爪闭合，请在 RViz 检查整条轨迹。",
+    preview.trajectory.size());
+  // A newline typed while planning must not authorize motion.
+  if (!isatty(STDIN_FILENO) || tcflush(STDIN_FILENO, TCIFLUSH) != 0) {
+    throw std::runtime_error("需要在交互终端确认，未执行");
+  }
+  while (rclcpp::ok()) {
+    display->publish(preview);
+    std::cout << (runtime.previewOnly() ?
+      "仅预演，r 重播，Enter 或 q 退出 > " :
+      runtime.isReal() ? "Enter 使能实机并执行，r 重播，q 取消 > " :
+      "Enter 在仿真执行，r 重播，q 取消 > ") << std::flush;
+    std::string answer;
+    if (!std::getline(std::cin, answer) || answer == "q" || answer == "Q") {
+      RCLCPP_INFO(logger, "已取消，未执行任何轨迹");
+      return false;
+    }
+    if (answer.empty()) {
+      if (runtime.previewOnly()) {return false;}
+      break;
+    }
+    if (answer != "r" && answer != "R") {
+      RCLCPP_WARN(logger, "输入无效，未执行");
+    }
+  }
+  if (!rclcpp::ok() || runtime.previewOnly()) {return false;}
+  bool previous_completed = false;
+  bool require_closed = false;
+  auto check_pose = [&](const DrawingSegment & segment, bool end) {
+    const auto & path = segment.plan.trajectory_.joint_trajectory;
+    const auto & expected = end ? path.points.back() : path.points.front();
+    using Clock = std::chrono::steady_clock;
+    const auto began = Clock::now();
+    const auto deadline = began + DrawingArrival::timeout;
+    const bool entering = require_closed && !previous_completed;
+    DrawingArrival arrival(previous_completed, end || entering, node->now().nanoseconds());
+    const auto elapsed = [&]() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count();
+      };
+    while (rclcpp::ok() && Clock::now() < deadline) {
+      const auto state = feedback.nextState(arrival.stamp(), deadline);
+      if (!state || !rclcpp::ok() || Clock::now() >= deadline) {break;}
+      const auto stamp = rclcpp::Time(state->header.stamp).nanoseconds();
+      if (stamp > node->now().nanoseconds()) {
+        throw std::runtime_error(segment.name + " 关节反馈时钟异常");
+      }
+      const auto finger = DrawingGripper::position(state->name, state->position);
+      DrawingGripper::verify(finger, require_closed ? DrawingGripper::closed : initial_finger);
+      const bool waiting = arrival.settling();
+      const auto result = arrival.observe(
+        path.joint_names, expected.positions, state->name, state->position, stamp);
+      if (result == DrawingArrival::Result::reject) {break;}
+      if (!waiting && arrival.settling()) {
+        RCLCPP_WARN(logger, "%s 等待关节收敛，%s", segment.name.c_str(), arrival.detail().c_str());
+      }
+      if (result == DrawingArrival::Result::ready) {
+        if (entering) {
+          RCLCPP_INFO(logger, "J7 夹爪连续三帧确认闭合，单指 %.2f mm", finger * 1000);
+        }
+        if (arrival.settling()) {
+          RCLCPP_INFO(logger, "%s 已连续三帧到位，等待 %ld ms", segment.name.c_str(), elapsed());
+        }
+        return;
+      }
+    }
+    throw std::runtime_error(segment.name + (end ? "未确认回零" : "起点未通过复核") +
+      "，等待 " + std::to_string(elapsed()) + " ms，" + arrival.detail());
+  };
+  check_pose(segments.front(), false);
+  DrawingSummary total;
+  const auto started = std::chrono::steady_clock::now();
+  try {
+    runtime.activate();
+    if (gripper) {
+      check_pose(segments.front(), false);
+      RCLCPP_INFO(logger, "执行 J7 夹爪闭合");
+      if (gripper->execute(close_plan) != moveit::core::MoveItErrorCode::SUCCESS) {
+        throw std::runtime_error("J7 夹爪闭合失败，未进入绘图路径");
+      }
+    }
+    require_closed = true;
+    for (const auto & segment : segments) {
+      check_pose(segment, false);
+      RCLCPP_INFO(logger, "执行 %s", segment.name.c_str());
+      const bool ok = segment.stroke_index ?
+        playStroke(arm, segment.plan, strokes.at(*segment.stroke_index), logger, segment.name,
+          make_trace(*segment.stroke_index), feedback, total) :
+        arm.execute(segment.plan) == moveit::core::MoveItErrorCode::SUCCESS;
+      if (!ok) {throw std::runtime_error(segment.name + "执行失败，停止后续轨迹");}
+      previous_completed = true;
+    }
+    if (runtime.ownsLifecycle()) {
+      check_pose(segments.back(), true);
+      runtime.finish();
+      RCLCPP_INFO(logger, "回零反馈已确认，HT 组件已停用");
+    }
+  } catch (...) {
+    runtime.onFailure();
+    throw;
+  }
+  reportDrawing(logger, "整图", total);
+  RCLCPP_INFO(logger, "执行耗时 %.2f s",
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
   return true;
 }
 
@@ -1477,6 +643,12 @@ bool returnHome(
 
 int run(int argc, char ** argv, const std::string & shape_name)
 {
+  try {
+    validateDrawingArguments(argc, argv);
+  } catch (const std::exception & error) {
+    std::cerr << error.what() << std::endl;
+    return 2;
+  }
   rclcpp::init(argc, argv);
   auto node = std::make_shared<rclcpp::Node>(
     "draw_" + shape_name,
@@ -1486,12 +658,20 @@ int run(int argc, char ** argv, const std::string & shape_name)
   std::thread executor_thread([&executor]() {executor.spin();});
 
   int exit_code = 1;
+  // Keep the subscriber alive until after the executor has stopped.
+  std::unique_ptr<TcpPositionMonitor> tcp_monitor;
   try {
+    DrawingRuntime runtime(node);
+    std::string svg_path;
+    node->get_parameter_or("svg_path", svg_path, std::string());
     bool alphabet_preview = false;
     node->get_parameter_or("alphabet_preview", alphabet_preview, false);
     alphabet_preview = alphabet_preview && shape_name == "text";
     std::string drawing_text;
-    if (shape_name == "text") {
+    if (!svg_path.empty() && (shape_name != "text" || alphabet_preview || node->has_parameter("text"))) {
+      throw std::invalid_argument("svg_path 仅供 13 号单独使用，不能与 text 或字母表预览混用");
+    }
+    if (shape_name == "text" && svg_path.empty()) {
       node->get_parameter_or("text", drawing_text, std::string());
       if (drawing_text.empty() && !alphabet_preview) {
         std::cout << "请输入 1-12 个英文字母（可含空格）：" << std::flush;
@@ -1505,6 +685,8 @@ int run(int argc, char ** argv, const std::string & shape_name)
     if (alphabet_preview) {
       default_width = 0.22;
       default_height = 0.045;
+    } else if (!svg_path.empty()) {
+      default_height = 0.0367;
     } else if (shape_name == "text") {
       const double character_count = static_cast<double>(drawing_text.size());
       default_width = std::min(0.10, 0.017 * character_count + 0.002 * (character_count - 1.0));
@@ -1520,14 +702,15 @@ int run(int argc, char ** argv, const std::string & shape_name)
       };
     const double width = double_parameter("width", default_width);
     const double height = double_parameter("height", default_height);
-    const double preview_seconds = double_parameter("preview_seconds", 3.0);
+    const double preview_seconds = double_parameter("preview_seconds", 0.0);
     const double lift_height = double_parameter("lift_height", 0.03);
     const double eef_step = double_parameter("eef_step", 0.003);
-    // Keep the drawing slow enough for the TF-driven robot and color marker
-    // to remain visually synchronized in RViz. Users can increase this value
-    // further for an even slower trace.
-    const double point_time = double_parameter("point_time", 0.10);
-    const double minimum_fraction = double_parameter("minimum_fraction", 0.98);
+    const DrawingLimits limits{
+      double_parameter("drawing_speed_m_s", 0.075),
+      double_parameter("lift_speed_m_s", 0.10),
+      double_parameter("corner_acceleration_m_s2", 1.5),
+      double_parameter("point_time", 0.0)};
+    const double error_threshold = double_parameter("trace_error_m", 0.002);
     const double default_text_line_width =
       kTextDrawingMode == TextDrawingMode::CENTERLINE ?
       std::min(0.0009, height * 0.035) : std::min(0.0008, height * 0.05);
@@ -1535,12 +718,10 @@ int run(int argc, char ** argv, const std::string & shape_name)
       "marker_line_width", shape_name == "text" ? default_text_line_width : 0.002);
     const double solid_brush_radius = double_parameter(
       "solid_brush_radius", std::max(0.0015, height * 0.07));
-    // Center of the two fingertips relative to gripper_center. Each finger's
-    // collision box is centered at x=-0.047424598 m and is 0.105050805 m
-    // long, so its forward end plane is at x=+0.0051008045 m. Planning and
-    // measured progress both use this same physical TCP.
+    // tcp_link is the configured HT fingertip midpoint. A fitted tool may
+    // supply a measured offset from this link, expressed in the link frame.
     const Eigen::Vector3d tcp_offset(
-      double_parameter("tcp_offset_x", 0.0051008045),
+      double_parameter("tcp_offset_x", 0.0),
       double_parameter("tcp_offset_y", 0.0),
       double_parameter("tcp_offset_z", 0.0));
     bool return_home = true;
@@ -1552,21 +733,26 @@ int run(int argc, char ** argv, const std::string & shape_name)
     std::int64_t heart_points_parameter = 80;
     node->get_parameter_or(
       "heart_points", heart_points_parameter, static_cast<std::int64_t>(80));
+    if (heart_points_parameter < 20 || heart_points_parameter > 4096) {
+      throw std::invalid_argument("heart_points 必须在 20 至 4096 之间");
+    }
     const int heart_points = static_cast<int>(heart_points_parameter);
     std::string drawing_plane = "front";
     node->get_parameter_or("drawing_plane", drawing_plane, std::string("front"));
-    if (
-      width <= 0.0 || height <= 0.0 || preview_seconds < 0.0 || lift_height <= 0.0 ||
-      eef_step <= 0.0 || point_time <= 0.0 || minimum_fraction <= 0.0 ||
-      minimum_fraction > 1.0 || marker_line_width <= 0.0 ||
-      solid_brush_radius <= 0.0 || heart_points < 20)
+    for (double value : {width, height, lift_height, eef_step, marker_line_width, error_threshold,
+      solid_brush_radius, limits.stroke_speed, limits.lift_speed, limits.corner_acceleration})
     {
-      throw std::invalid_argument("invalid drawing parameter");
+      if (!std::isfinite(value) || value <= 0) {
+        throw std::invalid_argument("绘图尺寸、步长、速度和加速度必须是有限正数");
+      }
     }
-
+    if (!tcp_offset.allFinite() || !std::isfinite(preview_seconds) || preview_seconds < 0 ||
+      !std::isfinite(limits.minimum_point_time) || limits.minimum_point_time < 0) {
+      throw std::invalid_argument("绘图工具偏移或时间参数无效");
+    }
     auto arm = moveit::planning_interface::MoveGroupInterface(node, "arm");
-    arm.setMaxVelocityScalingFactor(0.15);
-    arm.setMaxAccelerationScalingFactor(0.15);
+    arm.setMaxVelocityScalingFactor(1.0);
+    arm.setMaxAccelerationScalingFactor(1.0);
     arm.setPlanningTime(8.0);
 
     const auto & robot_model = arm.getRobotModel();
@@ -1576,28 +762,33 @@ int run(int argc, char ** argv, const std::string & shape_name)
       throw std::runtime_error("MoveIt named state 'pose1' is unavailable");
     }
     const std::string end_effector_link = arm.getEndEffectorLink();
-    if (end_effector_link.empty()) {
-      throw std::runtime_error("MoveIt end-effector link is empty");
+    if (end_effector_link != "tcp_link" || arm.getPlanningFrame() != "base_link") {
+      throw std::runtime_error("HT 绘图要求 base_link 和 tcp_link，请检查 MoveIt 模型");
     }
-    TcpPositionMonitor tcp_monitor(node, robot_model, end_effector_link, tcp_offset);
-    const Eigen::Isometry3d transform =
-      pose1_state.getGlobalLinkTransform(end_effector_link);
+    tcp_monitor = std::make_unique<TcpPositionMonitor>(node, robot_model, end_effector_link, tcp_offset);
+    const Eigen::Vector3d nominal = pose1_state.getGlobalLinkTransform(end_effector_link).translation();
+    const bool table = drawing_plane == "horizontal";
+    const Eigen::Vector3d origin(
+      double_parameter("center_x", table ? 0.30 : nominal.x()),
+      double_parameter("center_y", table ? 0.0 : nominal.y()),
+      double_parameter("center_z", table ? 0.18 : nominal.z()));
+    const DrawingFrame frame = drawingFrame(origin, drawing_plane);
+    const Eigen::Quaterniond orientation = frame.toolOrientation();
     geometry_msgs::msg::Pose center;
-    const Eigen::Vector3d tcp_center = transform * tcp_offset;
-    center.position.x = tcp_center.x();
-    center.position.y = tcp_center.y();
-    center.position.z = tcp_center.z();
-    const Eigen::Quaterniond orientation(transform.rotation());
+    center.position.x = origin.x();
+    center.position.y = origin.y();
+    center.position.z = origin.z();
     center.orientation.x = orientation.x();
     center.orientation.y = orientation.y();
     center.orientation.z = orientation.z();
     center.orientation.w = orientation.w();
-    const DrawingFrame frame = drawingFrame(center, drawing_plane);
 
     Shape2 shape;
     std::vector<TextStrokeLabel> text_stroke_labels;
     if (alphabet_preview) {
       shape = alphabetInspectionShape();
+    } else if (!svg_path.empty()) {
+      shape = svgShape(svg_path);
     } else if (shape_name == "heart") {
       shape = heartShape(heart_points);
     } else if (shape_name == "text") {
@@ -1608,18 +799,19 @@ int run(int argc, char ** argv, const std::string & shape_name)
       throw std::invalid_argument("unsupported drawing shape: " + shape_name);
     }
     const bool solid_text =
-      shape_name == "text" && !alphabet_preview &&
+      svg_path.empty() && shape_name == "text" && !alphabet_preview &&
       kTextDrawingMode == TextDrawingMode::SOLID;
     const SolidText solid_text_cells = solid_text ?
       filledTextShape(shape, width, height) : SolidText{};
-    const Shape2 motion_shape = solid_text ?
-      filledTextMotionShape(shape, height, solid_brush_radius) : shape;
+    const Shape2 fill = solid_text ?
+      filledTextMotionShape(shape, height, solid_brush_radius) : Shape2{};
+    const Shape2 & motion_shape = solid_text ? fill : shape;
     std::vector<std::uint8_t> solid_text_painted(solid_text_cells.size(), 0);
     const std::string drawing_label = alphabet_preview ? "alphabet inspection sheet" :
+      !svg_path.empty() ? "SVG " + svg_path :
       (shape_name == "text" ? "text '" + drawing_text + "'" : shape_name);
     int target_marker_count = 0;
-    const std::size_t marker_queue_depth = alphabet_preview ?
-      static_cast<std::size_t>(kMaximumStrokeMarkers) : 1U;
+    const std::size_t marker_queue_depth = std::max<std::size_t>(2, shape.size() + 1);
     auto marker_publisher = node->create_publisher<visualization_msgs::msg::Marker>(
       "/wit_drawing/shape",
       rclcpp::QoS(rclcpp::KeepLast(marker_queue_depth)).transient_local().reliable());
@@ -1659,7 +851,7 @@ int run(int argc, char ** argv, const std::string & shape_name)
     RCLCPP_INFO(
       node->get_logger(),
       "Published %s preview on the %s plane: width=%.3f m, height=%.3f m; "
-      "TCP offset=(%.4f, %.4f, %.4f) m; drawing starts in %.1f s",
+      "TCP offset=(%.4f, %.4f, %.4f) m; target marker preview %.1f s",
       drawing_label.c_str(), drawing_plane.c_str(), width, height,
       tcp_offset.x(), tcp_offset.y(), tcp_offset.z(), preview_seconds);
     const auto preview_deadline = std::chrono::steady_clock::now() +
@@ -1702,100 +894,32 @@ int run(int argc, char ** argv, const std::string & shape_name)
       return exit_code;
     }
 
-    bool success = true;
-    for (std::size_t stroke_index = 0;
-      stroke_index < motion_shape.size() && success; ++stroke_index)
-    {
-      const auto stroke = worldStroke(
-        motion_shape[stroke_index], center, frame, width, height);
-      const auto lifted_start = offsetAlongLift(stroke.front(), frame, lift_height);
-      RCLCPP_INFO(
-        node->get_logger(), "Stroke %zu/%zu: pen-up move to start",
-        stroke_index + 1, motion_shape.size());
-      success = moveToPose(
-        arm, lifted_start, tcp_offset, node->get_logger(), "pen-up move to stroke start");
-      if (!success) {
-        break;
-      }
-      success = moveToPose(
-        arm, stroke.front(), tcp_offset, node->get_logger(), "pen-down move to stroke start");
-      if (!success) {
-        break;
-      }
-      std::vector<double> touched_fraction(
-        stroke.size() > 1 ? stroke.size() - 1 : 0, 0.0);
-      Eigen::Vector3d previous_solid_touch{Eigen::Vector3d::Zero()};
-      bool have_previous_solid_touch = false;
-      const auto publish_touch = [&](std::size_t segment, double fraction) {
-          if (touched_fraction.empty()) {
-            return;
-          }
-          segment = std::min(segment, touched_fraction.size() - 1);
-          for (std::size_t index = 0; index < segment; ++index) {
-            touched_fraction[index] = 1.0;
-          }
-          touched_fraction[segment] = std::max(touched_fraction[segment], fraction);
-          if (solid_text) {
-            const auto & start = stroke[segment];
-            const auto & end = stroke[segment + 1];
-            const double clamped_fraction = std::clamp(fraction, 0.0, 1.0);
-            const Eigen::Vector3d current_touch(
-              start.position.x + clamped_fraction * (end.position.x - start.position.x),
-              start.position.y + clamped_fraction * (end.position.y - start.position.y),
-              start.position.z + clamped_fraction * (end.position.z - start.position.z));
-            bool changed = false;
-            if (have_previous_solid_touch) {
-              const double distance = (current_touch - previous_solid_touch).norm();
-              const int samples = std::max(
-                1, static_cast<int>(std::ceil(distance / (solid_brush_radius * 0.5))));
-              for (int sample = 1; sample <= samples; ++sample) {
-                const double ratio = static_cast<double>(sample) / samples;
-                changed = paintSolidTextAt(
-                  solid_text_cells, solid_text_painted, center, frame, width, height,
-                  previous_solid_touch + ratio * (current_touch - previous_solid_touch),
-                  solid_brush_radius) || changed;
-              }
-            } else {
-              changed = paintSolidTextAt(
-                solid_text_cells, solid_text_painted, center, frame, width, height,
-                current_touch, solid_brush_radius);
+    std::vector<Stroke> strokes;
+    for (const auto & path : motion_shape) {
+      strokes.push_back(worldStroke(path, center, frame, width, height));
+    }
+    const auto make_trace = [&](std::size_t stroke_index) -> Trace {
+        FeedbackTrace trace(marker_publisher, arm.getPlanningFrame(), stroke_index,
+          marker_line_width, error_threshold);
+        return [&, changed = false, trace = std::move(trace)](
+          const Eigen::Vector3d & p, double error, bool publish) mutable {
+            trace.add(p, error);
+            if (solid_text) {
+              changed |= paintSolidTextAt(solid_text_cells, solid_text_painted,
+                center, frame, width, height, p, solid_brush_radius);
             }
-            previous_solid_touch = current_touch;
-            have_previous_solid_touch = true;
+            if (!publish) {return;}
             if (changed) {
-              publishSolidTextMarker(
-                marker_publisher, node, arm.getPlanningFrame(), solid_text_cells,
-                solid_text_painted, center, frame, width, height);
+              changed = false;
+              publishSolidTextMarker(marker_publisher, node, arm.getPlanningFrame(),
+                solid_text_cells, solid_text_painted, center, frame, width, height);
             }
-          } else {
-            publishTouchedStroke(
-              marker_publisher, node, arm.getPlanningFrame(), stroke_index,
-              stroke, touched_fraction, marker_line_width);
-          }
-        };
-      success = executeCartesian(
-        arm, stroke, tcp_offset, node->get_logger(), "drawing stroke",
-        eef_step, point_time, minimum_fraction, publish_touch,
-        [&tcp_monitor](Eigen::Vector3d & position) {return tcp_monitor.position(position);});
-      if (!success) {
-        break;
-      }
-      const auto lifted_end = offsetAlongLift(stroke.back(), frame, lift_height);
-      success = executeCartesian(
-        arm, {lifted_end}, tcp_offset, node->get_logger(), "pen-up",
-        eef_step, point_time, minimum_fraction);
-    }
-
-    if (success && solid_text) {
-      std::fill(solid_text_painted.begin(), solid_text_painted.end(), 1);
-      publishSolidTextMarker(
-        marker_publisher, node, arm.getPlanningFrame(), solid_text_cells,
-        solid_text_painted, center, frame, width, height);
-    }
-
-    if (return_home && rclcpp::ok()) {
-      success = returnHome(arm, node->get_logger()) && success;
-    }
+            trace.publish();
+          };
+      };
+    const bool success = runDrawing(node, arm, strokes, frame, tcp_offset, lift_height, eef_step,
+      limits, return_home, make_trace, *tcp_monitor, runtime);
+    if (!success) {exit_code = 0;}
     if (success) {
       RCLCPP_INFO(node->get_logger(), "%s drawing completed", drawing_label.c_str());
       exit_code = 0;

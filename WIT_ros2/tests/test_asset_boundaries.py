@@ -4,6 +4,8 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+import yaml
+
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -23,7 +25,7 @@ def test_moveit_configuration_stays_in_ros2_not_camera_or_vision() -> None:
     assert not forbidden
 
 
-def test_both_moveit_products_reuse_canonical_pinocchio_solver() -> None:
+def test_both_moveit_products_use_official_kdl_for_full_pose_ik() -> None:
     configs = (
         REPOSITORY_ROOT / (
             "WIT_ros2/workspaces/Wit_Rebot_HT/src/"
@@ -35,21 +37,22 @@ def test_both_moveit_products_reuse_canonical_pinocchio_solver() -> None:
         ),
     )
     for config in configs:
-        source = config.read_text(encoding="utf-8")
-        assert (
-            "wit_pinocchio_moveit_plugin/WitPinocchioKinematicsPlugin"
-            in source
-        )
-        assert "KDLKinematicsPlugin" not in source
-
-    dm_srdf = ET.parse(
-        REPOSITORY_ROOT
-        / "WIT_ros2/workspaces/Wit_Rebot_DM/src/"
-        / "rebotarm_moveit_config/config/Wit_Rebot_DM.srdf"
-    ).getroot()
-    dm_chain = dm_srdf.find("./group[@name='arm']/chain")
-    assert dm_chain is not None
-    assert dm_chain.get("tip_link") == "tcp_link"
+        arm = yaml.safe_load(config.read_text(encoding="utf-8"))["arm"]
+        assert arm["kinematics_solver"] == "kdl_kinematics_plugin/KDLKinematicsPlugin"
+        assert arm["position_only_ik"] is False
+        assert arm["kinematics_solver_timeout"] > 0
+        assert not {"max_iterations", "tolerance", "damping", "step_size"}.intersection(arm)
+        manifest = ET.parse(config.parents[1] / "package.xml")
+        deps = {node.text for node in manifest.findall("exec_depend")}
+        assert "moveit_kinematics" in deps
+        assert "wit_pinocchio_moveit_plugin" not in deps
+        srdfs = list(config.parent.glob("*.srdf"))
+        assert srdfs
+        for srdf in srdfs:
+            chain = ET.parse(srdf).find("./group[@name='arm']/chain")
+            assert chain is not None, srdf
+            assert chain.get("base_link") == "base_link"
+            assert chain.get("tip_link") == "tcp_link"
 
 
 def test_moveit_launches_use_the_humble_shutdown_compatibility_wrapper() -> None:
@@ -365,6 +368,50 @@ def test_wit_rebot_ht_rviz_loads_drawing_marker_without_looping_trajectories() -
     assert marker_display["Queue Size"] == 10
 
 
+def test_drawing_previews_all_segments_and_rejects_incomplete_or_stale_paths() -> None:
+    source = (REPOSITORY_ROOT / (
+        "WIT_commissioning/demos/Wit_Rebot_HT/src/shape_drawing.cpp"
+    )).read_text(encoding="utf-8")
+    heart = source.split("bool runDrawing(", 1)[1].split("int run(", 1)[0]
+    planning, playing = heart.split("display->publish(preview);")
+    assert "fraction >= 1.0" in planning
+    assert 'joint_move("回零"' in planning
+    assert "preview.trajectory.push_back(plan.trajectory_)" in planning
+    assert "arm.execute(" not in planning and "playStroke(" not in planning
+    assert "arm.plan(" not in playing and "computeCartesianPath(" not in playing
+    cancel = playing.index("return false;", playing.index('answer == "q"'))
+    confirm = playing.index("answer.empty()")
+    guard = playing.index("arrival.observe(")
+    assert "feedback.nextState(arrival.stamp(), deadline)" in playing
+    assert "DrawingArrival arrival(previous_completed, end || entering," in playing
+    assert "DrawingGripper::verify(finger, require_closed ? DrawingGripper::closed : initial_finger)" in playing
+    assert playing.index("if (!ok)") < playing.index("previous_completed = true;")
+    assert cancel < confirm < guard < playing.index("arm.execute(segment.plan)")
+    assert guard < playing.index("playStroke(arm, segment.plan")
+    enable = playing.index("runtime.activate()")
+    assert "runtime.checkBeforePlanning()" in planning
+    assert confirm < playing.index("if (runtime.previewOnly()) {return false;}") < enable
+    assert playing.index("check_pose(segments.front(), false)") < enable
+    assert 'gripper.setNamedTarget("close")' in source
+    assert "gripper->execute" not in planning and "planDrawingClose(" not in playing
+    assert planning.index("preview.trajectory.push_back(close_plan.trajectory_)") < planning.index(
+        "cursor->setVariablePosition(DrawingGripper::joint, DrawingGripper::closed)"
+    ) < planning.index('joint_move("进场"')
+    close = playing.index("gripper->execute(close_plan)")
+    assert enable < playing.index("check_pose(segments.front(), false)", enable) < close
+    assert close < playing.index("require_closed = true;") < playing.index("check_pose(segment, false)") < playing.index("arm.execute(segment.plan)")
+    assert playing.index("check_pose(segments.back(), true)") < playing.index("runtime.finish()")
+    assert "runtime.onFailure()" in playing
+    assert 'line(label + "移笔", {above}, limits.stroke_speed)' in planning
+    assert 'drawingTimeScale(' in planning
+    assert 'double_parameter("tcp_offset_x", 0.0)' in source
+    assert 'end_effector_link != "tcp_link"' in source
+    assert "i < strokes.size()" in planning
+    assert "segments.back().stroke_index = i" in planning
+    assert "make_trace(*segment.stroke_index)" in playing
+    assert "returnHome(" not in source
+
+
 def test_wit_rebot_ht_shape_drawing_uses_thin_blue_trace_and_readable_front_axis() -> None:
     source_path = REPOSITORY_ROOT / (
         "WIT_commissioning/demos/Wit_Rebot_HT/src/shape_drawing.cpp"
@@ -374,5 +421,11 @@ def test_wit_rebot_ht_shape_drawing_uses_thin_blue_trace_and_readable_front_axis
     assert '"marker_line_width", shape_name == "text" ? default_text_line_width : 0.002' in source
     assert "visualization_msgs::msg::Marker::LINE_STRIP" in source
     assert "0.05F, 0.35F, 1.0F" in source
-    assert "Eigen::Vector3d(-radial.y(), radial.x(), 0.0)" in source
-    assert "publishTouchedStroke" in source
+    canvas = (REPOSITORY_ROOT / "WIT_tasks/drawing/canvas.hpp").read_text(encoding="utf-8")
+    feedback = source_path.with_name("drawing_feedback.hpp").read_text(encoding="utf-8")
+    assert "Eigen::Vector3d(-radial.y(), radial.x(), 0.0)" in canvas
+    assert "frame.toolOrientation()" in source
+    assert "metrics.add(sample.point, sample.seconds)" in source
+    assert 'marker_.ns = "wit_drawing_feedback"' in feedback
+    assert "error > threshold_" in feedback
+    assert "publishTouchedStroke" not in source

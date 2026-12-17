@@ -6,7 +6,6 @@ import pytest
 from pydantic import ValidationError
 import app
 from backend.services.ros_control import (
-    DEMO_SAFE_HOME_VELOCITY_SCALING,
     FEEDBACK_TIMEOUT,
     HEARTBEAT_TIMEOUT,
     RosConflictError,
@@ -109,86 +108,35 @@ def test_authorized_gripper_only_move_does_not_send_an_arm_target():
     }]
 
 
-def test_terminal_demo_converts_web_authorization_to_internal_ros_lease():
+@pytest.mark.parametrize("position", [-0.01, 0.05, float("nan")])
+def test_gripper_only_move_rejects_invalid_targets_before_sending(position):
     session = owned_session(control_allowed=True, motion_blocked=False)
+    with pytest.raises(ValueError, match="URDF"):
+        asyncio.run(session.move(session.session_id, None, .2, position))
+    assert not session.status(session.session_id)["executing"]
+
+
+def test_revoking_authorization_stops_motion_and_blocks_gripper_without_disabling():
+    session = owned_session(control_allowed=True, motion_blocked=False, executing=True)
     commands = []
 
     async def send(command):
         commands.append(command)
-        if command["command"] == "demo_move":
-            session._status.update(executing=False, error=None)
 
     session._send = send
-
-    async def exercise():
-        status = await session.reserve_demo(session.session_id)
-        assert status["motion_blocked"] and not status["control_allowed"]
-        with pytest.raises(RosConflictError, match="未勾选"):
-            await session.move(session.session_id, [0.1] * 6, 0.2)
-        result = await session.demo_move(
-            session.session_id, [0.1] * 6, 0.2
-        )
-        assert result["feedback_valid"]
-
-    asyncio.run(exercise())
-    assert commands == [{
-        "command": "demo_move", "positions": [0.1] * 6,
-        "velocity_scaling": 0.2, "gripper_position": None,
-    }]
+    status = asyncio.run(session.set_control_allowed(session.session_id, False))
+    assert commands == [{"command": "stop"}]
+    assert status["motors_enabled"] and status["motion_blocked"]
+    with pytest.raises(RosConflictError, match="未勾选"):
+        asyncio.run(session.move(session.session_id, None, .2, .02))
+    assert len(commands) == 1
 
 
-def test_demo_cubic_timing_respects_half_radian_physical_limit():
+def test_cubic_timing_respects_half_radian_physical_limit():
     # A zero-velocity cubic peaks at 1.5x average velocity.  Moving one radian
     # at the active 0.5 rad/s runtime limit therefore requires three seconds.
     assert cubic_segment_duration([1.0], [0.0], [0.5], 1.0) == pytest.approx(3.0)
     assert cubic_segment_duration([1.0], [0.0], [0.5], 0.5) == pytest.approx(6.0)
-
-
-def test_terminal_demo_gripper_requires_confirmed_contact():
-    session = owned_session(control_allowed=True, motion_blocked=False)
-
-    async def operation(name, timeout=0, **fields):
-        assert name == "gripper_grasp"
-        assert fields == {"grip": "soft", "minimum_travel_rad": 0.3}
-        return {"ok": True, "grasp_result": "HELD"}
-
-    session._run_operation = operation
-
-    async def exercise():
-        await session.reserve_demo(session.session_id)
-        result = await session.demo_gripper_grasp(
-            session.session_id, "soft", 0.3
-        )
-        assert result["grasp_result"] == "HELD"
-
-    asyncio.run(exercise())
-
-
-def test_terminal_demo_gripper_failure_preserves_last_feedback_and_unmet_gate():
-    session = owned_session(control_allowed=True, motion_blocked=False)
-    diagnostic = {
-        "ok": True,
-        "grasp_result": "TIMEOUT",
-        "grasp_target_position_rad": 0.42,
-        "grasp_measured_position_rad": 0.47,
-        "grasp_velocity_rad_s": 0.01,
-        "grasp_torque_nm": 0.08,
-        "grasp_closure_travel_rad": 0.75,
-        "grasp_unmet_criteria": ["torque_rise", "target_lag"],
-    }
-
-    async def operation(_name, timeout=0, **_fields):
-        return dict(diagnostic)
-
-    session._run_operation = operation
-
-    async def exercise():
-        await session.reserve_demo(session.session_id)
-        with pytest.raises(RosUnavailableError, match="torque_rise") as error:
-            await session.demo_gripper_grasp(session.session_id, "soft", 0.3)
-        assert error.value.details == diagnostic
-
-    asyncio.run(exercise())
 
 
 def test_gripper_http_failure_keeps_structured_diagnostics():
@@ -208,74 +156,6 @@ def test_gripper_http_failure_keeps_structured_diagnostics():
     assert response.detail["error"] == "J7 TIMEOUT"
     assert response.detail["grasp_target_position_rad"] == 0.4
     assert response.detail["grasp_unmet_criteria"] == ["torque_rise"]
-
-
-def test_terminal_demo_abort_stops_and_holds_without_disabling():
-    session = owned_session(
-        control_allowed=True, motion_blocked=False, executing=True,
-    )
-    commands = []
-    operations = []
-
-    async def send(command):
-        commands.append(command)
-
-    async def operation(name, timeout=0, **fields):
-        operations.append(name)
-        return {"motors_enabled": False}
-
-    session._send = send
-    session._run_operation = operation
-
-    async def exercise():
-        await session.reserve_demo(session.session_id)
-        # Simulate a segment in flight when Ctrl+C/session shutdown arrives.
-        session._status["executing"] = True
-        status = await session.finish_demo(session.session_id, safe_home=False)
-        assert status["motors_enabled"]
-        assert status["motion_blocked"] and not status["control_allowed"]
-
-    asyncio.run(exercise())
-    assert commands == [{"command": "stop"}, {"command": "stop"}]
-    assert operations == []
-
-
-def test_terminal_demo_success_uses_one_normal_speed_home_then_disables():
-    session = owned_session(control_allowed=True, motion_blocked=False)
-    commands = []
-    operations = []
-
-    async def send(command):
-        commands.append(command)
-        if command["command"] == "demo_move":
-            session._status.update(executing=False, error=None)
-
-    async def operation(name, timeout=0, **_fields):
-        operations.append(name)
-        return {
-            "motors_enabled": False,
-            "control_ready": False,
-            "hardware_ready": True,
-        }
-
-    session._send = send
-    session._run_operation = operation
-
-    async def exercise():
-        await session.reserve_demo(session.session_id)
-        result = await session.finish_demo(session.session_id, safe_home=True)
-        assert not result["motors_enabled"]
-        assert result["motion_blocked"]
-
-    asyncio.run(exercise())
-    assert DEMO_SAFE_HOME_VELOCITY_SCALING == 1.0
-    assert commands == [{
-        "command": "demo_move",
-        "positions": [0.0] * 6,
-        "velocity_scaling": 1.0,
-        "gripper_position": None,
-    }]
-    assert operations == ["disable"]
 
 
 def test_live_follow_coalesces_to_latest_target_and_stop_preserves_authorization():

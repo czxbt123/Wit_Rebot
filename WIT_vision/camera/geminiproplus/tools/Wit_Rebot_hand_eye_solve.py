@@ -4,17 +4,23 @@
 import argparse
 import copy
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 
 import numpy as np
 import yaml
 
 from wit_vision.calibration.dataset import load_manifest
-from wit_vision.calibration.hand_eye import HandEyeSample, solve_all_methods
+from wit_vision.calibration.hand_eye import (
+    HandEyeSample,
+    robust_upper_outlier_mask,
+    solve_all_methods,
+    static_board_residuals,
+)
 from wit_vision.geometry.transforms import rotation_error_deg
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("WIT_CAMERA_ROOT", Path(__file__).resolve().parents[1]))
 MANIFEST = ROOT / "records" / "calibration" / "hand_eye" / "dataset.json"
 
 
@@ -90,6 +96,26 @@ def main() -> int:
         help="one-based dataset sample indices to exclude, separated by commas",
     )
     parser.add_argument(
+        "--auto-exclude-outliers",
+        action="store_true",
+        help=(
+            "iteratively reject static-board residual outliers with a robust "
+            "median/MAD rule before the final solve"
+        ),
+    )
+    parser.add_argument(
+        "--outlier-mad-scale",
+        type=float,
+        default=3.0,
+        help="robust one-sided outlier threshold in scaled MAD units (default: 3)",
+    )
+    parser.add_argument(
+        "--maximum-auto-exclusions",
+        type=int,
+        default=3,
+        help="safety cap for automatic exclusions (default: 3)",
+    )
+    parser.add_argument(
         "--joint-angle-corrections",
         default="0,0,0,0,0,0",
         help=(
@@ -104,22 +130,110 @@ def main() -> int:
     )
     args = parser.parse_args()
     excluded = _sample_indices(args.exclude_samples)
+    manually_excluded = set(excluded)
+    if args.outlier_mad_scale <= 0.0:
+        parser.error("--outlier-mad-scale must be positive")
+    if args.maximum_auto_exclusions < 0:
+        parser.error("--maximum-auto-exclusions must be non-negative")
     corrections = _comma_separated_floats(
         args.joint_angle_corrections, 6, "--joint-angle-corrections"
     )
     manifest_path = args.manifest.expanduser().resolve()
     data = load_manifest(manifest_path, "eye_in_hand")
     corrected_samples = _recompute_robot_poses(data["samples"], corrections)
-    samples = [
-        HandEyeSample.from_dict(sample)
+    reprojection_excluded = {
+        index
         for index, sample in enumerate(corrected_samples, start=1)
-        if index not in excluded
         if sample.get("reprojection_error_px", float("inf"))
-        <= args.maximum_reprojection_error
-    ]
+        > args.maximum_reprojection_error
+    }
+
+    def usable_samples() -> tuple[list[int], list[HandEyeSample]]:
+        indexed = [
+            (index, HandEyeSample.from_dict(sample))
+            for index, sample in enumerate(corrected_samples, start=1)
+            if index not in excluded
+            if index not in reprojection_excluded
+        ]
+        return [item[0] for item in indexed], [item[1] for item in indexed]
+
+    sample_indices, samples = usable_samples()
     if len(samples) < 8:
         print(f"Need at least 8 usable samples; found {len(samples)}")
         return 2
+
+    auto_excluded: list[int] = []
+    outlier_iterations: list[dict] = []
+    solutions = solve_all_methods(samples)
+    if args.auto_exclude_outliers:
+        while len(auto_excluded) < args.maximum_auto_exclusions and len(samples) > 8:
+            best_iteration = solutions[0]
+            translation_residuals, rotation_residuals = static_board_residuals(
+                samples, best_iteration.gripper_from_camera
+            )
+            translation_mask, translation_stats = robust_upper_outlier_mask(
+                translation_residuals,
+                mad_scale=args.outlier_mad_scale,
+                minimum_scale=0.00025,
+            )
+            rotation_mask, rotation_stats = robust_upper_outlier_mask(
+                rotation_residuals,
+                mad_scale=args.outlier_mad_scale,
+                minimum_scale=0.02,
+            )
+            candidate_positions = np.flatnonzero(translation_mask | rotation_mask)
+            if candidate_positions.size == 0:
+                break
+
+            translation_scale = max(translation_stats["robust_sigma"], 1e-12)
+            rotation_scale = max(rotation_stats["robust_sigma"], 1e-12)
+            robust_scores = np.maximum(
+                (translation_residuals - translation_stats["median"])
+                / translation_scale,
+                (rotation_residuals - rotation_stats["median"])
+                / rotation_scale,
+            )
+            position = int(
+                candidate_positions[
+                    np.argmax(robust_scores[candidate_positions])
+                ]
+            )
+            dataset_index = sample_indices[position]
+            iteration = {
+                "excluded_one_based_index": dataset_index,
+                "method_before_exclusion": best_iteration.method,
+                "translation_residual_m": float(translation_residuals[position]),
+                "rotation_residual_deg": float(rotation_residuals[position]),
+                "translation_threshold_m": translation_stats["threshold"],
+                "rotation_threshold_deg": rotation_stats["threshold"],
+                "robust_score": float(robust_scores[position]),
+                "score_before_exclusion": best_iteration.score,
+            }
+            excluded.add(dataset_index)
+            next_sample_indices, next_samples = usable_samples()
+            next_solutions = solve_all_methods(next_samples)
+            iteration["score_after_exclusion"] = next_solutions[0].score
+            if next_solutions[0].score >= best_iteration.score:
+                excluded.remove(dataset_index)
+                iteration["accepted"] = False
+                outlier_iterations.append(iteration)
+                print(
+                    f"Rejected automatic exclusion of sample {dataset_index}: "
+                    "the hand-eye score did not improve"
+                )
+                break
+            iteration["accepted"] = True
+            auto_excluded.append(dataset_index)
+            sample_indices, samples = next_sample_indices, next_samples
+            solutions = next_solutions
+            outlier_iterations.append(iteration)
+            print(
+                "Auto-excluded sample "
+                f"{dataset_index}: translation={translation_residuals[position] * 1000:.3f} mm "
+                f"(threshold={translation_stats['threshold'] * 1000:.3f} mm), "
+                f"rotation={rotation_residuals[position]:.4f} deg "
+                f"(threshold={rotation_stats['threshold']:.4f} deg)"
+            )
 
     reference = samples[0].base_from_gripper
     rotation_span = max(
@@ -128,7 +242,6 @@ def main() -> int:
     )
     translations = np.array([sample.base_from_gripper[:3, 3] for sample in samples])
     translation_span = float(np.max(np.linalg.norm(translations - translations[0], axis=1)))
-    solutions = solve_all_methods(samples)
     best = solutions[0]
     output = args.output.expanduser().resolve()
     result = {
@@ -142,6 +255,15 @@ def main() -> int:
         "dataset": str(manifest_path),
         "sample_filter": {
             "excluded_one_based_indices": sorted(excluded),
+            "manual_excluded_one_based_indices": sorted(manually_excluded),
+            "automatic_outlier_rejection": {
+                "enabled": bool(args.auto_exclude_outliers),
+                "mad_scale": args.outlier_mad_scale,
+                "maximum_exclusions": args.maximum_auto_exclusions,
+                "excluded_one_based_indices": auto_excluded,
+                "iterations": outlier_iterations,
+            },
+            "reprojection_excluded_one_based_indices": sorted(reprojection_excluded),
             "maximum_reprojection_error_px": args.maximum_reprojection_error,
         },
         "kinematic_diagnosis": {

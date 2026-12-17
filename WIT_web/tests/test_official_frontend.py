@@ -2,6 +2,7 @@ import asyncio
 from xml.etree import ElementTree as ET
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from app import (
@@ -46,16 +47,18 @@ def test_official_frontend_receives_only_panthera_assets():
     relative_meshes = {m.attrib["filename"].removeprefix("package://wit_description_ros/") for m in robot.iter("mesh")}
     assert {url.removeprefix("/description/") for url in files.values() if url.startswith("/description/")} == relative_meshes
     assert all(path.startswith("meshes/Wit_Rebot_HT/") for path in relative_meshes)
-    assert "camera_link" in {link.attrib["name"] for link in robot.findall("link")}
+    config = asyncio.run(official_config())
+    assert ("camera_link" in {link.attrib["name"] for link in robot.findall("link")}) == config["accessories"]["camera"]["enabled"]
+    assert config["end_effector_offset"] == float(robot.find("./joint[@name='tcp_joint']/origin").attrib["xyz"].split()[0])
 
 
 def test_official_config_reports_the_active_accessories():
     config = asyncio.run(official_config())
-    assert config["accessories"] == {
-        "camera": {"enabled": True, "model": "gemini_pro_plus"},
-        "finger_rings": {"enabled": False},
-        "handle": {"enabled": False},
-    }
+    root = Path(__file__).resolve().parents[2]
+    source = yaml.safe_load((root / "WIT_description/urdf/Wit_Rebot_HT_accessories.yaml").read_bytes())
+    for part in ("camera", "finger_rings", "handle"):
+        assert config["accessories"][part]["enabled"] is bool(source[part]["enabled"])
+    assert config["accessories"]["camera"]["model"] == source["camera"]["model"]
 
 
 def test_web_uses_the_canonical_gripper_and_tcp_chain():
@@ -71,14 +74,14 @@ def test_official_model_graph_runs_inside_local_ros_framework():
     root = Path(__file__).resolve().parents[1]
     main = (root / "frontend/src/main.js").read_text(encoding="utf-8")
     connection = (root / "frontend/src/robot/RobotConnection.js").read_text(encoding="utf-8")
-    baseline = (root / "OFFICIAL_FRONTEND_BASELINE.md").read_text(encoding="utf-8")
+    baseline = (root / "README.md").read_text(encoding="utf-8")
     assert "ModelGraphView" in main and "MeasurementController" in main
     assert "import * as d3 from 'd3'" in main
     assert "/api/ros/connect" in connection and "/api/ros/move" in connection
     assert "b0ef69d03de38110431f944d7d68715ff8f732fa" in baseline
 
 
-def test_connection_card_only_renders_ros_controls():
+def test_connection_card_exposes_direct_and_ros_controls():
     root = Path(__file__).resolve().parents[1]
     html = (root / "frontend/index.html").read_text(encoding="utf-8")
     connection_ui = (root / "frontend/src/ui/ConnectionUI.js").read_text(encoding="utf-8")

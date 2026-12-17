@@ -12,6 +12,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import time
@@ -42,6 +43,7 @@ from wit_vision.runtime.robot_pose import (  # noqa: E402
     stationary_pair,
 )
 from wit_vision.geometry.transforms import rotation_error_deg  # noqa: E402
+from wit_vision.camera.selection import selected_camera_paths  # noqa: E402
 from wit_vision.grasping.collision import CollisionSweep  # noqa: E402
 from WIT_commissioning.common.witd_launcher import active_payload  # noqa: E402
 from wit_vision.grasping import (  # noqa: E402
@@ -51,7 +53,6 @@ from wit_vision.grasping import (  # noqa: E402
     evaluate_grasp_safety,
     fingertip_mesh,
     lift_tcp_for_front_mesh_clearance,
-    lower_tcp_to_front_mesh_clearance,
     load_stl_vertices,
     oblique_leading_edge_lowering,
     make_grasp_waypoints,
@@ -63,14 +64,6 @@ from wit_vision.grasping import (  # noqa: E402
 
 
 RECORDS = PROJECT_ROOT / "WIT_vision/graspnet/records"
-HAND_EYE = (
-    PROJECT_ROOT
-    / "WIT_vision/camera/geminiproplus/calibration/hand_eye.yaml"
-)
-FACTORY_RGBD = (
-    PROJECT_ROOT
-    / "WIT_vision/camera/geminiproplus/calibration/factory_rgbd.yaml"
-)
 GRASPNET_CONFIG = PROJECT_ROOT / "WIT_vision/graspnet/config/graspnet.yaml"
 GRASPNET_ROOT = PROJECT_ROOT / "WIT_vision/graspnet"
 
@@ -189,6 +182,21 @@ def _solve_waypoints(model, current_joints: np.ndarray, waypoints):
             return solved, False
         seed = result.q
     return solved, True
+
+
+def _covered_by_validated_pose(pose, validated, post):
+    """Only a better, collision-checked TCP pose may suppress a similar one."""
+    distance = float(post["nms_translation_threshold_m"])
+    cosine = np.cos(np.deg2rad(float(post["nms_rotation_threshold_deg"])))
+    for attempt in validated:
+        other = attempt["camera_from_tcp"]
+        if np.linalg.norm(pose[:3, 3] - other[:3, 3]) > distance:
+            continue
+        for _, variant in _orientation_variants(pose):
+            relative = other[:3, :3].T @ variant[:3, :3]
+            if (np.trace(relative) - 1.0) / 2.0 >= cosine:
+                return True
+    return False
 
 
 def _orientation_variants(color_camera_from_tcp: np.ndarray):
@@ -335,15 +343,18 @@ def _camera_tcp_for_orientation(
         effective_front_mesh_clearance_m = (
             front_mesh_clearance_m - oblique_contact_descent_m
         )
-        tcp_depth, mesh_lowering_m, minimum_mesh_height_before_lowering_m = (
-            lower_tcp_to_front_mesh_clearance(
-                tcp_depth,
-                rotation_depth,
-                front_mesh_vertices,
-                np.asarray(normal_depth, dtype=np.float64),
-                float(support["offset"]),
-                local_support_height_m,
-                effective_front_mesh_clearance_m,
+        # The object-local grasp geometry has already selected the desired
+        # fingertip enclosure.  Mesh validation is deliberately one-sided:
+        # it may lift the hand away from the support, but it must never pull a
+        # valid target pose farther down toward the table.  The previous
+        # contact-lowering pass silently changed a 75% enclosure into a much
+        # deeper grasp after the RGB-D calculation had completed.
+        mesh_lowering_m = 0.0
+        minimum_mesh_height_before_lowering_m = float(
+            np.min(
+                (front_mesh_vertices @ rotation_depth.T + tcp_depth)
+                @ np.asarray(normal_depth, dtype=np.float64)
+                + float(support["offset"])
             )
         )
         shifted_depth, mesh_lift_m, minimum_mesh_height_m = (
@@ -390,16 +401,238 @@ def _joint_path_cost(current_joints: np.ndarray, solved: list[dict]) -> float:
     return cost
 
 
-def _natural_attempt_key(item: dict) -> tuple[float, float, float, int]:
-    """Prefer a natural jaw direction before minimizing joint travel.
+def _tabletop_task_axes(
+    target_cloud: np.ndarray,
+    support_normal_depth: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Estimate the object's long/short axes in the fitted support plane."""
 
-    Every item reaching this selector has already passed the point-cloud,
-    support, fingertip and IK checks.  A large local roll rotates the closing
-    axis away from the target PCA direction and was observed to produce an
-    awkward J6 flip on otherwise ordinary top-down grasps.  Treat that roll as
-    a real planning cost, then use total arm travel and GraspNet score to break
-    ties.  Exact/original candidates have no adjustment and therefore no
-    orientation penalty.
+    points = np.asarray(target_cloud, dtype=np.float64)
+    normal = np.asarray(support_normal_depth, dtype=np.float64)
+    if points.ndim != 2 or points.shape[1] != 3 or len(points) < 16:
+        raise ValueError("target cloud needs at least 16 finite XYZ points")
+    if not np.all(np.isfinite(points)) or not np.all(np.isfinite(normal)):
+        raise ValueError("target cloud and support normal must be finite")
+    normal /= np.linalg.norm(normal)
+    centered = points - np.median(points, axis=0)
+    planar = centered - np.outer(centered @ normal, normal)
+    eigenvalues, eigenvectors = np.linalg.eigh(planar.T @ planar)
+    if float(eigenvalues[-1]) < 1e-12:
+        raise ValueError("target cloud has no stable in-plane principal axis")
+    long_axis = eigenvectors[:, -1]
+    long_axis -= normal * float(long_axis @ normal)
+    long_axis /= np.linalg.norm(long_axis)
+    short_axis = np.cross(normal, long_axis)
+    short_axis /= np.linalg.norm(short_axis)
+    return long_axis, short_axis
+
+
+def _task_pose_metrics(
+    attempt: dict,
+    color_from_depth: np.ndarray,
+    support_normal_depth: np.ndarray,
+    target_long_axis_depth: np.ndarray,
+    target_short_axis_depth: np.ndarray,
+    longitudinal_lower_m: float,
+    longitudinal_upper_m: float,
+) -> dict:
+    """Measure tabletop approach and jaw alignment for one planned TCP pose."""
+
+    depth_from_color_rotation = np.asarray(
+        color_from_depth[:3, :3], dtype=np.float64
+    ).T
+    rotation_depth = depth_from_color_rotation @ np.asarray(
+        attempt["camera_from_tcp"][:3, :3], dtype=np.float64
+    )
+    normal = np.asarray(support_normal_depth, dtype=np.float64)
+    normal /= np.linalg.norm(normal)
+    short_axis = np.asarray(target_short_axis_depth, dtype=np.float64)
+    short_axis /= np.linalg.norm(short_axis)
+    long_axis = np.asarray(target_long_axis_depth, dtype=np.float64)
+    long_axis /= np.linalg.norm(long_axis)
+    approach = rotation_depth[:, 0]
+    closing_axis = rotation_depth[:, 1]
+    approach_angle_deg = math.degrees(
+        math.acos(float(np.clip(approach @ -normal, -1.0, 1.0)))
+    )
+    # Parallel jaws are symmetric under a 180 degree closing-axis reversal.
+    closing_axis_error_deg = math.degrees(
+        math.acos(float(np.clip(abs(closing_axis @ short_axis), -1.0, 1.0)))
+    )
+    depth_from_color = np.linalg.inv(np.asarray(color_from_depth, dtype=np.float64))
+    tcp_depth = depth_from_color @ np.asarray(
+        attempt["camera_from_tcp"], dtype=np.float64
+    )
+    longitudinal_position_m = float(tcp_depth[:3, 3] @ long_axis)
+    longitudinal_span_m = longitudinal_upper_m - longitudinal_lower_m
+    longitudinal_fraction = (
+        (longitudinal_position_m - longitudinal_lower_m) / longitudinal_span_m
+        if longitudinal_span_m > 1e-9
+        else 0.5
+    )
+    return {
+        "approach_angle_from_support_normal_deg": approach_angle_deg,
+        "closing_axis_error_from_target_short_axis_deg": closing_axis_error_deg,
+        "longitudinal_fraction": longitudinal_fraction,
+        "longitudinal_position_m": longitudinal_position_m,
+    }
+
+
+def _shift_tcp_to_target_longitudinal_fraction(
+    camera_from_tcp: np.ndarray,
+    color_from_depth: np.ndarray,
+    target_cloud: np.ndarray,
+    target_long_axis_depth: np.ndarray,
+    preferred_fraction: float,
+    maximum_shift_m: float,
+) -> tuple[np.ndarray, float]:
+    """Move a candidate along the object's long axis, preserving its pose."""
+
+    pose = np.asarray(camera_from_tcp, dtype=np.float64).copy()
+    long_axis = np.asarray(target_long_axis_depth, dtype=np.float64)
+    long_axis /= np.linalg.norm(long_axis)
+    projections = np.asarray(target_cloud, dtype=np.float64) @ long_axis
+    lower_m, upper_m = np.quantile(projections, [0.05, 0.95])
+    desired_m = float(lower_m + preferred_fraction * (upper_m - lower_m))
+    depth_from_color = np.linalg.inv(np.asarray(color_from_depth, dtype=np.float64))
+    tcp_depth = depth_from_color @ pose
+    current_m = float(tcp_depth[:3, 3] @ long_axis)
+    shift_m = float(np.clip(desired_m - current_m, -maximum_shift_m, maximum_shift_m))
+    pose[:3, 3] += color_from_depth[:3, :3] @ (long_axis * shift_m)
+    return pose, shift_m
+
+
+def _annotate_and_filter_task_poses(
+    attempts: list[dict],
+    input_path: Path,
+    color_from_depth: np.ndarray,
+    support_normal_depth: np.ndarray,
+    config: dict,
+) -> tuple[list[dict], list[dict], dict]:
+    """Apply task-level tabletop pose constraints before whole-arm planning."""
+
+    settings = config.get("task_pose_constraints", {})
+    statistics = {
+        "enabled": bool(settings.get("enabled", True)),
+        "evaluated": 0,
+        "approach_angle_removed": 0,
+        "closing_axis_alignment_removed": 0,
+        "unavailable_reason": None,
+    }
+    if not statistics["enabled"]:
+        return attempts, [], statistics
+    capture_path = input_path.with_suffix(".npz")
+    if not capture_path.is_file():
+        statistics["unavailable_reason"] = f"capture not found: {capture_path}"
+        return attempts, [], statistics
+    with np.load(capture_path) as capture:
+        target_cloud = np.asarray(capture["target_cloud"], dtype=np.float64)
+    try:
+        long_axis, short_axis = _tabletop_task_axes(
+            target_cloud, support_normal_depth
+        )
+    except ValueError as error:
+        statistics["unavailable_reason"] = str(error)
+        return attempts, [], statistics
+    maximum_approach = float(settings.get("maximum_approach_angle_deg", 60.0))
+    maximum_closing_error = float(
+        settings.get("maximum_closing_axis_error_deg", 55.0)
+    )
+    minimum_longitudinal_fraction = float(
+        settings.get("minimum_longitudinal_fraction", 0.25)
+    )
+    maximum_longitudinal_fraction = float(
+        settings.get("maximum_longitudinal_fraction", 0.75)
+    )
+    planning_clearance_m = float(
+        config.get("execution", {}).get(
+            "planning_fingertip_clearance_m",
+            config.get("execution", {}).get("fingertip_clearance_m", -0.003),
+        )
+    )
+    longitudinal_lower_m, longitudinal_upper_m = np.quantile(
+        target_cloud @ long_axis, [0.05, 0.95]
+    )
+    kept = []
+    rejected = []
+    for attempt in attempts:
+        metrics = _task_pose_metrics(
+            attempt,
+            color_from_depth,
+            support_normal_depth,
+            long_axis,
+            short_axis,
+            float(longitudinal_lower_m),
+            float(longitudinal_upper_m),
+        )
+        # Keep the limits next to every accepted pose so the final automatic
+        # selector can compare how close a candidate is to the task boundary.
+        # A pose at 59 degrees must not be treated as almost equivalent to a
+        # 25 degree pose merely because both pass a 60 degree hard gate.
+        metrics["maximum_approach_angle_deg"] = maximum_approach
+        metrics["maximum_closing_axis_error_deg"] = maximum_closing_error
+        attempt["task_pose_metrics"] = metrics
+        statistics["evaluated"] += 1
+        reasons = []
+        if metrics["approach_angle_from_support_normal_deg"] > maximum_approach:
+            statistics["approach_angle_removed"] += 1
+            reasons.append("approach_angle")
+        if (
+            metrics["closing_axis_error_from_target_short_axis_deg"]
+            > maximum_closing_error
+        ):
+            statistics["closing_axis_alignment_removed"] += 1
+            reasons.append("closing_axis_alignment")
+        if not (
+            minimum_longitudinal_fraction
+            <= metrics["longitudinal_fraction"]
+            <= maximum_longitudinal_fraction
+        ):
+            statistics.setdefault("longitudinal_position_removed", 0)
+            statistics["longitudinal_position_removed"] += 1
+            reasons.append("longitudinal_position")
+        local_safety = attempt.get("safety_recheck") or {}
+        local_clearance = local_safety.get("fingertip_clearance_m")
+        if local_clearance is not None:
+            metrics["local_fingertip_clearance_m"] = float(local_clearance)
+            if float(local_clearance) < planning_clearance_m:
+                statistics.setdefault("planning_clearance_removed", 0)
+                statistics["planning_clearance_removed"] += 1
+                reasons.append("planning_clearance")
+        if reasons:
+            rejected.append(
+                {
+                    "rank": attempt["candidate_rank"],
+                    "orientation": attempt["orientation_variant"],
+                    "reasons": reasons,
+                    "metrics": metrics,
+                }
+            )
+        else:
+            kept.append(attempt)
+    statistics.update(
+        {
+            "maximum_approach_angle_deg": maximum_approach,
+            "maximum_closing_axis_error_deg": maximum_closing_error,
+            "minimum_longitudinal_fraction": minimum_longitudinal_fraction,
+            "maximum_longitudinal_fraction": maximum_longitudinal_fraction,
+            "planning_fingertip_clearance_m": planning_clearance_m,
+            "target_long_axis_depth": long_axis.tolist(),
+            "target_short_axis_depth": short_axis.tolist(),
+            "accepted": len(kept),
+        }
+    )
+    return kept, rejected, statistics
+
+
+def _natural_attempt_cost(item: dict) -> dict[str, float]:
+    """Return the auditable cost used to choose an automatic grasp pose.
+
+    Collision and clearance remain hard gates.  Inside that safe set, task
+    pose quality deliberately dominates arm travel: an awkward pose close to
+    the allowed approach/jaw-axis limits must not win only because it saves a
+    radian of joint motion.  Squared normalized terms strongly separate poses
+    close to a task limit while preserving smooth ordering away from it.
     """
 
     adjustment = item.get("adjustment") or {}
@@ -409,18 +642,74 @@ def _natural_attempt_key(item: dict) -> tuple[float, float, float, int]:
     # long J6 rotation merely because the numerical Euler angle is larger.
     equivalent_roll_deg = min(roll_deg, 180.0 - roll_deg)
     tilt_deg = abs(float(adjustment.get("tilt_magnitude_deg", 0.0)))
-    # 45 deg of jaw roll costs one radian of equivalent joint travel.  Tilt is
-    # cheaper because it is often required to keep the fingers clear of the
-    # support surface near the edge of the workspace.
+    task_pose = item.get("task_pose_metrics") or {}
+    approach_angle_deg = float(
+        task_pose.get("approach_angle_from_support_normal_deg", 0.0)
+    )
+    closing_axis_error_deg = float(
+        task_pose.get("closing_axis_error_from_target_short_axis_deg", 0.0)
+    )
+    longitudinal_fraction = float(task_pose.get("longitudinal_fraction", 0.5))
+    maximum_approach_deg = max(
+        float(task_pose.get("maximum_approach_angle_deg", 60.0)), 1.0
+    )
+    maximum_closing_error_deg = max(
+        float(task_pose.get("maximum_closing_axis_error_deg", 55.0)), 1.0
+    )
+    joint_path_cost = 0.35 * float(item["cost"])
+    approach_cost = 2.0 * (approach_angle_deg / maximum_approach_deg) ** 2
+    closing_axis_cost = 3.0 * (
+        closing_axis_error_deg / maximum_closing_error_deg
+    ) ** 2
+    roll_cost = equivalent_roll_deg / 90.0
+    tilt_cost = tilt_deg / 90.0
+    longitudinal_cost = 2.0 * abs(longitudinal_fraction - 0.5)
     natural_cost = (
-        float(item["cost"])
-        + equivalent_roll_deg / 45.0
-        + tilt_deg / 180.0
+        joint_path_cost
+        + approach_cost
+        + closing_axis_cost
+        + roll_cost
+        + tilt_cost
+        + longitudinal_cost
+    )
+    minimum_joint_margin_value = (item.get("kinematic_metrics") or {}).get(
+        "minimum_joint_limit_margin_rad", 1.0
+    )
+    minimum_joint_margin_rad = (
+        1.0
+        if minimum_joint_margin_value is None
+        else float(minimum_joint_margin_value)
+    )
+    if minimum_joint_margin_rad < 0.15:
+        joint_limit_cost = 5.0 * (0.15 - minimum_joint_margin_rad)
+        natural_cost += joint_limit_cost
+    else:
+        joint_limit_cost = 0.0
+
+    return {
+        "total": natural_cost,
+        "joint_path": joint_path_cost,
+        "approach": approach_cost,
+        "closing_axis": closing_axis_cost,
+        "roll": roll_cost,
+        "tilt": tilt_cost,
+        "longitudinal": longitudinal_cost,
+        "joint_limit": joint_limit_cost,
+    }
+
+
+def _natural_attempt_key(item: dict) -> tuple[float, float, float, int]:
+    """Order collision-free candidates without requiring operator choice."""
+
+    costs = _natural_attempt_cost(item)
+    task_pose = item.get("task_pose_metrics") or {}
+    closing_axis_error_deg = float(
+        task_pose.get("closing_axis_error_from_target_short_axis_deg", 0.0)
     )
 
     return (
-        natural_cost,
-        equivalent_roll_deg,
+        costs["total"],
+        closing_axis_error_deg,
         -float(item["candidate_score"]),
         int(item["candidate_rank"]),
     )
@@ -454,6 +743,21 @@ def _make_attempt(
         lift_distance_m,
     )
     solved, success = _solve_waypoints(model, current_joints, waypoints)
+    kinematic_metrics = None
+    if success:
+        grasp_q = np.asarray(solved[1]["result"].q, dtype=np.float64)
+        lower = np.asarray(model.lowerPositionLimit[:6], dtype=np.float64)
+        upper = np.asarray(model.upperPositionLimit[:6], dtype=np.float64)
+        finite = np.isfinite(lower) & np.isfinite(upper)
+        margins = np.minimum(grasp_q - lower, upper - grasp_q)
+        kinematic_metrics = {
+            "minimum_joint_limit_margin_rad": (
+                float(np.min(margins[finite])) if np.any(finite) else None
+            ),
+            "maximum_joint_move_from_observation_rad": float(
+                np.max(np.abs(grasp_q - current_joints))
+            ),
+        }
     return {
         "candidate": candidate,
         "candidate_rank": int(candidate["rank"]),
@@ -463,6 +767,7 @@ def _make_attempt(
         "adjustment": adjustment,
         "safety_recheck": safety_recheck,
         "adaptive_insertion": adaptive_insertion,
+        "kinematic_metrics": kinematic_metrics,
         "camera_from_tcp": camera_from_tcp,
         "waypoints": waypoints,
         "solved": solved,
@@ -622,6 +927,7 @@ def _search_adjusted_orientation(
         scene_cloud = np.asarray(capture["scene_cloud"], dtype=np.float64)
         target_cloud = np.asarray(capture["target_cloud"], dtype=np.float64)
     support_cfg = config["support_surface"]
+    task_pose_cfg = config.get("task_pose_constraints", {})
     mesh_cfg = support_cfg["tcp_mesh"]
     context_cfg = config["targeting"]["local_context"]
     support_normal = np.asarray(support["normal_depth_frame"], dtype=np.float64)
@@ -633,6 +939,26 @@ def _search_adjusted_orientation(
         # sampler.  Their segmented target cloud still provides the exact
         # centre needed to crop collision geometry for orientation adjustment.
         target_center = np.median(target_cloud, axis=0)
+    target_long_axis, _ = _tabletop_task_axes(target_cloud, support_normal)
+    preferred_longitudinal_fraction = float(
+        task_pose_cfg.get("preferred_longitudinal_fraction", 0.50)
+    )
+    longitudinal_fractions = [
+        float(value)
+        for value in task_pose_cfg.get(
+            "candidate_longitudinal_fractions", [0.30, 0.40, 0.50, 0.60, 0.70]
+        )
+    ]
+    if not longitudinal_fractions or any(
+        not 0.0 <= value <= 1.0 for value in longitudinal_fractions
+    ):
+        raise ValueError("candidate_longitudinal_fractions must be within [0, 1]")
+    longitudinal_fractions.sort(
+        key=lambda value: abs(value - preferred_longitudinal_fraction)
+    )
+    maximum_longitudinal_shift_m = float(
+        task_pose_cfg.get("maximum_longitudinal_shift_m", 0.060)
+    )
     environment_cloud = raised_environment_cloud(
         scene_cloud,
         target_cloud,
@@ -655,7 +981,7 @@ def _search_adjusted_orientation(
         )
         for name, delta, adjustment in perturbations:
             statistics["evaluated"] += 1
-            adjusted, insertion_diagnostics = _camera_tcp_for_orientation(
+            oriented, insertion_diagnostics = _camera_tcp_for_orientation(
                 candidate,
                 original[:3, :3] @ delta,
                 document,
@@ -664,68 +990,81 @@ def _search_adjusted_orientation(
                 support_clearance_margin_m,
                 fingers,
             )
-            tcp_depth = color_rotation_from_depth.T @ (
-                adjusted[:3, 3] - color_translation_from_depth
-            )
-            rotation_depth = color_rotation_from_depth.T @ adjusted[:3, :3]
-            safety = evaluate_grasp_safety(
-                rotation_depth,
-                tcp_depth,
-                float(candidate["width_m"]),
-                float(candidate["height_m"]),
-                target_cloud,
-                environment_cloud,
-                fingers,
-                support_normal,
-                support_offset,
-                float(support_cfg["maximum_approach_angle_deg"]),
-                # tcp_depth already contains support_clearance_margin_m.  Adding
-                # it again here required ~9 mm extra clearance in the current
-                # setup and rejected every valid 3/4-enclosure grasp.
-                float(support_cfg["minimum_gripper_clearance_m"]),
-                float(support_cfg["finger_length_m"]),
-                float(support_cfg["finger_height_m"]),
-                float(support_cfg["finger_width_m"]),
-                int(support_cfg["minimum_target_points_inside"]),
-                int(support_cfg["maximum_environment_points_inside"]),
-            )
-            if not safety.safe:
-                statistics[f"{safety.reason}_removed"] += 1
-                continue
-            attempt = _make_attempt(
-                candidate,
-                name,
-                adjusted,
-                base_from_gripper,
-                gripper_from_color,
-                color_from_depth,
-                normal_depth,
-                model,
-                current_joints,
-                pregrasp_distance_m,
-                lift_distance_m,
-                orientation_source="reachability_adjusted",
-                adjustment=adjustment,
-                safety_recheck=safety.to_dict(),
-                adaptive_insertion=insertion_diagnostics,
-            )
-            if attempt["success"]:
-                statistics["accepted"] += 1
-                accepted_attempts.append(attempt)
-                statistics["accepted_orientations"].append(
-                    {
-                        "name": name,
-                        "adjustment": adjustment,
-                        "joint_path_cost_rad": float(attempt["cost"]),
-                        "grasp_q6_rad": float(
-                            attempt["solved"][1]["result"].q[5]
-                        ),
-                    }
+            for longitudinal_fraction in longitudinal_fractions:
+                adjusted, longitudinal_shift_m = (
+                    _shift_tcp_to_target_longitudinal_fraction(
+                        oriented,
+                        color_from_depth,
+                        target_cloud,
+                        target_long_axis,
+                        longitudinal_fraction,
+                        maximum_longitudinal_shift_m,
+                    )
                 )
-                if len(accepted_attempts) >= maximum_accepted:
-                    return accepted_attempts, statistics
-            else:
-                statistics["ik_failed"] += 1
+                positioned_adjustment = dict(adjustment)
+                positioned_adjustment["longitudinal_shift_m"] = longitudinal_shift_m
+                positioned_adjustment["longitudinal_fraction"] = longitudinal_fraction
+                tcp_depth = color_rotation_from_depth.T @ (
+                    adjusted[:3, 3] - color_translation_from_depth
+                )
+                rotation_depth = color_rotation_from_depth.T @ adjusted[:3, :3]
+                safety = evaluate_grasp_safety(
+                    rotation_depth,
+                    tcp_depth,
+                    float(candidate["width_m"]),
+                    float(candidate["height_m"]),
+                    target_cloud,
+                    environment_cloud,
+                    fingers,
+                    support_normal,
+                    support_offset,
+                    float(support_cfg["maximum_approach_angle_deg"]),
+                    # tcp_depth already contains support_clearance_margin_m.
+                    float(support_cfg["minimum_gripper_clearance_m"]),
+                    float(support_cfg["finger_length_m"]),
+                    float(support_cfg["finger_height_m"]),
+                    float(support_cfg["finger_width_m"]),
+                    int(support_cfg["minimum_target_points_inside"]),
+                    int(support_cfg["maximum_environment_points_inside"]),
+                )
+                if not safety.safe:
+                    statistics[f"{safety.reason}_removed"] += 1
+                    continue
+                variant_name = f"{name}_long{longitudinal_fraction:.2f}"
+                attempt = _make_attempt(
+                    candidate,
+                    variant_name,
+                    adjusted,
+                    base_from_gripper,
+                    gripper_from_color,
+                    color_from_depth,
+                    normal_depth,
+                    model,
+                    current_joints,
+                    pregrasp_distance_m,
+                    lift_distance_m,
+                    orientation_source="reachability_adjusted",
+                    adjustment=positioned_adjustment,
+                    safety_recheck=safety.to_dict(),
+                    adaptive_insertion=insertion_diagnostics,
+                )
+                if attempt["success"]:
+                    statistics["accepted"] += 1
+                    accepted_attempts.append(attempt)
+                    statistics["accepted_orientations"].append(
+                        {
+                            "name": variant_name,
+                            "adjustment": positioned_adjustment,
+                            "joint_path_cost_rad": float(attempt["cost"]),
+                            "grasp_q6_rad": float(
+                                attempt["solved"][1]["result"].q[5]
+                            ),
+                        }
+                    )
+                    if len(accepted_attempts) >= maximum_accepted:
+                        return accepted_attempts, statistics
+                else:
+                    statistics["ik_failed"] += 1
     return accepted_attempts, statistics
 
 
@@ -867,7 +1206,7 @@ def arguments() -> argparse.Namespace:
         help="safe candidate rank; 0 automatically tests every safe candidate",
     )
     parser.add_argument("--endpoint", default="127.0.0.1:8765")
-    parser.add_argument("--hand-eye", type=Path, default=HAND_EYE)
+    parser.add_argument("--hand-eye", type=Path, help="defaults to the selected camera calibration")
     parser.add_argument("--pregrasp-distance", type=float, default=0.08)
     parser.add_argument("--lift-distance", type=float, default=0.08)
     parser.add_argument(
@@ -923,14 +1262,20 @@ def main() -> int:
     if normal_depth is None:
         raise RuntimeError("result has no fitted support-surface normal")
 
+    graspnet_config = _yaml(GRASPNET_CONFIG)
+    if args.hand_eye is None or os.environ.get("WIT_CAMERA_ROOT", "").strip():
+        camera_config, factory_rgbd, _ = selected_camera_paths(graspnet_config)
+        if args.hand_eye is None:
+            args.hand_eye = camera_config.parent.parent / "calibration/hand_eye.yaml"
+    else:
+        factory_rgbd = args.hand_eye.expanduser().resolve().parent / "factory_rgbd.yaml"
     hand_eye = _yaml(args.hand_eye)
     gripper_from_color = _matrix(
         hand_eye.get("selected", {}).get("gripper_from_camera"),
         "selected.gripper_from_camera",
     )
-    rgbd = _yaml(FACTORY_RGBD)
+    rgbd = _yaml(factory_rgbd)
     color_from_depth = _matrix(rgbd.get("depth_to_color"), "depth_to_color")
-    graspnet_config = _yaml(GRASPNET_CONFIG)
     support_cfg = graspnet_config["support_surface"]
     mesh_cfg = support_cfg["tcp_mesh"]
     mesh_translation = np.asarray(
@@ -997,22 +1342,26 @@ def main() -> int:
             )
 
     successful = [attempt for attempt in attempts if attempt["success"]]
-    # Search a safe nearby orientation for each candidate whose exact GraspNet
-    # orientation is unreachable.  Previously one reachable rank-1 candidate
-    # suppressed this search for every other candidate, so an awkward wrist
-    # flip won even when a lower-travel safe solution existed at another rank.
+    # Search safe nearby orientations for every GraspNet candidate. Exact IK
+    # alone is insufficient: a small roll can improve object enclosure and
+    # eliminate a support collision without moving the grasp centre.
     search_statistics = {
         "enabled": False,
         "reason": "all requested candidates have an exact IK solution",
         "per_candidate": [],
     }
-    exact_success_ranks = {
-        attempt["candidate_rank"] for attempt in successful
-        if attempt["orientation_source"] == "graspnet_exact"
-    }
+    # Nearby orientations are not merely an IK fallback. An exact GraspNet
+    # pose may solve IK yet collide during approach/closure/lift, while a
+    # small roll or tilt of the same grasp centre is both natural and fully
+    # collision-free. Generate bounded alternatives for every candidate and
+    # let the whole-arm sweep below remain the hard acceptance gate.
     for candidate in candidates:
         candidate_rank = int(candidate["rank"])
-        if candidate_rank in exact_success_ranks:
+        if args.simple_dm and any(
+            attempt["candidate_rank"] == candidate_rank
+            and attempt["orientation_source"] == "graspnet_exact"
+            for attempt in successful
+        ):
             continue
         adjusted, candidate_statistics = _search_adjusted_orientation(
             [candidate],
@@ -1040,13 +1389,48 @@ def main() -> int:
         successful.extend(adjusted)
     if search_statistics["per_candidate"]:
         search_statistics["reason"] = (
-            "searched safe local orientations for candidates without exact IK"
+            "searched bounded safe local orientations for every candidate"
+        )
+    if args.simple_dm:
+        task_pose_rejections = []
+        task_pose_statistics = {
+            "enabled": False,
+            "reason": "simple_dm uses its deterministic geometry pose",
+        }
+    else:
+        successful, task_pose_rejections, task_pose_statistics = (
+            _annotate_and_filter_task_poses(
+                successful,
+                input_path,
+                color_from_depth,
+                np.asarray(normal_depth, dtype=np.float64),
+                graspnet_config,
+            )
         )
     collision_rejections = []
     sweep_result = None
     if active["product"] == "WIT_REBOT_HT_V1" and successful:
         _, payload = active_payload(args.payload)
+        planning_execution = dict(graspnet_config.get("execution", {}))
+        planning_execution["fingertip_clearance_m"] = float(
+            planning_execution.get(
+                "planning_fingertip_clearance_m",
+                planning_execution.get("fingertip_clearance_m", -0.003),
+            )
+        )
+        maximum_validated = int(
+            planning_execution.get("maximum_full_path_candidates", 3)
+        )
+        if not 1 <= maximum_validated <= 10:
+            raise ValueError("maximum_full_path_candidates must be within [1, 10]")
+        validated_attempts = []
+        sweep = None
+        late_nms = document.get("statistics", {}).get("nms_stage") == "validated_path"
         for attempt in sorted(successful, key=_natural_attempt_key):
+            if late_nms and _covered_by_validated_pose(
+                attempt["camera_from_tcp"], validated_attempts, graspnet_config["postprocess"]
+            ):
+                continue
             steps = attempt["solved"]
             width = min(float(attempt["candidate"]["width_m"]) + 0.030, 0.095)
             sweep_scene = {
@@ -1057,13 +1441,10 @@ def main() -> int:
                     "normal": normal_base,
                     "offset_m": support_offset,
                 }
-            sweep = CollisionSweep(
-                urdf_path,
-                sweep_scene,
-                payload,
-                graspnet_config.get("execution", {}),
-                width,
-            )
+            if sweep is None:
+                sweep = CollisionSweep(urdf_path, sweep_scene, payload, planning_execution, width)
+            else:
+                sweep.reset_candidate(sweep_scene, planning_execution, width)
             outward = [np.zeros(6), current_joints] + [item["result"].q for item in steps]
             try:
                 samples = sweep.check(outward + list(reversed(outward[:-1])))
@@ -1079,11 +1460,22 @@ def main() -> int:
                 "self_collision_pairs": len(sweep.geometry.collisionPairs),
                 "scene_boxes": len(sweep.obstacles),
                 "local_support_plane": sweep.plane is not None,
+                "minimum_support_clearance_m": (
+                    None
+                    if not math.isfinite(sweep.minimum_support_clearance_m)
+                    else sweep.minimum_support_clearance_m
+                ),
+                "required_planning_clearance_m": planning_execution[
+                    "fingertip_clearance_m"
+                ],
             }
-            successful = [attempt]
-            break
-        if sweep_result is None:
-            successful = []
+            attempt["collision_sweep"] = sweep_result
+            validated_attempts.append(attempt)
+            if len(validated_attempts) >= maximum_validated:
+                break
+        successful = validated_attempts
+        if not successful:
+            sweep_result = None
     if not successful:
         details = "; ".join(
             f"rank {attempt['candidate_rank']} {attempt['orientation_variant']}: "
@@ -1094,6 +1486,18 @@ def main() -> int:
         )
         if collision_rejections:
             details = "; ".join(item["reason"] for item in collision_rejections)
+        elif task_pose_rejections:
+            details = (
+                "all IK-valid poses violated tabletop approach or jaw-axis "
+                "constraints"
+            )
+        failure_reason = (
+            "no collision-free grasp path"
+            if collision_rejections
+            else "no task-compatible grasp pose"
+            if task_pose_rejections
+            else "no full pregrasp/grasp/lift IK solution"
+        )
         failure_plan = {
             "schema_version": 1,
             "created_utc": datetime.now(timezone.utc).isoformat(),
@@ -1101,10 +1505,11 @@ def main() -> int:
             "requested_candidate_rank": args.rank,
             "target": document.get("target", {}),
             "planning_success": False,
-            "reason": ("no collision-free grasp path" if collision_rejections
-                       else "no full pregrasp/grasp/lift IK solution"),
+            "reason": failure_reason,
             "details": details,
             "collision_rejections": collision_rejections,
+            "task_pose_rejections": task_pose_rejections,
+            "task_pose_constraints": task_pose_statistics,
             "runtime_state_when_read": runtime_state,
             "current_arm_joints_rad": current_joints.tolist(),
             "reachability_adjustment_search": search_statistics,
@@ -1135,8 +1540,8 @@ def main() -> int:
             "safety": {
                 "preview_only": True,
                 "motor_command_issued": False,
-                "full_robot_collision_checked": False,
-                "environment_collision_checked": False,
+                "full_robot_collision_checked": bool(collision_rejections),
+                "environment_collision_checked": bool(collision_rejections),
                 "joint7_gripper_commanded": False,
                 "execution_permitted": False,
             },
@@ -1160,6 +1565,7 @@ def main() -> int:
         successful,
         key=_natural_attempt_key,
     )
+    sweep_result = selected_attempt.get("collision_sweep", sweep_result)
     candidate = selected_attempt["candidate"]
     cost = selected_attempt["cost"]
     variant_name = selected_attempt["orientation_variant"]
@@ -1189,6 +1595,13 @@ def main() -> int:
         "planning_mode": "simple_dm_one_shot" if args.simple_dm else "full_support_aware",
         "orientation_variant": variant_name,
         "orientation_source": selected_attempt["orientation_source"],
+        "selected_color_camera_from_tcp": selected_attempt[
+            "camera_from_tcp"
+        ].tolist(),
+        "selected_candidate": candidate,
+        "task_pose_metrics": selected_attempt.get("task_pose_metrics"),
+        "task_pose_constraints": task_pose_statistics,
+        "task_pose_rejections_before_selection": task_pose_rejections,
         "adaptive_fingertip_insertion": selected_attempt[
             "adaptive_insertion"
         ],
@@ -1208,10 +1621,28 @@ def main() -> int:
         "support_clearance_margin_m": args.support_clearance_margin,
         "joint_path_cost_rad": cost,
         "selection_policy": (
-            "natural_jaw_orientation_then_joint_path_cost_then_graspnet_score"
+            "full_collision_gate_then_automatic_task_pose_cost_then_joint_cost_then_graspnet_score"
         ),
+        "automatic_selection_cost": _natural_attempt_cost(selected_attempt),
         "waypoints": [_serialize_item(item) for item in solved],
         "collision_sweep": sweep_result,
+        "validated_candidates": [
+            {
+                "candidate_rank": attempt["candidate_rank"],
+                "candidate_score": attempt["candidate_score"],
+                "orientation_variant": attempt["orientation_variant"],
+                "orientation_source": attempt["orientation_source"],
+                "color_camera_from_tcp": attempt["camera_from_tcp"].tolist(),
+                "candidate": attempt["candidate"],
+                "task_pose_metrics": attempt.get("task_pose_metrics"),
+                "orientation_adjustment": attempt.get("adjustment"),
+                "joint_path_cost_rad": attempt["cost"],
+                "kinematic_metrics": attempt.get("kinematic_metrics"),
+                "collision_sweep": attempt.get("collision_sweep"),
+                "automatic_selection_cost": _natural_attempt_cost(attempt),
+            }
+            for attempt in successful
+        ],
         "collision_rejections_before_selection": collision_rejections,
         "safety": {
             "preview_only": True,

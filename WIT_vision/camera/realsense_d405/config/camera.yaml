@@ -1,0 +1,49 @@
+schema_version: 1
+backend: realsense_d405
+
+device:
+  vendor_id: 0x8086
+  product_id: 0x0b5b
+  # 留空时自动打开唯一一台 D405。序列号属于设备标定身份，不属于型号配置；
+  # 同时连接多台同型号相机时，可在本机填入希望使用的那一台。
+  serial: ""
+  require_usb_speed_mbps: 5000
+
+# D405 exposes matched 1280x720 RGB and depth at 30 fps. Keeping both at the
+# same native profile avoids the old Gemini cross-resolution crop conversion.
+streams:
+  color:
+    enabled: true
+    width: 1280
+    height: 720
+    fps: 30
+    format: BGR8
+  depth:
+    enabled: true
+    width: 1280
+    height: 720
+    fps: 30
+    format: Z16
+
+# D405 exposure is expressed in microseconds. 20 ms integrates a complete
+# 50 Hz lighting cycle and is fixed so calibration and grasp snapshots use the
+# same photometric conditions. AWB remains automatic until the bench lighting
+# is characterized with this camera.
+color_controls:
+  auto_exposure: false
+  exposure_us: 20000
+  gain: 16
+  power_line_frequency: 1
+  auto_white_balance: true
+
+brightness_tuning:
+  enabled: false
+
+alignment:
+  target: color
+
+capture:
+  timeout_ms: 1000
+  min_depth_mm: 70
+  max_depth_mm: 1000
+  min_valid_depth_pixels: 10000

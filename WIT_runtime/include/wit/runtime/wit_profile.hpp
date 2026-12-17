@@ -32,6 +32,7 @@ struct WitDeploymentProfile {
   double commissioning_rate_hz{};
   int feedback_timeout_ms{50};
   std::string log_root;
+  std::string robot_model;
 };
 
 struct MitTrajectoryProfile {
@@ -81,6 +82,16 @@ struct PosVelCompensationProfile {
   std::vector<double> streamed_negative_lead_s;
   std::vector<double> streamed_velocity_maximum_offset_rad;
   double streamed_velocity_filter_time_constant_s{0.035};
+  // Slow the virtual trajectory clock when measured POS_VEL feedback falls
+  // behind the planned joint path.  This keeps the endpoint correction inside
+  // the moving phase instead of leaving a visible catch-up after it stops.
+  bool adaptive_trajectory_timing_enabled{false};
+  double adaptive_trajectory_full_speed_error_rad{0.006};
+  double adaptive_trajectory_minimum_speed_error_rad{0.020};
+  double adaptive_trajectory_minimum_scale{0.30};
+  double adaptive_trajectory_scale_slew_per_s{1.5};
+  double adaptive_trajectory_start_fraction{0.65};
+  double adaptive_trajectory_maximum_window_rad{0.20};
   bool quantized_endpoint_enabled{false};
   std::vector<double> feedback_quantum_rad;
   int quantized_search_radius_counts{1};

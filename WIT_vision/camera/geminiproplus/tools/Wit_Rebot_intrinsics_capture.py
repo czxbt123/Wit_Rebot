@@ -3,13 +3,14 @@
 
 import argparse
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import time
 
 import cv2
 import numpy as np
 
-from camera import GeminiProPlusCamera
+from wit_vision.camera import open_camera
 from wit_vision.calibration import (
     AutoCaptureGate,
     CharucoObservation,
@@ -20,7 +21,7 @@ from wit_vision.calibration import (
 from wit_vision.calibration.dataset import append_sample, load_manifest
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("WIT_CAMERA_ROOT", Path(__file__).resolve().parents[1]))
 OUTPUT = ROOT / "records" / "calibration" / "intrinsics"
 MANIFEST = OUTPUT / "dataset.json"
 
@@ -97,7 +98,7 @@ def main() -> int:
         print("C=capture, Q/Esc=quit")
 
     gate = None
-    with GeminiProPlusCamera(ROOT / "config" / "camera.yaml") as camera:
+    with open_camera(ROOT / "config" / "camera.yaml") as camera:
         while True:
             bundle = camera.read()
             if bundle is None or bundle.color_bgr is None:

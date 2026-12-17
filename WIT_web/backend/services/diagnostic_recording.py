@@ -176,7 +176,7 @@ class DiagnosticRecording:
         output = source.with_name(f"{source.stem}_motion.png")
         process = await asyncio.create_subprocess_exec(
             sys.executable, str(self.plotter), str(source),
-            "--output", str(output), "--joint-unit", "rad",
+            "--output", str(output), "--joint-unit", "deg",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=self.repository,

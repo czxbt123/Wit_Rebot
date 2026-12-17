@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
+import sys
 import xml.etree.ElementTree as ET
 
 import mujoco
@@ -188,6 +189,11 @@ def _load_composed_model(product: ProductSpec, xml_path: Path) -> mujoco.MjModel
     """组合共享环境并解析本地或 WIT_description 中的 Mesh。"""
     tree = ET.parse(xml_path)
     root = tree.getroot()
+    if product.product_id == "wit_rebot_ht_v1":
+        if str(REPOSITORY_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPOSITORY_ROOT))
+        from WIT_description.simulation_model import apply_ht_accessories
+        apply_ht_accessories(root)
     _apply_environment(root, product.environment_path)
     compiler = root.find("compiler")
     if compiler is not None:
@@ -200,6 +206,8 @@ def _load_composed_model(product: ProductSpec, xml_path: Path) -> mujoco.MjModel
         original = mesh.attrib["file"]
         asset_name = Path(original).name
         source = index.get(asset_name) if product.mesh_search_roots else xml_path.parent / original
+        if Path(original).is_absolute():
+            source = Path(original)
         if source is None:
             unresolved.append(original)
             continue

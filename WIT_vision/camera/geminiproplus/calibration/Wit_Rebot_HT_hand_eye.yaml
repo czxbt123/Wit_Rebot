@@ -7,7 +7,7 @@ frames:
 installation:
   robot_profile: WIT_REBOT_HT_V1
   end_effector_frame: tcp_link
-  camera_serial: AY0PC011713
+  camera_serial: EXAMPLE-GEMINIPROPLUS
   mount_status: temporary_camera_bracket_not_in_urdf
   recalibrate_after_final_bracket: true
   payload_model_includes_camera: false

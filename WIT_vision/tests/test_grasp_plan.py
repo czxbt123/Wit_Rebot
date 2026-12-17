@@ -366,3 +366,120 @@ def test_complete_front_mesh_disables_duplicate_oblique_tcp_lowering(monkeypatch
     assert diagnostics["oblique_front_face_lowering_m"] == pytest.approx(0.0)
     assert diagnostics["oblique_additional_contact_descent_m"] == pytest.approx(0.0)
     assert diagnostics["front_mesh_minimum_height_after_lift_m"] >= 0.032
+    assert diagnostics["front_mesh_contact_lowering_m"] == pytest.approx(0.0)
+
+
+def test_tabletop_task_pose_measures_jaw_alignment_and_approach():
+    from WIT_vision.graspnet.tools import Wit_Rebot_grasp_plan_preview as planner
+
+    # Long object axis is +X, therefore a natural parallel-jaw closing axis is
+    # +Y. The approach is straight down toward a +Z support normal.
+    target = np.array(
+        [[x, y, 0.02] for x in np.linspace(-0.08, 0.08, 20)
+         for y in (-0.01, 0.01)],
+        dtype=float,
+    )
+    _, short_axis = planner._tabletop_task_axes(
+        target, np.array([0.0, 0.0, 1.0])
+    )
+    camera_from_tcp = np.eye(4)
+    camera_from_tcp[:3, :3] = np.column_stack(
+        ([0.0, 0.0, -1.0], short_axis, [1.0, 0.0, 0.0])
+    )
+    metrics = planner._task_pose_metrics(
+        {"camera_from_tcp": camera_from_tcp},
+        np.eye(4),
+        np.array([0.0, 0.0, 1.0]),
+        np.array([1.0, 0.0, 0.0]),
+        short_axis,
+        -0.08,
+        0.08,
+    )
+
+    assert metrics["approach_angle_from_support_normal_deg"] == pytest.approx(0.0)
+    assert metrics["closing_axis_error_from_target_short_axis_deg"] == pytest.approx(0.0)
+    assert metrics["longitudinal_fraction"] == pytest.approx(0.5)
+
+
+def test_automatic_selector_prefers_natural_pose_over_shorter_joint_path():
+    from WIT_vision.graspnet.tools import Wit_Rebot_grasp_plan_preview as planner
+
+    common = {
+        "candidate_score": 0.10,
+        "candidate_rank": 1,
+        "kinematic_metrics": {"minimum_joint_limit_margin_rad": 1.0},
+    }
+    awkward_short_path = {
+        **common,
+        "cost": 2.48,
+        "adjustment": {"roll_deg": 150.0, "tilt_magnitude_deg": 14.1},
+        "task_pose_metrics": {
+            "approach_angle_from_support_normal_deg": 59.8,
+            "closing_axis_error_from_target_short_axis_deg": 53.8,
+            "longitudinal_fraction": 0.5,
+            "maximum_approach_angle_deg": 60.0,
+            "maximum_closing_axis_error_deg": 55.0,
+        },
+    }
+    natural_longer_path = {
+        **common,
+        "candidate_rank": 2,
+        "cost": 3.78,
+        "adjustment": {"roll_deg": -15.0, "tilt_magnitude_deg": 20.0},
+        "task_pose_metrics": {
+            "approach_angle_from_support_normal_deg": 53.5,
+            "closing_axis_error_from_target_short_axis_deg": 20.8,
+            "longitudinal_fraction": 0.5,
+            "maximum_approach_angle_deg": 60.0,
+            "maximum_closing_axis_error_deg": 55.0,
+        },
+    }
+
+    selected = min(
+        [awkward_short_path, natural_longer_path],
+        key=planner._natural_attempt_key,
+    )
+
+    assert selected is natural_longer_path
+    assert (
+        planner._natural_attempt_cost(natural_longer_path)["total"]
+        < planner._natural_attempt_cost(awkward_short_path)["total"]
+    )
+
+
+def test_grasp_tcp_can_shift_from_object_tip_to_longitudinal_center():
+    from WIT_vision.graspnet.tools import Wit_Rebot_grasp_plan_preview as planner
+
+    target = np.array(
+        [[x, y, 0.02] for x in np.linspace(-0.08, 0.08, 41)
+         for y in (-0.01, 0.01)],
+        dtype=float,
+    )
+    pose = np.eye(4)
+    pose[:3, 3] = [-0.075, 0.0, 0.02]
+    shifted, distance = planner._shift_tcp_to_target_longitudinal_fraction(
+        pose,
+        np.eye(4),
+        target,
+        np.array([1.0, 0.0, 0.0]),
+        0.5,
+        0.060,
+    )
+
+    assert distance == pytest.approx(0.060)
+    assert shifted[0, 3] == pytest.approx(-0.015)
+
+
+def test_late_nms_only_suppresses_poses_near_validated_paths():
+    from WIT_vision.graspnet.tools import Wit_Rebot_grasp_plan_preview as planner
+
+    post = {"nms_translation_threshold_m": 0.02, "nms_rotation_threshold_deg": 25}
+    pose = np.eye(4)
+    assert not planner._covered_by_validated_pose(pose, [], post)
+    validated = [{"camera_from_tcp": pose}]
+    symmetric = np.diag([1., -1., -1., 1.])
+    assert planner._covered_by_validated_pose(symmetric, validated, post)
+    symmetric[0, 3] = 0.03
+    assert not planner._covered_by_validated_pose(symmetric, validated, post)
+    opposite = np.diag([-1., -1., 1., 1.])
+    assert not planner._covered_by_validated_pose(opposite, validated, post)

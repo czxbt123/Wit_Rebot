@@ -48,6 +48,7 @@ def generate_launch_description():
                         runtime_launch,
                         launch_arguments={
                             "use_rviz": LaunchConfiguration("use_rviz"),
+                            "runtime_backend": "gazebo",
                             "runtime_port": runtime_port,
                             "runtime_wait_timeout": "60.0",
                             "controller_config": "runtime_ros2_controllers_gazebo.yaml",

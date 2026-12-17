@@ -16,6 +16,7 @@ function readyDirectConnection({ enabled = true } = {}) {
     const connection = new RobotConnection();
     connection.connected = true;
     connection.connectionType = 'witd';
+    connection.robotConfig = { features: ['arm_path', 'hardware_info', 'zero_all'] };
     for (let id = 1; id <= 7; id++) {
         connection.motors.set(id, {
             motor_id: id,
@@ -384,4 +385,13 @@ test('language defaults to English and can switch to Chinese', async () => {
         globalThis.localStorage = originalStorage;
         globalThis.document = originalDocument;
     }
+});
+
+test('a runtime without optional features receives no native path or zero command', async () => {
+    const connection = readyDirectConnection();
+    connection.robotConfig = { features: [] };
+    connection.request = async () => assert.fail('unsupported command');
+    await assert.rejects(connection.moveCartesianJointPath([]), /ARM_PATH/);
+    for (const motor of connection.motors.values()) motor.enabled_hint = false;
+    await assert.rejects(connection.setAllMotorZeros(), /ZERO_ALL/);
 });

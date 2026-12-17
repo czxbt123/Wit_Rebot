@@ -52,6 +52,11 @@ MotorBackendCapabilities ShadowMotorBackend::capabilities() const
   return result;
 }
 
+std::optional<HardwareVersionInfo> ShadowMotorBackend::hardwareVersionInfo() const
+{
+  return primary_->hardwareVersionInfo();
+}
+
 template <typename Operation>
 void ShadowMotorBackend::shadowCall(
     const char* operation, Operation&& callback) noexcept
@@ -104,6 +109,13 @@ void ShadowMotorBackend::clearError(std::uint8_t motor_id)
 void ShadowMotorBackend::setZero(std::uint8_t motor_id)
 {
   primary_->setZero(motor_id);
+}
+
+void ShadowMotorBackend::setAllZeros(const std::vector<std::uint8_t>& motor_ids)
+{
+  // Preserve the primary backend's broadcast semantics. The simulator has
+  // no physical encoder reference and must not receive a maintenance write.
+  primary_->setAllZeros(motor_ids);
 }
 
 void ShadowMotorBackend::storeParameters(std::uint8_t motor_id)

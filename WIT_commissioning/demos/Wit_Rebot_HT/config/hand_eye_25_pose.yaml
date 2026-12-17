@@ -1,7 +1,7 @@
 schema_version: 1
 mode: full
 created_utc: '2026-12-05T14:47:20+08:00'
-purpose: Panthera-HT Gemini Pro Plus Eye-in-Hand demo; exactly 25 proven capture poses
+purpose: Wit_Rebot_HT selected-camera Eye-in-Hand demo; exactly 25 reviewed capture poses
   with no inserted transit poses
 ready_pose_source: WIT_vision/graspnet/config/graspnet.yaml:banana_demo.observation_joints_rad
 ready_pose:
@@ -16,7 +16,6 @@ ready_pose:
   - 0.0
 reference_dataset: records/calibration/hand_eye_recalibration_20261205_143500/dataset.json
 reference_sample_indices:
-- 1
 - 2
 - 3
 - 4
@@ -41,19 +40,10 @@ reference_sample_indices:
 - 23
 - 24
 - 25
+- 1
 excluded_sample_indices: []
 maximum_adjacent_step_rad: 1.540008723737
 poses:
-- name: calibration_01
-  capture: true
-  joints_rad:
-  - 0.0766548663378
-  - 0.00125663704239
-  - 0.00376991132865
-  - 0.0427256636322
-  - 0.110584072769
-  - 0.0232477858663
-  maximum_step_from_previous_rad: 1.02604414867135
 - name: calibration_02
   capture: true
   joints_rad:
@@ -63,7 +53,7 @@ poses:
   - -0.926141500473
   - 0.109955750406
   - 0.0232477858663
-  maximum_step_from_previous_rad: 0.9688671641052
+  maximum_step_from_previous_rad: 0.138230025473
 - name: calibration_03
   capture: true
   joints_rad:
@@ -294,3 +284,13 @@ poses:
   - 0.0672300830483
   - -0.0948760956526
   maximum_step_from_previous_rad: 0.392699077726
+- name: calibration_01
+  capture: true
+  joints_rad:
+  - 0.0766548663378
+  - 0.00125663704239
+  - 0.00376991132865
+  - 0.0427256636322
+  - 0.110584072769
+  - 0.0232477858663
+  maximum_step_from_previous_rad: 0.611353941494

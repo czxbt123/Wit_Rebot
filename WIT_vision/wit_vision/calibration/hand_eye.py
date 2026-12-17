@@ -87,25 +87,69 @@ _METHODS = {
 
 
 def _metrics(samples: list[HandEyeSample], gripper_from_camera: np.ndarray) -> tuple[float, float, float, float]:
-    base_from_targets = [
-        sample.base_from_gripper
-        @ gripper_from_camera
-        @ sample.camera_from_target
-        for sample in samples
-    ]
-    mean = average_transforms(base_from_targets)
-    translations = np.array(
-        [np.linalg.norm(value[:3, 3] - mean[:3, 3]) for value in base_from_targets]
-    )
-    rotations = np.array(
-        [rotation_error_deg(mean[:3, :3], value[:3, :3]) for value in base_from_targets]
-    )
+    translations, rotations = static_board_residuals(samples, gripper_from_camera)
     return (
         float(np.sqrt(np.mean(translations * translations))),
         float(np.max(translations)),
         float(np.sqrt(np.mean(rotations * rotations))),
         float(np.max(rotations)),
     )
+
+
+def static_board_residuals(
+    samples: list[HandEyeSample], gripper_from_camera: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return per-sample static-board translation (m) and rotation (deg) errors."""
+
+    transform = validate_transform(gripper_from_camera)
+    if not samples:
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+    base_from_targets = [
+        sample.base_from_gripper @ transform @ sample.camera_from_target
+        for sample in samples
+    ]
+    mean = average_transforms(base_from_targets)
+    translations = np.asarray(
+        [np.linalg.norm(value[:3, 3] - mean[:3, 3]) for value in base_from_targets],
+        dtype=np.float64,
+    )
+    rotations = np.asarray(
+        [rotation_error_deg(mean[:3, :3], value[:3, :3]) for value in base_from_targets],
+        dtype=np.float64,
+    )
+    return translations, rotations
+
+
+def robust_upper_outlier_mask(
+    values: np.ndarray,
+    *,
+    mad_scale: float = 3.0,
+    minimum_scale: float = 0.0,
+) -> tuple[np.ndarray, dict[str, float]]:
+    """Find high outliers with a median/MAD threshold."""
+
+    array = np.asarray(values, dtype=np.float64)
+    if array.ndim != 1 or not np.all(np.isfinite(array)):
+        raise ValueError("outlier values must be a finite one-dimensional array")
+    if mad_scale <= 0.0 or minimum_scale < 0.0:
+        raise ValueError("MAD scale must be positive and minimum scale non-negative")
+    if array.size == 0:
+        return np.zeros(0, dtype=bool), {
+            "median": 0.0,
+            "mad": 0.0,
+            "robust_sigma": 0.0,
+            "threshold": 0.0,
+        }
+    median = float(np.median(array))
+    mad = float(np.median(np.abs(array - median)))
+    robust_sigma = max(1.4826 * mad, float(minimum_scale))
+    threshold = median + mad_scale * robust_sigma
+    return array > threshold, {
+        "median": median,
+        "mad": mad,
+        "robust_sigma": robust_sigma,
+        "threshold": threshold,
+    }
 
 
 def solve_hand_eye(samples: list[HandEyeSample], method: str) -> HandEyeSolution:

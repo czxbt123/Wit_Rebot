@@ -8,7 +8,11 @@
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
+  <depend>eigen</depend>
+  <depend>libxml2</depend>
+  <depend>freetype</depend>
   <depend>rclcpp</depend>
+  <depend>controller_manager_msgs</depend>
   <depend>moveit_ros_planning_interface</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>

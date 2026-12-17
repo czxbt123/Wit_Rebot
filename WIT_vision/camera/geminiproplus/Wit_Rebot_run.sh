@@ -17,7 +17,8 @@ if [[ ! -f "${sdk_lib}/pyorbbecsdk.cpython-310-x86_64-linux-gnu.so" ]]; then
   exit 1
 fi
 
-export PYTHONPATH="${root_dir}/src:${vision_dir}:${repo_dir}/WIT_pinocchio:${sdk_lib}${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONPATH="${root_dir}/src:${vision_dir}:${vision_dir}/yolo:${repo_dir}/WIT_pinocchio:${sdk_lib}${PYTHONPATH:+:${PYTHONPATH}}"
 export LD_LIBRARY_PATH="${env_dir}/lib:${sdk_lib}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+export WIT_CAMERA_ROOT="${root_dir}"
 exec "${env_dir}/bin/python" "$@"
 

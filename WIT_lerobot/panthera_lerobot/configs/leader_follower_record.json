@@ -1,0 +1,47 @@
+{
+  "robot": {
+    "type": "wit_panthera_follower",
+    "host": "127.0.0.1",
+    "port": 8767,
+    "control_confirmed": false,
+    "defer_control_until_action": true,
+    "mit_kp": [40.0, 60.0, 100.0, 18.0, 15.0, 15.0, 15.0],
+    "mit_kd": [3.0, 4.0, 5.0, 2.0, 0.2, 0.2, 0.2],
+    "max_relative_step_rad": [0.015, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015],
+    "maximum_target_velocity_rad_s": [0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 1.2],
+    "velocity_filter_time_constant_s": 0.04,
+    "cameras": {
+      "front": {
+        "type": "opencv",
+        "index_or_path": 0,
+        "width": 640,
+        "height": 480,
+        "fps": 30
+      }
+    }
+  },
+  "teleop": {
+    "type": "wit_panthera_leader",
+    "host": "127.0.0.1",
+    "port": 8766,
+    "control_confirmed": false,
+    "defer_control_until_action": true,
+    "gravity_mode": "free"
+  },
+  "dataset": {
+    "repo_id": "local/panthera_act_demo",
+    "root": "outputs/datasets/panthera_act_demo",
+    "single_task": "Pick up the object and place it in the target area",
+    "fps": 20,
+    "episode_time_s": 30,
+    "reset_time_s": 60,
+    "num_episodes": 20,
+    "video": true,
+    "streaming_encoding": true,
+    "rgb_encoder": {"vcodec": "h264"},
+    "no_stamp": true,
+    "push_to_hub": false
+  },
+  "display_data": false,
+  "play_sounds": false
+}

@@ -10,14 +10,14 @@ demos:
   - id: firmware
     name_zh: 查看固件版本
     name_en: Read firmware versions
-    command: 01_Wit_rebot_get_firmware.py
+    command: 04_Wit_rebot_get_version.py
     motion: false
     web_action: firmware
 
   - id: gravity_free
     name_zh: 普通重力补偿
     name_en: Free gravity compensation
-    command: 02_Wit_rebot_gravity_free.py
+    command: 01_Wit_rebot_gravity_compensation.py --mode free
     motion: true
     web_action: gravity
     gravity_mode: free
@@ -25,7 +25,7 @@ demos:
   - id: gravity_damped
     name_zh: 带阻尼重力补偿
     name_en: Damped gravity compensation
-    command: 03_Wit_rebot_gravity_damped.py
+    command: 01_Wit_rebot_gravity_compensation.py --mode damped
     motion: true
     web_action: gravity
     gravity_mode: damped
@@ -33,7 +33,7 @@ demos:
   - id: gravity_velocity_lock
     name_zh: 速度锁定重力补偿
     name_en: Velocity-lock gravity compensation
-    command: 04_Wit_rebot_gravity_velocity_lock.py
+    command: 01_Wit_rebot_gravity_compensation.py --mode velocity_lock
     motion: true
     web_action: gravity
     gravity_mode: velocity_lock

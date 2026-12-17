@@ -66,6 +66,25 @@ def test_control_server_bridge_handshake_and_exchange() -> None:
     np.testing.assert_allclose(state["target"], target)
 
 
+@pytest.mark.parametrize("closure, expected", [(0.0402, 0.0), (-0.0002, 0.04)])
+def test_ht_hold_reenable_at_soft_gripper_limits(closure, expected) -> None:
+    runner = SimulationRunner("wit_rebot_ht_v1")
+    controller = LocalControlServer(runner, port=0).motor_controller
+    commands = _motor_commands(enabled=True, mode="position_velocity", positions=[0.0] * 6 + [1.0])
+    controller.update_commands(commands, runner.data)
+    commands[-1]["enabled"] = False
+    controller.update_commands(commands, runner.data)
+    finger = controller._gripper_qpos_id
+    runner.data.qpos[finger] = closure
+    commands[-1].update(enabled=True, position=(0.04 - closure) / 0.02)
+    controller.update_commands(commands, runner.data)
+    controller.apply(runner.data, set_gripper_position=runner.set_gripper_opening)
+    assert runner._gripper_target_opening == pytest.approx(expected)
+    assert runner.data.qpos[finger] == closure
+    with pytest.raises(ValueError):
+        runner.set_gripper_opening(0.04 - closure)
+
+
 def test_motor_exchange_tracks_mit_without_automatic_gravity_compensation() -> None:
     runner = SimulationRunner("wit_rebot_ht_v1")
     server = LocalControlServer(runner, port=0)

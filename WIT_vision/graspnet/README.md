@@ -1,8 +1,7 @@
 # GraspNet 抓取候选生成
 
-这里集成的是官方 **GraspNet Baseline（PointNet++）**，使用官方面向 RealSense
-数据的 `checkpoint-rs.tar`。Gemini Pro Plus 的深度点云与 RealSense 同属真实 RGB-D
-输入，因此先用这组权重做迁移验证；它不是 AnyGrasp，也不是目标分类模型。
+这里集成官方 **GraspNet Baseline（PointNet++）**，使用面向 RealSense
+数据的 `checkpoint-rs.tar`。抓取候选来自[当前相机](../README.md#独立视觉入口)的深度点云。
 
 该模块只生成候选抓取位姿，不直接连接 `witd`、不使能电机，也不会执行抓取。
 当前已经提供只读的 `Wit_Rebot_grasp_plan_preview.py`，用于完成手眼坐标变换、三段 IK 和
@@ -27,8 +26,7 @@ graspnet/
 ## 当前相机几何
 
 推理在 `depth_optical_frame` 中进行，单位为米：X 向右、Y 向下、Z 向前。
-Gemini Pro Plus 当前深度流为 1280×800，程序把厂家 640×400 深度内参按 2 倍
-缩放。候选随后通过厂家 `depth_to_color` 外参转换到
+程序按实际深度帧的分辨率缩放当前相机的深度内参。候选随后通过厂家 `depth_to_color` 外参转换到
 `color_optical_frame`，以便继续使用现有手眼标定。
 
 ## 使用
@@ -40,7 +38,7 @@ cd "$(git rev-parse --show-toplevel)/WIT_vision/graspnet"
 ./Wit_Rebot_run.sh tools/Wit_Rebot_infer.py --example
 ```
 
-Gemini Pro Plus 单帧推理（只读相机）：
+当前相机的单帧只读推理
 
 ```bash
 ./Wit_Rebot_run.sh tools/Wit_Rebot_infer.py --live
@@ -58,8 +56,17 @@ Gemini Pro Plus 单帧推理（只读相机）：
 ```
 
 `--target-class` 会自动加入提示词；额外的 `--yolo-class` 用于同时观察其他物体。
-`--preview` 会在推理完成后弹出 YOLOE + GraspNet 综合结果，按 `Q`、`Esc` 或
-`Enter` 关闭窗口。
+`--preview` 会在推理完成后弹出 Open3D 三维结果。深度点通过当前相机的
+`depth_to_color` 外参和带畸变彩色内参投影到 RGB 图像，场景与目标显示真实颜色；
+橙色包围框标出目标，同时显示 GraspNet 夹爪候选。只有按 `Enter` 才接受本轮候选；
+按 `Q`、`Esc` 或直接关闭窗口都会取消，后续不会进入机械臂规划。二维检测投影仍保存
+为 `.preview.png`，但不再用它代替三维候选审核。
+
+绿色夹爪是已通过全部安全过滤的候选。若最终候选为零，窗口仍会用橙色显示 NMS 后的
+预测姿态，帮助判断是网络没有预测还是安全过滤过严；橙色姿态只用于诊断，不能通过
+Enter 授权执行。语义占用检查使用单独的 10 mm 目标关联容差，吸收 RGB 掩膜和深度
+投影在曲面边缘的毫米级错位；网络碰撞点云、真实指尖 STL 和支撑面检查仍保留原来的
+更严格阈值。
 
 若要在实时窗口中按键触发GraspNet：
 
@@ -68,7 +75,7 @@ cd "$(git rev-parse --show-toplevel)/WIT_vision/yolo"
 ./Wit_Rebot_run.sh tools/Wit_Rebot_live_viewer.py --target-class banana
 ```
 
-按 `G` 冻结当前帧并在后台运行 GraspNet，窗口会显示累计耗时并保持响应。推理完成后
+按 `G` 将当前帧交给后台 GraspNet，窗口继续显示实时画面和累计耗时。推理完成后
 结果自动保存但不会隐式阻塞流程；按 `V` 可选择打开3D候选窗口，关闭后继续实时识别。
 如果目标是进入后续 MeshCat 规划，则无需按 `V`，直接按 `Q`/`Esc`。
 按 `M` 可隐藏或显示彩色掩膜，隐藏后仍会使用掩膜提取目标点云。
@@ -105,7 +112,7 @@ MeshCat 模型加载完成后，需要在终端按 `Enter` 才开始播放。轨
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"
-miniforge3/envs/wit-pinocchio/bin/python \
+miniforge3/envs/wit-rebot/bin/python \
   WIT_vision/graspnet/tools/Wit_Rebot_grasp_plan_preview.py \
   --input WIT_vision/graspnet/records/live_grasp_YYYYMMDD_HHMMSS.json
 ```

@@ -187,7 +187,15 @@ class IsaacJointMirror:
         add_reference_to_stage(
             str(self.spec.workcell_asset_path), self.spec.workcell_prim_path
         )
-        add_reference_to_stage(str(self.spec.asset_path), self.spec.prim_path)
+        asset = self.spec.asset_path
+        if self.spec.product_id == "wit_rebot_ht_v1":
+            from .registry import MONOREPO_ROOT
+            import sys
+            if str(MONOREPO_ROOT) not in sys.path:
+                sys.path.insert(0, str(MONOREPO_ROOT))
+            from WIT_isaac_sim.tools.convert_Wit_Rebot_HT_visuals import active_asset
+            asset = active_asset()
+        add_reference_to_stage(str(asset), self.spec.prim_path)
         self._add_collision_filter()
         self.robot = SingleArticulation(prim_path=self.spec.prim_path, name="selected_robot")
         self.world.scene.add(self.robot)

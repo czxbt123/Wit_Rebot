@@ -34,6 +34,7 @@ from Wit_Rebot_infer import (  # noqa: E402
     load_color_intrinsics,
     load_source,
     resolve,
+    selected_camera_paths,
     serializable_grasps,
     target_cloud_from_yolo,
 )
@@ -49,6 +50,7 @@ from wit_vision.grasping.ordinary_geometry import (  # noqa: E402
     adaptive_fingertip_insertion,
     estimate_local_support_height,
     fingertip_tcp_from_pinch,
+    local_target_section_from_pixels,
     robust_target_height_band,
     target_pinch_height,
 )
@@ -362,13 +364,23 @@ def main() -> int:
             if args.local_orientation_radius_m is not None
             else ordinary_cfg.get("local_orientation_radius_m", 0.025)
         )
-    target_enclosure_fraction = float(
+    contact_center_enclosure_fraction = float(
         args.target_enclosure_fraction if args.target_enclosure_fraction is not None
-        else ordinary_cfg.get("target_enclosure_fraction", 0.50)
+        else ordinary_cfg.get(
+            "contact_center_enclosure_fraction",
+            ordinary_cfg.get("target_enclosure_fraction", 0.50),
+        )
     )
-    if not 0.0 < target_enclosure_fraction < 1.0:
+    if not 0.0 < contact_center_enclosure_fraction < 1.0:
         raise ValueError(
-            "ordinary_grasp.target_enclosure_fraction must be within (0, 1)"
+            "ordinary_grasp.contact_center_enclosure_fraction must be within (0, 1)"
+        )
+    fingertip_enclosure_fraction = float(
+        ordinary_cfg.get("fingertip_enclosure_fraction", 0.75)
+    )
+    if not 0.0 < fingertip_enclosure_fraction < 1.0:
+        raise ValueError(
+            "ordinary_grasp.fingertip_enclosure_fraction must be within (0, 1)"
         )
     fingertip_to_pinch_center_m = float(
         args.fingertip_to_pinch_center_m
@@ -443,22 +455,67 @@ def main() -> int:
         )
         local_support_source = "fitted_support_plane_destination_fallback"
         local_support_fallback_reason = str(error)
-    object_band = TargetHeightBand(local_support.height_m, target_band.top_m)
-    desired_final_pinch_height_m = target_pinch_height(
-        object_band,
-        target_enclosure_fraction,
-        bias_m=tcp_height_bias_m,
-    )
     selected = target["selected"]
-    color_k, color_d, _ = load_color_intrinsics(
-        resolve(cfg["camera"]["color_intrinsics"])
-    )
+    color_k, color_d, _ = load_color_intrinsics(selected_camera_paths(cfg)[2])
+    # The preview's red cross is the reviewed grasp point and must remain the
+    # geometric authority during planning.  The old simple-DM branch silently
+    # switched bananas back to the whole-mask OBB centre, so the displayed and
+    # executed Z positions could describe different cross-sections.
     mask_center_key = (
-        "mask_obb_center_px"
-        if args.simple_dm
-        else ("pinch_center_px" if "pinch_center_px" in target else "mask_obb_center_px")
+        "pinch_center_px" if "pinch_center_px" in target else "mask_obb_center_px"
     )
     mask_center = np.asarray(target[mask_center_key], dtype=np.float64)
+    local_section_fallback_reason = None
+    try:
+        target_color = (
+            target_cloud @ color_from_depth[:3, :3].T
+            + color_from_depth[:3, 3]
+        )
+        valid_projection = target_color[:, 2] > 1e-6
+        projected_pixels = np.full((len(target_cloud), 2), np.nan, dtype=np.float64)
+        projected, _ = cv2.projectPoints(
+            target_color[valid_projection],
+            np.zeros(3),
+            np.zeros(3),
+            color_k,
+            color_d,
+        )
+        projected_pixels[valid_projection] = projected.reshape(-1, 2)
+        section = local_target_section_from_pixels(
+            target_cloud,
+            projected_pixels,
+            mask_center,
+            plane.normal,
+            plane.offset,
+            initial_radius_px=float(
+                ordinary_cfg.get("local_target_initial_radius_px", 2.0)
+            ),
+            maximum_radius_px=float(
+                ordinary_cfg.get("local_target_maximum_radius_px", 10.0)
+            ),
+            upper_quantile=float(
+                ordinary_cfg.get("local_target_upper_height_quantile", 0.95)
+            ),
+            minimum_points=int(
+                ordinary_cfg.get("local_target_minimum_points", 8)
+            ),
+        )
+        local_target_top_m = section.top_m
+        local_target_point_count = section.point_count
+        local_target_radius_px = section.radius_px
+        local_target_source = "selected_grasp_cross_section"
+    except RuntimeError as error:
+        local_target_top_m = target_band.top_m
+        local_target_point_count = len(target_cloud)
+        local_target_radius_px = None
+        local_target_source = "whole_target_fallback"
+        local_section_fallback_reason = str(error)
+    object_band = TargetHeightBand(local_support.height_m, local_target_top_m)
+    desired_final_pinch_height_m = target_pinch_height(
+        object_band,
+        contact_center_enclosure_fraction,
+        bias_m=tcp_height_bias_m,
+    )
     pinch_center = mask_center_on_support_midplane(
         mask_center,
         color_k,
@@ -469,8 +526,13 @@ def main() -> int:
         desired_final_pinch_height_m,
     )
     approach_depth = -np.asarray(plane.normal, dtype=np.float64)
+    desired_fingertip_clearance_m = (
+        object_band.bottom_m
+        + (1.0 - fingertip_enclosure_fraction) * object_band.span_m
+    )
     minimum_bottom_clearance_m = max(
         planner_clearance_m,
+        desired_fingertip_clearance_m - object_band.bottom_m,
         float(
             ordinary_cfg.get(
                 "minimum_fingertip_clearance_above_object_bottom_m", 0.002
@@ -539,13 +601,22 @@ def main() -> int:
         local_orientation_radius_m,
         closing_axis_override,
     )
-    if not args.simple_dm and "pinch_center_px" in target:
+    if "pinch_center_px" in target:
         diagnostics["centre_source"] = "banana_interior_ray"
+        if args.simple_dm:
+            diagnostics["pipeline_mode"] = "simple_dm_one_shot"
     elif args.simple_dm:
         diagnostics["centre_source"] = "mask_obb_ray_simple_dm"
         diagnostics["pipeline_mode"] = "simple_dm_one_shot"
     diagnostics["tcp_down_offset_m"] = tcp_down_offset_m
-    diagnostics["target_enclosure_fraction"] = target_enclosure_fraction
+    diagnostics["target_enclosure_fraction"] = contact_center_enclosure_fraction
+    diagnostics["contact_center_enclosure_fraction"] = (
+        contact_center_enclosure_fraction
+    )
+    diagnostics["fingertip_enclosure_fraction"] = fingertip_enclosure_fraction
+    diagnostics["desired_fingertip_height_over_support_m"] = (
+        desired_fingertip_clearance_m
+    )
     diagnostics["fingertip_to_pinch_center_m"] = (
         fingertip_to_pinch_center_m
     )
@@ -563,6 +634,13 @@ def main() -> int:
     diagnostics["estimated_object_height_m"] = object_band.span_m
     diagnostics["visible_target_bottom_height_over_support_m"] = target_band.bottom_m
     diagnostics["visible_target_height_m"] = target_band.span_m
+    diagnostics["whole_target_top_height_over_support_m"] = target_band.top_m
+    diagnostics["local_target_section_source"] = local_target_source
+    diagnostics["local_target_section_point_count"] = local_target_point_count
+    diagnostics["local_target_section_radius_px"] = local_target_radius_px
+    diagnostics["local_target_section_fallback_reason"] = (
+        local_section_fallback_reason
+    )
     diagnostics["local_support_source"] = local_support_source
     diagnostics["local_support_fallback_reason"] = local_support_fallback_reason
     diagnostics["local_support_inlier_count"] = local_support.inlier_count

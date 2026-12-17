@@ -28,6 +28,7 @@ class ShadowMotorBackend final : public IMotorBackend
 
   bool isOpen() const noexcept override;
   MotorBackendCapabilities capabilities() const override;
+  std::optional<HardwareVersionInfo> hardwareVersionInfo() const override;
   void configureMotor(
       std::uint8_t motor_id,
       std::uint16_t feedback_id,
@@ -36,6 +37,7 @@ class ShadowMotorBackend final : public IMotorBackend
   void disable(std::uint8_t motor_id) override;
   void clearError(std::uint8_t motor_id) override;
   void setZero(std::uint8_t motor_id) override;
+  void setAllZeros(const std::vector<std::uint8_t>& motor_ids) override;
   void storeParameters(std::uint8_t motor_id) override;
   void sendMit(
       std::uint8_t motor_id,

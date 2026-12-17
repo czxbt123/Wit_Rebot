@@ -15,6 +15,7 @@ import json
 import math
 import re
 from pathlib import Path
+import sys
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -23,6 +24,9 @@ import yaml
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(PROJECT_ROOT / "WIT_vision"))
+
+from wit_vision.camera.selection import selected_camera_paths  # noqa: E402
 
 
 ARM_STAGES = (
@@ -101,6 +105,7 @@ def arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--grasp-json", type=Path, required=True)
     parser.add_argument("--plan-json", type=Path, required=True)
+    parser.add_argument("--hand-eye", type=Path, help="override the recorded hand-eye file for replay")
     parser.add_argument("--runtime-csv", type=Path, required=True)
     parser.add_argument("--compare-runtime-csv", type=Path,
                         help="second log from the same plan, typically another control mode")
@@ -218,16 +223,20 @@ def analyze(args: argparse.Namespace) -> dict:
     tcp_error = target_xyz - actual_xyz
     tcp_error_norm = np.linalg.norm(tcp_error, axis=1)
 
-    hand_eye = load_yaml(
-        PROJECT_ROOT / "WIT_vision/camera/geminiproplus/calibration/hand_eye.yaml"
+    recorded = args.hand_eye or plan.get("hand_eye_path")
+    hand_eye_path = (
+        Path(recorded).expanduser() if recorded
+        else selected_camera_paths()[1].with_name("hand_eye.yaml")
     )
-    rgbd = load_yaml(
-        PROJECT_ROOT / "WIT_vision/camera/geminiproplus/calibration/factory_rgbd.yaml"
-    )
+    hand_eye = load_yaml(hand_eye_path)
     gripper_from_color = np.asarray(
         hand_eye["selected"]["gripper_from_camera"], dtype=np.float64
     )
-    color_from_depth = np.asarray(rgbd["depth_to_color"], dtype=np.float64)
+    color_from_depth = np.asarray(
+        capture["color_from_depth"] if "color_from_depth" in capture
+        else load_yaml(hand_eye_path.with_name("factory_rgbd.yaml"))["depth_to_color"],
+        dtype=np.float64,
+    )
     current_q = np.asarray(plan["current_arm_joints_rad"], dtype=np.float64)
     data = model.createData()
     pin.forwardKinematics(model, data, current_q)

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wit-panthera-lerobot-bridge"
+version = "0.2.0"
+description = "LeRobot adapters for Panthera-HT arms controlled by WIT witd"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["lerobot[core_scripts]==0.7.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+wit-lerobot-record = "wit_panthera_lerobot.cli:record_main"
+wit-lerobot-replay = "wit_panthera_lerobot.cli:replay_main"
+wit-panthera-teleoperate = "wit_panthera_lerobot.cli:teleoperate_main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110

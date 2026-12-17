@@ -1,0 +1,17 @@
+schema_version: 1
+calibration_type: charuco_board
+
+board:
+  confirmed: true
+  dictionary: DICT_5X5_1000
+  squares_x: 12
+  squares_y: 9
+  square_length_m: 0.015
+  marker_length_m: 0.01125
+  minimum_corners: 16
+
+handling:
+  mounting: rigid_and_stationary
+  surface: matte
+  verify_square_with_caliper: true
+  recommended_camera_distance_m: [0.20, 0.50]

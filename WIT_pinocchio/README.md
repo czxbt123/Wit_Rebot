@@ -1,5 +1,7 @@
 # WIT Pinocchio
 
+从仓库根目录运行 `./Wit_Rebot_setup.sh runtime`，可加 `--check` 仅检查环境。参见[修改记录](CHANGELOG.md)。
+
 本包只负责模型计算，不打开串口或发送电机帧。Python 提供参考算法，C++ 提供
 生产链路使用的统一模型实现：
 

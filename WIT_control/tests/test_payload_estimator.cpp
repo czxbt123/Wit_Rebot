@@ -54,6 +54,19 @@ int main()
   config.ready_first_moment_stddev_kg_m = 0.05;
   wit::control::RecursivePayloadEstimator estimator(config);
 
+  // The first row alone changes the fit. The second is finite on input
+  // but overflows the denominator, so neither row may affect future fits.
+  wit::control::PayloadGravityRegressor singular;
+  singular.rows = 2;
+  singular.values = {1.0, 0.0, 0.0, 0.0, 0.0, 1e300, 0.0, 0.0};
+  const auto initial = estimator.estimate();
+  assert(!estimator.update(singular, {0.35, 0.0}));
+  const auto rejected = estimator.estimate();
+  assert(rejected.parameters == initial.parameters);
+  assert(rejected.standard_deviation == initial.standard_deviation);
+  assert(rejected.accepted_samples == 0 && rejected.rejected_samples == 1);
+  assert(rejected.residual_rms_nm == 0.0);
+
   const std::array<double, 4> expected{
       0.35, 0.035, -0.0175, 0.014};
   for (int sample = 0; sample < 300; ++sample)

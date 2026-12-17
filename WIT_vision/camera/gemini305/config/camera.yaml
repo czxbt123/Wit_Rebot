@@ -1,0 +1,46 @@
+schema_version: 1
+backend: orbbec_gemini305
+
+device:
+  vendor_id: 0x2bc5
+  product_id: 0x0840
+  # 留空时自动打开唯一一台 Gemini 305。序列号由内参和手眼标定文件记录；
+  # 同时连接多台同型号相机时，可在本机显式绑定。
+  serial: ""
+  require_usb_speed_mbps: 5000
+
+# Highest color/depth profiles simultaneously advertised by this camera at
+# 30 FPS. MJPG keeps the 1280x800 color stream within USB bandwidth.
+streams:
+  color:
+    enabled: true
+    width: 1280
+    height: 800
+    fps: 30
+    format: MJPG
+  depth:
+    enabled: true
+    width: 1280
+    height: 800
+    fps: 30
+    format: Y16
+
+color_controls:
+  auto_exposure: true
+  power_line_frequency: 1  # 50 Hz
+  auto_white_balance: true
+
+brightness_tuning:
+  enabled: false
+
+alignment:
+  # Gemini 305 rejects hardware D2C for the 1280x800 pair. SDK software D2C
+  # returns depth registered into the color optical frame at 1280x800.
+  mode: software
+  frame_sync: true
+
+capture:
+  timeout_ms: 1500
+  min_depth_mm: 100
+  max_depth_mm: 3000
+  min_valid_depth_pixels: 10000

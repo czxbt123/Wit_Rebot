@@ -1,5 +1,7 @@
 # WIT Visualization
 
+从仓库根目录运行 `./Wit_Rebot_setup.sh runtime`，可加 `--check` 仅检查环境。参见[修改记录](CHANGELOG.md)。
+
 WIT 的可选可视化工具层。目前提供 Python MeshCat 查看器，用于显示 URDF、
 FK/IK 结果和离线轨迹。它不拥有串口/CAN，也不进入 200 Hz 实机控制循环。
 `wit_visualization.reference_trajectory` 保存仅供显示与算法对照的 Python

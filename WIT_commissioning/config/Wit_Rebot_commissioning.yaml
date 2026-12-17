@@ -2,6 +2,14 @@ schema_version: 1
 runtime_url: http://127.0.0.1:8765
 witd: build/cpp-pinocchio-fresh/WIT_runtime/witd
 
+# Demo 12、13 的独立绘图配置。仅影响新启动的会话。
+drawing:
+  joint_velocity_rad_s: 1.0
+  drawing_speed_m_s: 0.075
+  lift_speed_m_s: 0.10
+  corner_acceleration_m_s2: 1.5
+  trace_error_m: 0.002
+
 console:
   kinematics_console:
     entrypoint: demos/02_Wit_rebot_kinematics.py

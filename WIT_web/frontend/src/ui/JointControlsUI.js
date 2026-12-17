@@ -89,7 +89,7 @@ export class JointControlsUI {
      * Enable/disable connected mode
      * In connected mode, slider changes are staged until Send Position is clicked
      */
-    setConnectedMode(enabled) {
+    setConnectedMode(enabled, canSetZero = false) {
         this.isConnectedMode = enabled;
         this.jointSpeedSample = null;
         this.jointSpeedDisplay = null;
@@ -107,7 +107,7 @@ export class JointControlsUI {
         this.updateSendButtonState();
         for (const id of ['home-joints-btn', 'set-zero-btn']) {
             const button = document.getElementById(id);
-            if (button) button.disabled = !enabled;
+            if (button) button.disabled = !enabled || (id === 'set-zero-btn' && !canSetZero);
         }
     }
 

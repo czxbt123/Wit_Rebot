@@ -1,0 +1,2 @@
+# Installed into WIT_vision/graspnet/env, the shared YOLO/GraspNet environment.
+pyrealsense2==2.59.2.11152

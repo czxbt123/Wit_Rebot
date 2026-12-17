@@ -9,6 +9,9 @@ import app
 def test_web_urdf_contains_the_configured_camera_mesh():
     root = ET.fromstring(app.web_panthera_urdf())
     camera_link = root.find("./link[@name='camera_link']")
+    if not app.accessory_configuration(app.DESCRIPTION)["camera"]["enabled"]:
+        assert camera_link is None
+        return
     assert camera_link is not None
     assert camera_link.findall("visual")
     assert camera_link.findall("collision")

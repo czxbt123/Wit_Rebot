@@ -4,8 +4,8 @@ backend: graspnet_baseline
 # Demo 14 示教观察位：witd_gravity_1796441668246.csv 回零前最后一个 active 样本（149.885490 s）。
 banana_demo:
   observation_joints_rad: [0.0226194672, 0.735761046, 1.02981406, -0.787911475, -0.00691150455, 0.0]
-  # Measured under bench lighting with fixed gain (camera exposure units).
-  color_exposure: 200
+  # null keeps the selected backend's camera.yaml authoritative.
+  color_exposure: null
 
 # Demo 16: use the same observation frame to locate a banana and an open box.
 # All heights are measured along the fitted support normal, so the placement
@@ -46,6 +46,10 @@ execution:
   # Matches the fitted-plane tolerance below. The current candidate exceeded
   # the former -3.0 mm threshold by only 0.1 mm because of depth/mesh sampling.
   fingertip_clearance_m: -0.0035
+  # Candidate selection uses a stricter nominal margin than execution. This
+  # reserve absorbs measured endpoint error without weakening the hard stop.
+  planning_fingertip_clearance_m: 0.003
+  maximum_full_path_candidates: 3
   # Measured boxes in base_link, each with name, center_m, size_m and optional rpy_rad.
   scene_boxes: []
 
@@ -117,13 +121,36 @@ support_surface:
   finger_width_m: 0.012
   minimum_target_points_inside: 20
   maximum_environment_points_inside: 2
+  # RGB segmentation and depth projection disagree by several millimetres at
+  # curved/reflective object boundaries.  For the semantic "foreign object
+  # between jaws" check only, points within 10 mm of the segmented target are
+  # treated as the same physical object.  Collision inference and fingertip
+  # STL/support checks still use the tighter target_exclusion_distance_m above.
+  semantic_target_exclusion_distance_m: 0.010
   # Points in this band belong to the supporting surface, not a raised wall.
   # They may remain between the jaws during a light-contact tabletop grasp.
   semantic_support_exclusion_height_m: 0.005
 
-# Only used by the read-only IK preview after every exact GraspNet orientation
-# fails. TCP position remains unchanged; every adjusted orientation must pass
-# the fingertip mesh, support plane and local point-cloud safety checks again.
+# Task-level pose policy used after GraspNet's local point-cloud checks and
+# before whole-arm path selection. It preserves genuinely useful oblique
+# grasps but rejects near-horizontal approaches and jaw directions that run
+# along an elongated tabletop object instead of enclosing its short axis.
+task_pose_constraints:
+  enabled: true
+  maximum_approach_angle_deg: 60.0
+  maximum_closing_axis_error_deg: 55.0
+  # Do not grasp an elongated target at either tip. Generate bounded
+  # translations along its fitted long axis and prefer the central half.
+  minimum_longitudinal_fraction: 0.25
+  maximum_longitudinal_fraction: 0.75
+  preferred_longitudinal_fraction: 0.50
+  candidate_longitudinal_fractions: [0.30, 0.40, 0.50, 0.60, 0.70]
+  maximum_longitudinal_shift_m: 0.060
+
+# Bounded orientation and long-axis position alternatives are evaluated for
+# every GraspNet pose, even when its exact pose has IK. Every adjusted pose
+# must pass the fingertip mesh, support plane, point-cloud and complete
+# robot-path collision checks again.
 reachability_adjustment:
   enabled: true
   # Larger automatic tilts previously produced a 15--21 mm downward
@@ -131,7 +158,7 @@ reachability_adjustment:
   # 30--45 degree pose that has not been physically commissioned.
   maximum_tilt_deg: 20.0
   tilt_step_deg: 10.0
-  maximum_accepted_orientations: 24
+  maximum_accepted_orientations: 48
 
 depth:
   minimum_m: 0.15
@@ -140,10 +167,7 @@ depth:
   workspace_min_m: [-0.45, -0.35, 0.15]
   workspace_max_m: [0.45, 0.35, 1.00]
 
-camera:
-  config: ../camera/geminiproplus/config/camera.yaml
-  factory_rgbd: ../camera/geminiproplus/calibration/factory_rgbd.yaml
-  color_intrinsics: ../camera/geminiproplus/calibration/intrinsics.yaml
+# By default use the camera and calibration in Wit_Rebot_HT_accessories.yaml.
 
 targeting:
   yolo_config: ../yolo/config/yoloe.yaml
@@ -154,6 +178,12 @@ targeting:
     # support surface to dominate a small target such as the test banana.
     radius_m: 0.06
     collision_radius_m: 0.15
+    # Demo 18 only. Round the 90th-percentile target radius up to a 5 mm bin.
+    adaptive:
+      min_radius_m: 0.035
+      max_radius_m: 0.060
+      step_m: 0.005
+      minimum_candidates: 4
     target_sample_fraction: 0.25
     statistical_outlier_neighbors: 20
     statistical_outlier_std_ratio: 2.0
@@ -187,10 +217,21 @@ ordinary_grasp:
   local_support_plane_tolerance_m: 0.003
   local_support_minimum_inliers: 80
   minimum_estimated_object_height_m: 0.006
-  # Put the desired pinch centre halfway between the recovered local support
-  # and visible top so the fingers enclose roughly 50% of the object.
+  # Measure thickness at the selected red grasp point rather than using the
+  # highest point anywhere on a curved object. The radius expands only when
+  # the depth sample is sparse.
+  local_target_initial_radius_px: 2.0
+  local_target_maximum_radius_px: 10.0
+  local_target_upper_height_quantile: 0.95
+  # Require enough projected depth samples for a stable local quantile. The
+  # radius starts at 2 px and expands automatically (3, 4.5 ... px) rather
+  # than accepting a noisy estimate from only a handful of pixels.
+  local_target_minimum_points: 24
+  # Put the effective finger-pad contact centre halfway through the local
+  # cross-section, while the sharp fingertip plane encloses 75% from the top.
   # tcp_link itself is at the two sharp fingertips, not at the pinch centre.
-  target_enclosure_fraction: 0.50
+  contact_center_enclosure_fraction: 0.50
+  fingertip_enclosure_fraction: 0.75
   # Distance from the sharp fingertip TCP back to the effective finger-pad
   # pinch centre, measured along the approach axis.  This is gripper geometry,
   # not a table/base-height correction.  The current white finger STL and the

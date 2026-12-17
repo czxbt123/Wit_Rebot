@@ -1,0 +1,30 @@
+schema_version: 1
+calibration_type: color_intrinsics
+created_utc: '2026-12-10T03:00:00Z'
+model: opencv_pinhole
+source: device_factory_calibration
+device:
+  backend: orbbec_gemini305
+  model: Orbbec Gemini 305
+  serial: EXAMPLE-GEMINI305
+  stream: 1280x800@30
+color:
+  width: 1280
+  height: 800
+  fx: 612.269775390625
+  fy: 612.4326782226562
+  cx: 638.7545776367188
+  cy: 394.80810546875
+  distortion_opencv:
+    - -1.1719679832458496
+    - 0.6932870149612427
+    - 0.0002723188663367182
+    - 0.0002638380683492869
+    - -0.13040444254875183
+    - -1.153622031211853
+    - 0.6682670712471008
+    - -0.12069402635097504
+metrics:
+  source: factory_eeprom_via_orbbec_sdk_v2_2.10.6
+  independently_revalidated: false
+  note: ChArUco hand-eye collection uses this per-device 1280x800 factory calibration.

@@ -1,6 +1,9 @@
 schema_version: 1
 calibration_type: factory_rgbd
 translation_unit: metre
+device:
+  backend: geminiproplus
+  serial: EXAMPLE-GEMINIPROPLUS
 color:
   width: 640
   height: 480

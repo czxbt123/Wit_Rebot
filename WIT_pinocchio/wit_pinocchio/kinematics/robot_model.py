@@ -6,6 +6,7 @@
 """
 
 from copy import deepcopy
+from functools import lru_cache
 import os
 from pathlib import Path
 from typing import List, Tuple
@@ -15,16 +16,19 @@ import numpy as np
 import pinocchio as pin
 import yaml
 
-try:
-    from wit_core.config.effective import accessory_definitions, accessory_selection
-except ImportError:
-    from WIT_core.wit_core.config.effective import accessory_definitions, accessory_selection
-
 _monorepo_root = Path(__file__).resolve().parents[3]
 _active_config = _monorepo_root / "configs/active.yaml"
 _fallback_profile = _monorepo_root / "configs/robots/Wit_Rebot_DM_v1.yaml"
 
-_robot_profile_cache: dict[Path, dict] = {}
+def _revision(path: Path):
+    stat = path.stat()
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+@lru_cache(maxsize=4)
+def _read_yaml(path, revision):
+    # Atomic replacement as well as in-place edits invalidate the cache.
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
 def _resolve_profile_path() -> Path:
@@ -33,7 +37,7 @@ def _resolve_profile_path() -> Path:
     if explicit:
         path = Path(explicit).expanduser()
     elif _active_config.is_file():
-        active = yaml.safe_load(_active_config.read_text(encoding="utf-8")) or {}
+        active = _read_yaml(_active_config, _revision(_active_config)) or {}
         if not isinstance(active, dict):
             raise ValueError("configs/active.yaml must be a YAML mapping")
         selected = active.get("robot_profile")
@@ -53,18 +57,15 @@ def _resolve_profile_path() -> Path:
 def _robot_profile() -> dict:
     """Load the canonical robot profile shared by every package."""
     path = _resolve_profile_path()
-    if path in _robot_profile_cache:
-        return _robot_profile_cache[path]
     if not path.is_file():
         raise FileNotFoundError(f"WIT robot profile not found: {path}")
-    profile = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    profile = _read_yaml(path, _revision(path)) or {}
     if not isinstance(profile, dict):
         raise ValueError("WIT robot profile must be a YAML mapping")
     description = profile.get("description")
     if not isinstance(description, dict):
         raise ValueError("WIT robot profile has no description mapping")
-    _robot_profile_cache[path] = profile
-    return _robot_profile_cache[path]
+    return profile
 
 
 def get_robot_profile() -> dict:
@@ -104,14 +105,16 @@ def load_robot_geometry(model: pin.Model, urdf_path: str, geometry_type: pin.Geo
     if urdf.name != "Wit_Rebot_HT.urdf" or not config.is_file():
         return pin.buildGeomFromUrdf(model, path, geometry_type, package_dirs=package_dirs)
 
-    _definitions_path, definitions = accessory_definitions(_monorepo_root)
-    selected_accessories = accessory_selection(_monorepo_root)
-    camera = selected_accessories["camera"]
+    accessories = yaml.safe_load(config.read_text(encoding="utf-8"))
+    for name in ("camera", "finger_rings", "handle"):
+        if accessories[name]["enabled"] not in (0, 1):
+            raise ValueError(f"{name}.enabled 必须为 0 或 1")
+    camera = accessories["camera"]
 
     robot = ET.parse(urdf).getroot()
     camera_link = robot.find("./link[@name='camera_link']")
     if camera["enabled"]:
-        payload = definitions["camera_profiles"][camera["model"]]
+        payload = accessories["camera_profiles"][camera["model"]]
         mesh_root = urdf.parent.parent / "meshes"
         for mesh in camera_link.findall("collision/geometry/mesh"):
             mesh.set("filename", str(mesh_root / payload["mesh"]))
@@ -125,11 +128,11 @@ def load_robot_geometry(model: pin.Model, urdf_path: str, geometry_type: pin.Geo
     else:
         camera_link.clear()
         camera_link.set("name", "camera_link")
-    selected = ["left_ring", "right_ring"] if selected_accessories["finger_rings"]["enabled"] else []
-    if selected_accessories["handle"]["enabled"]:
+    selected = ["left_ring", "right_ring"] if accessories["finger_rings"]["enabled"] else []
+    if accessories["handle"]["enabled"]:
         selected.append("handle")
     if selected:
-        parts = definitions["parts"]
+        parts = accessories["parts"]
         for name in selected:
             part = parts[name]
             parent = robot.find(f"./link[@name='{part['frame']}']")
@@ -184,7 +187,11 @@ def get_arm_joint_count(model: pin.Model, end_frame_id: int | None = None) -> in
     if not isinstance(frame_id, (int, np.integer)) or not 0 <= frame_id < model.nframes:
         raise ValueError("Invalid end-effector frame index")
     chain = []
-    joint_id = model.frames[frame_id].parentJoint
+    frame = model.frames[frame_id]
+    # Pinocchio 3.x renamed Frame.parent to parentJoint.  The shared D405
+    # vision environment deliberately stays on Pinocchio 2.7 so it can retain
+    # NumPy 1.26 compatibility with the CUDA/GraspNet stack.
+    joint_id = frame.parentJoint if hasattr(frame, "parentJoint") else frame.parent
     while joint_id:
         chain.append(model.joints[joint_id])
         joint_id = model.parents[joint_id]

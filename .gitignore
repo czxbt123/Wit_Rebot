@@ -1,9 +1,10 @@
 miniforge3/
-/.cache/
 /.cleanup_archive/
 /Log/
 **/Log/
 **/.venv/
+WIT_web/.windows/
+vendor/Panthera-HT_SDK-Windows/
 **/__pycache__/
 **/.pytest_cache/
 **/*.pyc
@@ -20,6 +21,8 @@ miniforge3/
 /configs/active.local.yaml
 **/captures/
 **/tmp/
+/.codex/
+WIT_vision/camera/gemini305/records/
 WIT_vision/camera/gemini305g/vendor/
 WIT_vision/camera/gemini305g/env/
 WIT_isaac_sim/env/

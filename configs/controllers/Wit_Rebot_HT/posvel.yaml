@@ -139,6 +139,24 @@ streamed_velocity_feedforward:
   maximum_offset_rad: [0.0, 0.012, 0.014, 0.0, 0.0, 0.0]
   filter_time_constant_s: 0.035
 
+# 反馈感知轨迹时间缩放。轨迹几何、最终目标和Ruckig速度/加速度/jerk上限
+# 均保持不变；只有负载下实测关节明显落后时才放慢虚拟轨迹时钟。这样J2/J3
+# 在运动过程中完成追赶，避免目标先停住后TCP再下降数毫米。缩放系数采用限斜率
+# 连续变化，不能产生新的位置阶跃。
+adaptive_trajectory_timing:
+  enabled: true
+  # 最大关节跟踪差不超过约10个HT编码器格时维持原速度。
+  full_speed_error_rad: 0.006
+  # 达到约32个编码器格时最多降到30%时间速度；不会暂停或反向轨迹。
+  minimum_speed_error_rad: 0.020
+  minimum_scale: 0.30
+  # 每秒最多改变1.5，限制时间缩放自身引入的加减速。
+  scale_slew_per_s: 1.5
+  # 主体轨迹保持原速度；只允许在最后35%且最大剩余关节距离不超过
+  # 0.20 rad时缩放，避免长距离动作被整体拖慢。
+  start_fraction: 0.65
+  maximum_window_rad: 0.20
+
 vendor_reference:
   source: https://github.com/HighTorque-Robotics/Panthera-HT_ROS2
   interface: pos_vel_MAXtqe

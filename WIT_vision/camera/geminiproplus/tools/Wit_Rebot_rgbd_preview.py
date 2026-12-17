@@ -4,15 +4,16 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from camera import GeminiProPlusCamera
+from wit_vision.camera import open_camera
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("WIT_CAMERA_ROOT", Path(__file__).resolve().parents[1]))
 
 
 def _depth_to_color(depth_mm: np.ndarray) -> np.ndarray:
@@ -35,7 +36,8 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    with GeminiProPlusCamera(args.config) as camera:
+    with open_camera(args.config) as camera:
+        name = camera.__class__.__name__.replace("Camera", "")
         while True:
             bundle = camera.read()
             if bundle is None:
@@ -44,13 +46,13 @@ def main() -> int:
             if args.view in ("rgbd", "color") and bundle.color_bgr is not None:
                 height, width = bundle.color_bgr.shape[:2]
                 cv2.imshow(
-                    f"Gemini Pro Plus Color {width}x{height} (Q/Esc to quit)",
+                    f"{name} Color {width}x{height} (Q/Esc to quit)",
                     bundle.color_bgr,
                 )
             if args.view in ("rgbd", "depth") and bundle.depth_mm is not None:
                 height, width = bundle.depth_mm.shape
                 cv2.imshow(
-                    f"Gemini Pro Plus Depth {width}x{height} (Q/Esc to quit)",
+                    f"{name} Depth {width}x{height} (Q/Esc to quit)",
                     _depth_to_color(bundle.depth_mm),
                 )
 

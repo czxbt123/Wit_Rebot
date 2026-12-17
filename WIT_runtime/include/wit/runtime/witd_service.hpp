@@ -16,6 +16,13 @@
 
 namespace wit::runtime {
 
+struct RpcLifecycle {
+  bool read_only{};
+  std::string owner_token;
+  // Owned by the server, outlives the service and all client handlers.
+  std::atomic_bool* stop_requested{};
+};
+
 // Application protocol used by Web/ROS adapters.  This class is deliberately
 // above RuntimeCore so no client can write a CAN frame or own the serial port.
 class WitdService final {
@@ -25,6 +32,9 @@ class WitdService final {
       const std::vector<double>& velocity_limits,
       const std::vector<double>& actual_positions,
       const std::vector<double>& actual_velocities)>;
+  using ArmMitFeedforward = std::function<std::vector<double>(
+      const std::vector<double>& target_positions,
+      const std::vector<double>& target_velocities)>;
 
   // Product-specific controller construction remains in witd_main. The RPC
   // service owns arbitration and invokes these hooks only after confirming
@@ -40,7 +50,9 @@ class WitdService final {
       RuntimeCore& runtime,
       std::string instance_id = "default",
       ArmPosVelFilter arm_posvel_filter = {},
-      DemoHooks demo_hooks = {});
+      DemoHooks demo_hooks = {},
+      ArmMitFeedforward arm_mit_feedforward = {},
+      RpcLifecycle lifecycle = {});
   ~WitdService();
   std::string handle(std::uint64_t client_id, const std::string& request) noexcept;
   void clientDisconnected(std::uint64_t client_id) noexcept;
@@ -80,7 +92,7 @@ class WitdService final {
       std::vector<std::vector<double>> points,
       double keyframe_period_s,
       double velocity_limit_rad_s);
-  void stopArmPath(const std::string& result);
+  void stopArmPath();
   void reapArmPath();
   void runArmPath(
       std::vector<std::vector<double>> points,
@@ -95,6 +107,8 @@ class WitdService final {
   std::optional<std::uint64_t> control_owner_;
   ArmPosVelFilter arm_posvel_filter_;
   DemoHooks demo_hooks_;
+  ArmMitFeedforward arm_mit_feedforward_;
+  RpcLifecycle lifecycle_;
   std::string task_kind_{"idle"};
   std::string task_mode_;
   std::string task_result_;

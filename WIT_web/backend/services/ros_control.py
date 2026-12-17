@@ -25,7 +25,6 @@ LOGGER = logging.getLogger(__name__)
 
 FEEDBACK_TIMEOUT = 1.0
 HEARTBEAT_TIMEOUT = 10.0
-DEMO_SAFE_HOME_VELOCITY_SCALING = 1.0
 CONNECT_TIMEOUT = 7.0
 OPERATION_TIMEOUT = 45.0
 SAFE_HOME_TIMEOUT = 150.0
@@ -67,7 +66,6 @@ class RosControlSession:
         self._follow_target: tuple[list[float], float] | None = None
         self._follow_active = False
         self._follow_last_send = 0.0
-        self._demo_active = False
         self._status = self._empty_status()
 
     @staticmethod
@@ -335,15 +333,13 @@ class RosControlSession:
         await self._process.stdin.drain()
 
     async def _run_operation(
-        self, command: str, timeout: float = OPERATION_TIMEOUT, **fields: Any
+        self, command: str, timeout: float = OPERATION_TIMEOUT
     ) -> dict[str, Any]:
         operation_id = uuid4().hex
         future = asyncio.get_running_loop().create_future()
         self._operations[operation_id] = future
         try:
-            await self._send({
-                "command": command, "operation_id": operation_id, **fields
-            })
+            await self._send({"command": command, "operation_id": operation_id})
             return await asyncio.wait_for(future, timeout=timeout)
         except asyncio.TimeoutError as exc:
             raise RosUnavailableError(f"{command} 操作等待结果超时") from exc
@@ -355,173 +351,8 @@ class RosControlSession:
         self._last_heartbeat = time.monotonic()
         return self.status(session_id)
 
-    def _require_demo(self, session_id: str) -> dict[str, Any]:
-        self._require_owner(session_id)
-        if not self._demo_active:
-            raise RosConflictError("14 号 Demo 未持有当前 ROS 控制租约")
-        status = self.status(session_id)
-        if not status.get("feedback_valid") or status.get("feedback_stale"):
-            raise RosConflictError("ROS /joint_states 反馈无效或已过期")
-        if not status.get("hardware_ready") or not status.get("motors_enabled"):
-            raise RosConflictError("真机未就绪或电机未使能")
-        if not status.get("control_ready"):
-            raise RosConflictError("ROS POS_VEL/轨迹控制接口未就绪")
-        return status
-
-    async def reserve_demo(self, session_id: str) -> dict[str, Any]:
-        """Move browser authorization into an internal managed-task lease."""
-        self._require_owner(session_id)
-        status = self.status(session_id)
-        if self._demo_active:
-            raise RosConflictError("已有终端 Demo 持有 ROS 控制租约")
-        if not status.get("control_allowed") or not status.get("control_lease_valid"):
-            raise RosConflictError("网页运动尚未授权或控制租约已失效")
-        if not status.get("feedback_valid") or status.get("feedback_stale"):
-            raise RosConflictError("ROS /joint_states 反馈无效或已过期")
-        if not status.get("hardware_ready") or not status.get("motors_enabled"):
-            raise RosConflictError("真机未就绪或电机未使能")
-        if not status.get("control_ready"):
-            raise RosConflictError("ROS POS_VEL/轨迹控制接口未就绪")
-        if status.get("executing") or status.get("follow_active"):
-            await self.stop(session_id, tolerate_idle=True)
-        self._demo_active = True
-        # The ordinary Web surfaces become read-only.  Demo-only methods below
-        # keep using the same ROS process and controller lease.
-        self._status.update(
-            control_allowed=False,
-            web_control_authorized=False,
-            motion_blocked=True,
-            error=None,
-        )
-        return self.status(session_id)
-
-    async def _wait_demo_motion(
-        self, session_id: str, timeout: float = 120.0
-    ) -> dict[str, Any]:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            status = self._require_demo(session_id)
-            if not status.get("executing"):
-                if status.get("error"):
-                    raise RosUnavailableError(str(status["error"]))
-                return status
-            await asyncio.sleep(0.05)
-        await self._send({"command": "stop"})
-        self._status["executing"] = False
-        raise RosUnavailableError("14 号 Demo 等待 ROS 轨迹完成超时，已请求停止")
-
-    async def demo_move(
-        self,
-        session_id: str,
-        positions: list[float] | None,
-        velocity_scaling: float,
-        gripper_position: float | None = None,
-    ) -> dict[str, Any]:
-        status = self._require_demo(session_id)
-        if status.get("executing"):
-            raise RosConflictError("上一条 Demo 轨迹仍在执行")
-        if not 0.0 < velocity_scaling <= 1.0:
-            raise ValueError("速度比例必须在 (0, 1] 范围内")
-        if positions is None and gripper_position is None:
-            raise ValueError("Demo 轨迹缺少机械臂或夹爪目标")
-        if positions is not None and (
-            len(positions) != 6 or not all(math.isfinite(value) for value in positions)
-        ):
-            raise ValueError("Demo 必须提供 joint1～joint6 的有限目标")
-        limits = status.get("joint_limits") or {}
-        for index, value in enumerate(positions or (), 1):
-            bounds = limits.get(f"joint{index}")
-            if bounds and not float(bounds[0]) - 0.001 <= value <= float(bounds[1]) + 0.001:
-                raise ValueError(f"joint{index} Demo 目标超出 URDF 限位")
-        gripper_bounds = limits.get("L_finger_joint")
-        if gripper_position is not None and (
-            not math.isfinite(gripper_position) or
-            (gripper_bounds and not float(gripper_bounds[0]) - 0.0001 <=
-             gripper_position <= float(gripper_bounds[1]) + 0.0001)
-        ):
-            raise ValueError("Demo 夹爪目标超出 URDF 限位")
-        self._status.update(executing=True, state="executing", error=None)
-        await self._send({
-            "command": "demo_move",
-            "positions": positions,
-            "velocity_scaling": velocity_scaling,
-            "gripper_position": gripper_position,
-        })
-        return await self._wait_demo_motion(session_id)
-
-    async def demo_gripper_grasp(
-        self, session_id: str, grip: str, minimum_travel_rad: float
-    ) -> dict[str, Any]:
-        self._require_demo(session_id)
-        if grip not in {"soft", "standard"}:
-            raise ValueError("夹爪模式必须为 soft 或 standard")
-        if not math.isfinite(minimum_travel_rad) or minimum_travel_rad < 0.0:
-            raise ValueError("夹爪最小闭合行程无效")
-        result = await self._run_operation(
-            "gripper_grasp",
-            timeout=30.0,
-            grip=grip,
-            minimum_travel_rad=minimum_travel_rad,
-        )
-        if result.get("grasp_result") != "HELD":
-            unmet = result.get("grasp_unmet_criteria") or []
-            suffix = f"；未满足: {', '.join(map(str, unmet))}" if unmet else ""
-            raise RosUnavailableError(
-                f"J7 未确认夹持，状态为 {result.get('grasp_result', 'UNKNOWN')}"
-                f"{suffix}",
-                details=result,
-            )
-        return {**self.status(session_id), **result}
-
-    async def finish_demo(
-        self, session_id: str, *, safe_home: bool
-    ) -> dict[str, Any]:
-        self._require_owner(session_id)
-        if not self._demo_active:
-            return self.status(session_id)
-        try:
-            if self._status.get("executing") or not safe_home:
-                await self._send({"command": "stop"})
-                self._status["executing"] = False
-                await asyncio.sleep(0.2)
-            if safe_home:
-                home = self._status.get("safe_home_positions")
-                if not isinstance(home, list) or len(home) != 6:
-                    raise RosConflictError("未配置 SRDF arm/home 安全零位")
-                # Keep this as one controller-owned trajectory.  The previous
-                # 0.1 scaling limited the real arm to roughly 0.05 rad/s; a
-                # typical observation-to-home move then took about 31 s and
-                # spent most of that time in the motor's low-speed
-                # friction/encoder-quantisation region, which looked like
-                # repeated start/stop motion.  Scaling 1.0 is still bounded by
-                # the ROS hardware limit (0.5 rad/s) and the trajectory timing
-                # helper accounts for the cubic peak.  It also matches the
-                # already-reviewed speed used by the Demo's normal free-space
-                # segments.
-                await self.demo_move(
-                    session_id,
-                    list(map(float, home)),
-                    DEMO_SAFE_HOME_VELOCITY_SCALING,
-                )
-                return await self.disable(session_id)
-            # Cancel/failure/session shutdown can happen with the arm above the
-            # table.  Keep the active ROS controllers holding the latest
-            # measured pose; only revoke every Web/Demo motion entry point.
-            # Disabling here would let gravity drop the mechanism.
-            self._status.update(state="control_ready", error=None)
-            return self.status(session_id)
-        finally:
-            self._demo_active = False
-            self._status.update(
-                control_allowed=False,
-                web_control_authorized=False,
-                motion_blocked=True,
-            )
-
     async def set_control_allowed(self, session_id: str, allowed: bool) -> dict[str, Any]:
         self._require_owner(session_id)
-        if allowed and self._demo_active:
-            raise RosConflictError("终端 Demo 正在运行，不能恢复网页运动权限")
         if allowed:
             status = self.status(session_id)
             if not status["feedback_valid"]:
@@ -843,7 +674,6 @@ class RosControlSession:
         self._reader_task = None
         self._watchdog_task = None
         self._session_id = None
-        self._demo_active = False
         self._last_feedback = 0.0
         for future in self._operations.values():
             if not future.done():

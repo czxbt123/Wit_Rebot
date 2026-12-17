@@ -72,7 +72,7 @@ def test_products_share_control_and_visualization_entrypoints() -> None:
 
 
 def test_demo_catalog_keeps_selected_numbers_and_legacy_names() -> None:
-    from WIT_commissioning.common.moveit_demo import DEMOS, demo_script
+    from WIT_commissioning.common.moveit_demo import DEMOS, GRASP_DEMOS, demo_script
 
     product_id = "wit_rebot_ht_v1"
     assert set(DEMOS) == {product_id}
@@ -82,13 +82,15 @@ def test_demo_catalog_keeps_selected_numbers_and_legacy_names() -> None:
         "13_Wit_rebot_draw_text",
         "14_Wit_rebot_pick_banana",
         "16_Wit_rebot_pick_banana_to_box",
+        "17_Wit_rebot_graspnet_pick_banana",
+        "18_Wit_rebot_graspnet_pick_banana_to_box",
     )
     for name, (target, _) in DEMOS[product_id].items():
         script = demo_script(product_id, name)
         assert script.is_file()
         assert demo_script(product_id, target) == script
         assert demo_script(product_id, name.replace("_Wit_rebot_", "_", 1)) == script
-        if target not in {"pick_banana", "pick_banana_to_box"}:
+        if name not in GRASP_DEMOS:
             assert script.with_name("src").joinpath(f"{name}.cpp").is_file()
 
     with pytest.raises(ValueError):

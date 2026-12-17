@@ -1,6 +1,7 @@
 #include "wit/runtime/runtime.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <sstream>
 #include <stdexcept>
@@ -167,14 +168,7 @@ std::map<std::uint8_t, RuntimeFeedback> RuntimeCore::probeDisabledFeedback(
   if (motor_ids.empty()) {
     throw std::invalid_argument("feedback probe requires at least one motor");
   }
-  return probeDisabledFeedbackLocked(motor_ids, timeout, false);
-}
-
-std::map<std::uint8_t, RuntimeFeedback> RuntimeCore::probeDisabledRawFeedback(
-    const std::vector<std::uint8_t>& motor_ids,
-    std::chrono::milliseconds timeout) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return probeDisabledFeedbackLocked(motor_ids, timeout, true);
+  return probeDisabledFeedbackLocked(motor_ids, timeout);
 }
 
 std::map<std::uint8_t, RuntimeFeedback> RuntimeCore::prepareGravityControl(
@@ -435,6 +429,45 @@ void RuntimeCore::sendMit(
   }
 }
 
+void RuntimeCore::sendMitGroup(
+    const std::vector<wit::core::JointCommand>& commands,
+    const std::vector<wit::core::MotionLimits>& limits) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (commands.empty() || commands.size() != limits.size()) {
+    throw std::invalid_argument("MIT command group has an invalid layout");
+  }
+  if (state_ != RuntimeState::ready && !isCommandingState(state_)) {
+    throw std::logic_error("runtime is not ready for a MIT command group");
+  }
+
+  std::vector<std::uint8_t> seen;
+  seen.reserve(commands.size());
+  for (std::size_t index = 0; index < commands.size(); ++index) {
+    const auto& command = commands[index];
+    if (command.mode != wit::core::ControlMode::mit) {
+      throw std::invalid_argument("MIT command group contains another mode");
+    }
+    if (std::find(seen.begin(), seen.end(), command.motor_id) != seen.end()) {
+      throw std::invalid_argument("MIT command group contains a duplicate motor");
+    }
+    if (isCommandingState(state_) &&
+        std::find(active_motors_.begin(), active_motors_.end(),
+                  command.motor_id) == active_motors_.end()) {
+      throw std::logic_error("MIT group motor is not active");
+    }
+    validateCommandLocked(command, limits[index]);
+    seen.push_back(command.motor_id);
+  }
+
+  for (std::size_t index = 0; index < commands.size(); ++index) {
+    latched_commands_[commands[index].motor_id] =
+        LatchedCommand{commands[index], limits[index]};
+  }
+  if (isCommandingState(state_)) {
+    last_heartbeat_ = Clock::now();
+  }
+}
+
 void RuntimeCore::sendPositionVelocity(
     std::uint8_t motor_id, double position, double velocity_limit) {
   sendPositionVelocity(motor_id, position, velocity_limit, std::nullopt);
@@ -444,6 +477,42 @@ void RuntimeCore::sendPositionVelocity(
     std::uint8_t motor_id, double position, double velocity_limit,
     std::optional<double> torque_limit_nm) {
   std::lock_guard<std::mutex> lock(mutex_);
+  const auto command = preparePositionVelocityLocked(
+      motor_id, position, velocity_limit, torque_limit_nm, false);
+  latched_commands_[motor_id] = command;
+  if (isCommandingState(state_)) {
+    last_heartbeat_ = Clock::now();
+  }
+}
+
+void RuntimeCore::sendArmPositionVelocity(
+    const std::vector<double>& positions,
+    const std::vector<double>& velocity_limits,
+    bool measured_hold) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::array<LatchedCommand, 6> staged{};
+  if (state_ != RuntimeState::active ||
+      positions.size() != staged.size() || velocity_limits.size() != staged.size()) {
+    throw std::logic_error("arm POS_VEL requires six active joints");
+  }
+  for (std::size_t index = 0; index < staged.size(); ++index) {
+    const auto id = static_cast<std::uint8_t>(index + 1);
+    const auto& previous = latched_commands_.at(id).command;
+    if (previous.mode != wit::core::ControlMode::position_velocity) {
+      throw std::logic_error("arm POS_VEL requires an existing POS_VEL hold");
+    }
+    staged[index] = preparePositionVelocityLocked(
+        id, positions[index], velocity_limits[index],
+        previous.posvel_torque_limit_nm, measured_hold);
+  }
+  for (const auto& joint : staged) {
+    latched_commands_.at(joint.command.motor_id) = joint;
+  }
+}
+
+RuntimeCore::LatchedCommand RuntimeCore::preparePositionVelocityLocked(
+    std::uint8_t motor_id, double position, double velocity_limit,
+    std::optional<double> torque_limit_nm, bool measured_hold) const {
   if (state_ != RuntimeState::ready && !isCommandingState(state_)) {
     throw std::logic_error("runtime is not ready for a POS_VEL command");
   }
@@ -469,7 +538,7 @@ void RuntimeCore::sendPositionVelocity(
   command.position = position;
   const auto compensation =
       position_velocity_compensations_.find(motor_id);
-  if (compensation != position_velocity_compensations_.end() &&
+  if (!measured_hold && compensation != position_velocity_compensations_.end() &&
       compensation->second.position_bias_rad != 0.0) {
     const auto& profile = compensation->second;
     const auto normalized = std::clamp(
@@ -493,10 +562,7 @@ void RuntimeCore::sendPositionVelocity(
   // generic command velocity field.
   command.velocity = velocity_limit;
   validateCommandLocked(command, limits->second);
-  latched_commands_[motor_id] = LatchedCommand{command, limits->second};
-  if (isCommandingState(state_)) {
-    last_heartbeat_ = Clock::now();
-  }
+  return LatchedCommand{command, limits->second};
 }
 
 void RuntimeCore::sendVelocity(std::uint8_t motor_id, double velocity) {
@@ -563,7 +629,9 @@ void RuntimeCore::setAllMotorZeros(
   }
   hardware_->setAllZeros(motor_ids);
   hardware_->flushCommands();
-  for (const auto motor_id : motor_ids) feedback_.erase(motor_id);
+  for (const auto motor_id : motor_ids) {
+    feedback_.erase(motor_id);
+  }
 }
 
 void RuntimeCore::storeMotorParameters(std::uint8_t motor_id) {
@@ -605,8 +673,6 @@ void RuntimeCore::validateCommandLocked(
   if (command.mode == wit::core::ControlMode::mit) {
     if (!std::isfinite(command.velocity) ||
         std::abs(command.velocity) > limits.velocity_max ||
-        std::abs(command.velocity) >
-            safety->second.command_velocity_max_rad_s ||
         !std::isfinite(command.kp) || command.kp < 0.0 ||
         command.kp > 500.0 || !std::isfinite(command.kd) ||
         command.kd < 0.0 || command.kd > 5.0 ||
@@ -618,17 +684,14 @@ void RuntimeCore::validateCommandLocked(
   }
   if (command.mode == wit::core::ControlMode::position_velocity) {
     if (!std::isfinite(command.velocity) || command.velocity <= 0.0 ||
-        command.velocity > limits.velocity_max ||
-        command.velocity > safety->second.command_velocity_max_rad_s) {
+        command.velocity > limits.velocity_max) {
       throw std::invalid_argument("POS_VEL velocity limit is invalid");
     }
     return;
   }
   if (command.mode == wit::core::ControlMode::velocity) {
     if (!std::isfinite(command.velocity) ||
-        std::abs(command.velocity) > limits.velocity_max ||
-        std::abs(command.velocity) >
-            safety->second.command_velocity_max_rad_s) {
+        std::abs(command.velocity) > limits.velocity_max) {
       throw std::invalid_argument("velocity command exceeds its wire limits");
     }
     return;
@@ -742,10 +805,7 @@ void RuntimeCore::runControlCycle(Clock::time_point now) noexcept {
           next_idle_feedback_request_ = now + config_.idle_feedback_interval;
           hardware_->requestFeedback();
         }
-        // A stale hardware zero must not make the disabled maintenance path
-        // unreachable. Keep the runtime ready and publish the raw coordinate;
-        // powered operation still uses strict calibrated-range validation.
-        drainFeedbackLocked(now, true);
+        drainFeedbackLocked(now);
       } catch (const std::exception& error) {
         enterFaultLocked(std::string("idle feedback failed: ") + error.what());
       } catch (...) {
@@ -756,7 +816,7 @@ void RuntimeCore::runControlCycle(Clock::time_point now) noexcept {
   }
   try {
     hardware_->requestFeedback();
-    drainFeedbackLocked(now, false);
+    drainFeedbackLocked(now);
     validateFeedbackLocked(now);
     updateGravityControlLocked(now);
     for (const auto motor_id : active_motors_) {
@@ -776,8 +836,7 @@ void RuntimeCore::runControlCycle(Clock::time_point now) noexcept {
   }
 }
 
-void RuntimeCore::drainFeedbackLocked(
-    Clock::time_point now, bool allow_unmapped_position) {
+void RuntimeCore::drainFeedbackLocked(Clock::time_point now) {
   for (std::size_t count = 0;
        count < config_.max_receive_frames_per_cycle; ++count) {
     const auto feedback =
@@ -785,7 +844,7 @@ void RuntimeCore::drainFeedbackLocked(
     if (!feedback.has_value()) {
       return;
     }
-    consumeFeedbackLocked(*feedback, now, allow_unmapped_position);
+    consumeFeedbackLocked(*feedback, now);
   }
 }
 
@@ -828,27 +887,13 @@ double RuntimeCore::unwrapPositionLocked(
 }
 
 void RuntimeCore::consumeFeedbackLocked(
-    const wit::core::MotionFeedback& feedback, Clock::time_point now,
-    bool allow_unmapped_position) {
+    const wit::core::MotionFeedback& feedback, Clock::time_point now) {
   const auto motor_id = feedback.motor_id;
   if (motor_id == 0 || motion_limits_.find(motor_id) == motion_limits_.end()) {
     return;
   }
   auto motion = feedback;
-  try {
-    motion.position = unwrapPositionLocked(motor_id, motion.position);
-  } catch (const std::runtime_error&) {
-    if (!allow_unmapped_position || !active_motors_.empty() ||
-        state_ != RuntimeState::ready) {
-      throw;
-    }
-    // Maintenance/read-only state: expose the unwrapped calibrated encoder
-    // value so ZERO_ALL can recover a stale zero. Never use this fallback in
-    // an active control cycle.
-    const auto calibration = calibrations_.at(motor_id);
-    motion.position = calibration.direction *
-        (feedback.position - calibration.zero_offset_rad);
-  }
+  motion.position = unwrapPositionLocked(motor_id, motion.position);
   const auto direction = calibrations_.at(motor_id).direction;
   motion.velocity *= direction;
   motion.torque *= direction;
@@ -1047,8 +1092,7 @@ void RuntimeCore::updateGravityControlLocked(Clock::time_point now) {
 std::map<std::uint8_t, RuntimeFeedback>
 RuntimeCore::probeDisabledFeedbackLocked(
     const std::vector<std::uint8_t>& motor_ids,
-    std::chrono::milliseconds timeout,
-    bool allow_unmapped_position) {
+    std::chrono::milliseconds timeout) {
   if (timeout.count() <= 0) {
     throw std::invalid_argument("feedback probe timeout must be positive");
   }
@@ -1074,24 +1118,11 @@ RuntimeCore::probeDisabledFeedbackLocked(
   }
   hardware_->flushCommands();
   const auto deadline = Clock::now() + timeout;
-  // The Panthera status request is transported over the same shared CAN
-  // packet as the preceding stop command.  Immediately after leaving an
-  // active POS_VEL/MIT group, the first status-only request can be consumed
-  // by the mode transition without refreshing every motor.  Retry at a low
-  // rate until the requested set is complete instead of turning one missed
-  // packet into a gravity-start failure.
-  auto next_feedback_request = Clock::now() + std::chrono::milliseconds(50);
   while (Clock::now() < deadline) {
-    const auto now = Clock::now();
-    if (now >= next_feedback_request) {
-      hardware_->requestFeedback();
-      next_feedback_request = now + std::chrono::milliseconds(50);
-    }
     const auto feedback =
         hardware_->receiveFeedback(std::chrono::milliseconds(1));
     if (feedback.has_value()) {
-      consumeFeedbackLocked(
-          *feedback, Clock::now(), allow_unmapped_position);
+      consumeFeedbackLocked(*feedback, Clock::now());
     }
     bool complete = true;
     for (const auto motor_id : motor_ids) {
@@ -1105,10 +1136,7 @@ RuntimeCore::probeDisabledFeedbackLocked(
   for (const auto motor_id : motor_ids) {
     const auto found = feedback_.find(motor_id);
     if (found == feedback_.end()) {
-      std::ostringstream message;
-      message << "disabled-state motion feedback probe timed out at J"
-              << static_cast<int>(motor_id);
-      throw std::runtime_error(message.str());
+      throw std::runtime_error("disabled-state motion feedback probe timed out");
     }
     const auto& sample = found->second;
     const auto& safety = safety_limits_.at(motor_id);

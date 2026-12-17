@@ -2,6 +2,10 @@ schema_version: 1
 calibration_type: color_intrinsics
 created_utc: '2026-11-15T02:33:45.608921+00:00'
 model: opencv_pinhole
+device:
+  backend: geminiproplus
+  model: Orbbec Gemini Pro Plus
+  serial: EXAMPLE-GEMINIPROPLUS
 color:
   width: 1920
   height: 1080

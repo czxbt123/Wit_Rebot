@@ -1,4 +1,5 @@
 #include "wit_runtime_ros2_control/system.hpp"
+#include "runtime_identity.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -183,7 +184,8 @@ std::vector<hardware_interface::CommandInterface> RuntimeSystem::export_command_
 hardware_interface::CallbackReturn RuntimeSystem::on_activate(
   const rclcpp_lifecycle::State &)
 {
-  if (socket_fd_ < 0 && (!connect_runtime() || !validate_handshake())) {
+  // Recheck the same socket immediately before acquiring the motor lease.
+  if ((socket_fd_ < 0 && !connect_runtime()) || !validate_handshake()) {
     close_runtime();
     return hardware_interface::CallbackReturn::ERROR;
   }
@@ -434,10 +436,20 @@ bool RuntimeSystem::request(
 bool RuntimeSystem::validate_handshake()
 {
   std::string response;
-  std::string protocol;
-  return request("HELLO", response) &&
-         parse_string(response, "protocol", protocol) &&
-         protocol == "WIT_RPC/1";
+  if (!request("HELLO", response)) {
+    return false;
+  }
+  const auto parameter = info_.hardware_parameters.find("runtime_backend");
+  const std::string expected =
+    parameter == info_.hardware_parameters.end() ? "" : parameter->second;
+  if (!matchesRuntime(info_.name, expected, response)) {
+    RCLCPP_ERROR(
+      rclcpp::get_logger(kLogger),
+      "Rejected WIT_RPC/1 HELLO for %s (%s). Check witd product, backend and read-only status.",
+      info_.name.c_str(), expected.c_str());
+    return false;
+  }
+  return true;
 }
 
 bool RuntimeSystem::update_state(const std::string & response)
@@ -501,20 +513,6 @@ bool RuntimeSystem::response_ok(const std::string & response)
 {
   return response.find("\"ok\":true") != std::string::npos ||
          response.find("\"ok\": true") != std::string::npos;
-}
-
-bool RuntimeSystem::parse_string(
-  const std::string & json, const std::string & key, std::string & value)
-{
-  const auto key_position = json.find("\"" + key + "\"");
-  const auto colon = key_position == std::string::npos ? std::string::npos : json.find(':', key_position);
-  const auto begin = colon == std::string::npos ? std::string::npos : json.find('"', colon + 1);
-  const auto end = begin == std::string::npos ? std::string::npos : json.find('"', begin + 1);
-  if (begin == std::string::npos || end == std::string::npos) {
-    return false;
-  }
-  value = json.substr(begin + 1, end - begin - 1);
-  return true;
 }
 
 bool RuntimeSystem::parse_number(

@@ -94,6 +94,9 @@ bool RecursivePayloadEstimator::update(
 
   // Process each joint equation sequentially. This is equivalent to a batch
   // RLS update for independent scalar measurements and avoids matrix inversion.
+  // Keep the sample private until every row passes numerical validation.
+  auto parameters = parameters_;
+  auto covariance = covariance_;
   for (std::size_t row = 0; row < regressor.rows; ++row)
   {
     std::array<double, 4> phi{};
@@ -102,11 +105,15 @@ bool RecursivePayloadEstimator::update(
     for (std::size_t column = 0; column < 4; ++column)
     {
       phi[column] = regressor.at(row, column);
-      prediction += phi[column] * parameters_[column];
+      prediction += phi[column] * parameters[column];
+    }
+    // Off-diagonal covariance terms depend on the entire regressor row.
+    for (std::size_t column = 0; column < 4; ++column)
+    {
       for (std::size_t inner = 0; inner < 4; ++inner)
       {
         covariance_phi[column] +=
-            covariance_[column * 4 + inner] * phi[inner];
+            covariance[column * 4 + inner] * phi[inner];
       }
     }
 
@@ -129,10 +136,15 @@ bool RecursivePayloadEstimator::update(
     const double innovation = torque_residual_nm[row] - prediction;
     for (std::size_t column = 0; column < 4; ++column)
     {
-      parameters_[column] += gain[column] * innovation;
+      parameters[column] += gain[column] * innovation;
+      if (!std::isfinite(parameters[column]))
+      {
+        ++rejected_samples_;
+        return false;
+      }
     }
 
-    const auto previous_covariance = covariance_;
+    const auto previous_covariance = covariance;
     for (std::size_t matrix_row = 0; matrix_row < 4; ++matrix_row)
     {
       for (std::size_t column = 0; column < 4; ++column)
@@ -143,14 +155,21 @@ bool RecursivePayloadEstimator::update(
           phi_covariance +=
               phi[inner] * previous_covariance[inner * 4 + column];
         }
-        covariance_[matrix_row * 4 + column] =
+        covariance[matrix_row * 4 + column] =
             (previous_covariance[matrix_row * 4 + column] -
              gain[matrix_row] * phi_covariance) /
             config_.forgetting_factor;
+        if (!std::isfinite(covariance[matrix_row * 4 + column]))
+        {
+          ++rejected_samples_;
+          return false;
+        }
       }
     }
   }
 
+  parameters_ = parameters;
+  covariance_ = covariance;
   projectPhysicalParameters();
   const double sample_mean_square =
       sample_squared_error / static_cast<double>(regressor.rows);

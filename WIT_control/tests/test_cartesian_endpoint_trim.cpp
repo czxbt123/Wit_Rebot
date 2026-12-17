@@ -79,12 +79,15 @@ int main()
   assert(first.updated);
   assert(first.ik_iterations == 3);
   assert(std::abs(trim.trim()[0] - 0.002) < 1.0e-12);
+  assert(std::abs(trim.trim()[1] + 0.002) < 1.0e-12);
+  trim.limitTrimToCommandBounds(nominal, lower, upper);
   // J2接近下限，累计偏置必须被关节安全边界截断到-0.001 rad。
   assert(std::abs(trim.trim()[1] + 0.001) < 1.0e-12);
 
   for (int iteration = 0; iteration < 20; ++iteration)
   {
     (void)trim.update(model, nominal, actual, target, lower, upper);
+    trim.limitTrimToCommandBounds(nominal, lower, upper);
   }
   assert(std::abs(trim.trim()[0] - 0.02) < 1.0e-12);
   assert(std::abs(trim.trim()[1] + 0.001) < 1.0e-12);

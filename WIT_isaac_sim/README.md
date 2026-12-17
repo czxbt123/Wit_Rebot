@@ -1,5 +1,7 @@
 # WIT_isaac_sim
 
+从仓库根目录运行 `./Wit_Rebot_setup.sh isaac`，可加 `--check` 仅检查环境。参见[修改记录](CHANGELOG.md)。
+
 Isaac Sim 作为 `witd` 的物理后端接入。官方 pip 版安装在本模块自己的
 Python 3.12 环境，避免污染相机、GraspNet 和 ROS2 环境。当前经过实机验证的
 Isaac Sim 6.2 环境包含完整运行扩展和离线扩展缓存：

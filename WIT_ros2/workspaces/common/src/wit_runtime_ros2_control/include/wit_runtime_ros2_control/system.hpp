@@ -47,8 +47,6 @@ private:
   bool send_arm_positions();
   bool send_position(std::size_t joint_index, double position);
   static bool response_ok(const std::string & response);
-  static bool parse_string(
-    const std::string & json, const std::string & key, std::string & value);
   static bool parse_number(
     const std::string & json, const std::string & key, double & value);
 

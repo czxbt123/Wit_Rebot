@@ -4,6 +4,7 @@ import os
 import socket
 import time
 from importlib.machinery import SourceFileLoader
+from xml.etree import ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -26,6 +27,10 @@ def generate_launch_description():
             DeclareLaunchArgument("use_rviz", default_value="true"),
             DeclareLaunchArgument("runtime_host", default_value="127.0.0.1"),
             DeclareLaunchArgument("runtime_port", default_value="8765"),
+            DeclareLaunchArgument(
+                "runtime_backend", default_value="hardware",
+                choices=["hardware", "mujoco", "isaac", "gazebo"],
+            ),
             DeclareLaunchArgument("velocity_limit", default_value="0.5"),
             DeclareLaunchArgument("gripper_velocity_limit", default_value="1.0"),
             DeclareLaunchArgument("safe_home_velocity_limit", default_value="0.3"),
@@ -80,6 +85,21 @@ def _check_control_exit(event, context):
         raise RuntimeError(f"ros2_control_node 已退出（{event.returncode}），请检查 witd 和控制器日志")
 
 
+def _initial_state(description, backend):
+    # An unlisted system can be activated automatically by controller_manager.
+    # Reject mismatched overlays before creating the control node.
+    state = {
+        "inactive": ["WitRebotHTRuntimeSystem"]
+        if backend == "hardware" else ["WitRebotHTSimulationSystem"]
+    }
+    systems = ET.fromstring(description).findall("ros2_control")
+    if (len(systems) != 1 or systems[0].get("name") != state["inactive"][0]
+            or systems[0].findtext("hardware/plugin") != "wit_runtime_ros2_control/RuntimeSystem"
+            or systems[0].findtext("hardware/param[@name='runtime_backend']") != backend):
+        raise RuntimeError("HT 控制组件与预期后端不一致，请重新构建 ROS 2 工作区。")
+    return state
+
+
 def _launch_setup(context, *args, **kwargs):
     del args, kwargs
     config_share = get_package_share_directory("wit_rebot_ht_moveit_config")
@@ -90,6 +110,7 @@ def _launch_setup(context, *args, **kwargs):
     if not os.path.isfile(controller_config):
         raise ValueError(f"controller_config does not exist: {controller_config}")
     mappings = {
+        "runtime_backend": LaunchConfiguration("runtime_backend").perform(context),
         "runtime_host": LaunchConfiguration("runtime_host").perform(context),
         "runtime_port": LaunchConfiguration("runtime_port").perform(context),
         "velocity_limit": LaunchConfiguration("velocity_limit").perform(context),
@@ -99,7 +120,6 @@ def _launch_setup(context, *args, **kwargs):
         "safe_home_velocity_limit": LaunchConfiguration(
             "safe_home_velocity_limit"
         ).perform(context),
-        **visual_compat.active_accessory_mappings(),
     }
     arm_velocity_limit = float(mappings["velocity_limit"])
     if not math.isfinite(arm_velocity_limit) or arm_velocity_limit <= 0.0:
@@ -149,11 +169,10 @@ def _launch_setup(context, *args, **kwargs):
             moveit_config.robot_description,
             controller_config,
             {
-                # Starting ROS/Web is read-only.  The Web enable operation is
-                # the only path that transitions this component to active.
-                "hardware_components_initial_state": {
-                    "inactive": ["WitRebotHTRuntimeSystem"]
-                }
+                # Keep startup read-only until an operator confirms activation.
+                "hardware_components_initial_state": _initial_state(
+                    description, mappings["runtime_backend"]
+                )
             },
         ],
         on_exit=_check_control_exit,
@@ -211,11 +230,13 @@ def _launch_setup(context, *args, **kwargs):
         Node(
             package="wit_runtime_ros2_control",
             executable="witd_joint_state_publisher",
+            prefix="/usr/bin/python3",
             name="witd_joint_state_publisher",
             output="screen",
             parameters=[{
                 "host": mappings["runtime_host"],
                 "port": int(mappings["runtime_port"]),
+                "runtime_backend": mappings["runtime_backend"],
             }],
         ),
         Node(

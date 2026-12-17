@@ -20,3 +20,11 @@ def test_web_reads_isolated_web_demo_catalog():
     ]
     assert all(item["web_runnable"] for item in demos)
     assert len({item["id"] for item in demos}) == len(demos)
+
+
+def test_menu_examples_match_native_demos():
+    for item in demo_catalog(ROOT):
+        filename, *args = item["command"].split()
+        assert (ROOT / "WIT_commissioning/demos" / filename).is_file()
+        if item["web_action"] == "gravity":
+            assert args == ["--mode", item["gravity_mode"]]

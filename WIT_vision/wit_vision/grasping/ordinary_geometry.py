@@ -44,6 +44,16 @@ class LocalSupportEstimate:
     nearby_point_count: int
 
 
+@dataclass(frozen=True)
+class LocalTargetSection:
+    """Visible target height measured around the selected grasp cross-section."""
+
+    top_m: float
+    point_count: int
+    radius_m: float | None = None
+    radius_px: float | None = None
+
+
 def robust_target_height_band(
     target_cloud: np.ndarray,
     support_normal: np.ndarray,
@@ -86,6 +96,135 @@ def robust_target_height_band(
             f"segmented target height is only {band.span_m * 1000.0:.2f} mm"
         )
     return band
+
+
+def local_target_section(
+    target_cloud: np.ndarray,
+    support_normal: np.ndarray,
+    support_offset_m: float,
+    section_center: np.ndarray,
+    *,
+    initial_radius_m: float = 0.005,
+    maximum_radius_m: float = 0.015,
+    upper_quantile: float = 0.95,
+    minimum_points: int = 40,
+) -> LocalTargetSection:
+    """Measure the visible surface at the selected grasp cross-section.
+
+    Curved objects such as bananas can be several millimetres higher at their
+    ends than at the point selected for grasping.  A whole-mask upper
+    quantile therefore gives the wrong local thickness.  This function uses
+    support-plane distance around the selected grasp ray and expands the
+    neighbourhood only when the depth sampling is sparse.
+    """
+
+    points = np.asarray(target_cloud, dtype=np.float64)
+    normal = np.asarray(support_normal, dtype=np.float64).reshape(-1)
+    center = np.asarray(section_center, dtype=np.float64).reshape(-1)
+    if points.ndim != 2 or points.shape[1] != 3 or len(points) < 20:
+        raise ValueError("target cloud must contain at least 20 XYZ points")
+    if normal.shape != (3,) or center.shape != (3,):
+        raise ValueError("support normal and section center must contain three values")
+    if not np.all(np.isfinite(normal)) or not np.all(np.isfinite(center)):
+        raise ValueError("support normal and section center must be finite")
+    norm = float(np.linalg.norm(normal))
+    if norm < 1e-9:
+        raise ValueError("support normal must be non-zero")
+    normal /= norm
+    if not 0.001 <= initial_radius_m <= maximum_radius_m <= 0.050:
+        raise ValueError("local target radii must satisfy 1 mm <= initial <= maximum <= 50 mm")
+    if not 0.5 <= upper_quantile < 1.0:
+        raise ValueError("local target upper quantile must be within [0.5, 1.0)")
+    if minimum_points < 10:
+        raise ValueError("local target minimum points must be at least 10")
+
+    displacement = points - center
+    planar = displacement - np.outer(displacement @ normal, normal)
+    distances = np.linalg.norm(planar, axis=1)
+    radius = float(initial_radius_m)
+    selected = points[distances <= radius]
+    while len(selected) < minimum_points and radius < maximum_radius_m - 1e-12:
+        radius = min(float(maximum_radius_m), radius * 1.5)
+        selected = points[distances <= radius]
+    if len(selected) < minimum_points:
+        raise RuntimeError(
+            f"local target cross-section has only {len(selected)} points; "
+            f"need {minimum_points} within {maximum_radius_m * 1000.0:.1f} mm"
+        )
+    heights = selected @ normal + float(support_offset_m)
+    heights = heights[np.isfinite(heights)]
+    if len(heights) < minimum_points:
+        raise RuntimeError("local target cross-section has too few finite heights")
+    return LocalTargetSection(
+        top_m=float(np.quantile(heights, upper_quantile)),
+        point_count=int(len(heights)),
+        radius_m=radius,
+    )
+
+
+def local_target_section_from_pixels(
+    target_cloud: np.ndarray,
+    projected_pixels: np.ndarray,
+    grasp_pixel: np.ndarray,
+    support_normal: np.ndarray,
+    support_offset_m: float,
+    *,
+    initial_radius_px: float = 2.0,
+    maximum_radius_px: float = 10.0,
+    upper_quantile: float = 0.95,
+    minimum_points: int = 8,
+) -> LocalTargetSection:
+    """Measure target height from depth samples around the reviewed image point.
+
+    Pixel-space selection is intentional: the user reviews the red cross in
+    the RGB image, and perspective means a 3-D cylinder around an arbitrarily
+    chosen ray depth is not equivalent to that image location.
+    """
+
+    points = np.asarray(target_cloud, dtype=np.float64)
+    pixels = np.asarray(projected_pixels, dtype=np.float64)
+    center = np.asarray(grasp_pixel, dtype=np.float64).reshape(-1)
+    normal = np.asarray(support_normal, dtype=np.float64).reshape(-1)
+    if points.ndim != 2 or points.shape[1] != 3 or len(points) < 20:
+        raise ValueError("target cloud must contain at least 20 XYZ points")
+    if pixels.shape != (len(points), 2):
+        raise ValueError("projected pixels must contain one UV pair per target point")
+    if center.shape != (2,) or normal.shape != (3,):
+        raise ValueError("grasp pixel and support normal have invalid dimensions")
+    if not np.all(np.isfinite(center)) or not np.all(np.isfinite(normal)):
+        raise ValueError("grasp pixel and support normal must be finite")
+    normal_norm = float(np.linalg.norm(normal))
+    if normal_norm < 1e-9:
+        raise ValueError("support normal must be non-zero")
+    normal /= normal_norm
+    if not 0.5 <= initial_radius_px <= maximum_radius_px <= 100.0:
+        raise ValueError("local pixel radii must satisfy 0.5 <= initial <= maximum <= 100")
+    if not 0.5 <= upper_quantile < 1.0:
+        raise ValueError("local target upper quantile must be within [0.5, 1.0)")
+    if minimum_points < 4:
+        raise ValueError("local target minimum points must be at least 4")
+
+    finite = np.all(np.isfinite(pixels), axis=1)
+    distances = np.linalg.norm(pixels - center, axis=1)
+    radius = float(initial_radius_px)
+    selected = points[finite & (distances <= radius)]
+    while len(selected) < minimum_points and radius < maximum_radius_px - 1e-12:
+        radius = min(float(maximum_radius_px), radius * 1.5)
+        selected = points[finite & (distances <= radius)]
+    if len(selected) < minimum_points:
+        raise RuntimeError(
+            f"local target image section has only {len(selected)} points; "
+            f"need {minimum_points} within {maximum_radius_px:.1f} px"
+        )
+    heights = selected @ normal + float(support_offset_m)
+    heights = heights[np.isfinite(heights)]
+    if len(heights) < minimum_points:
+        raise RuntimeError("local target image section has too few finite heights")
+    return LocalTargetSection(
+        top_m=float(np.quantile(heights, upper_quantile)),
+        point_count=int(len(heights)),
+        radius_px=radius,
+    )
 
 
 def target_pinch_height(
@@ -132,6 +271,7 @@ def estimate_local_support_height(
     height.  The highest sufficiently dense, planar layer below the visible
     target is selected.  This resolves to the table for a table-top object and
     to a pedestal/fixture top when the object is raised.
+
     """
 
     environment = np.asarray(environment_cloud, dtype=np.float64)
@@ -155,7 +295,6 @@ def estimate_local_support_height(
         raise ValueError("local support minimum inliers must be at least 10")
     if minimum_object_height_m <= 0.0 or not 0.0 < minimum_visible_span_ratio <= 1.0:
         raise ValueError("local support object-height constraints are invalid")
-
     target_planar = target - np.outer(target @ normal, normal)
     centered = target_planar - np.median(target_planar, axis=0)
     covariance = centered.T @ centered / max(1, len(centered) - 1)

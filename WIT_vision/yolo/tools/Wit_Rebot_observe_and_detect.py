@@ -11,14 +11,18 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pexpect
 import yaml
 
 
 YOLO_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(PROJECT_ROOT))
-sys.path.insert(0, str(PROJECT_ROOT / "WIT_core"))
-from WIT_commissioning.common.kinematics_session import KinematicsSession  # noqa: E402
+sys.path.insert(0, str(PROJECT_ROOT / "WIT_vision"))
+
+from wit_vision.camera.selection import selected_camera_paths  # noqa: E402
+from wit_vision.runtime import require_standalone_grasp  # noqa: E402
+
+
 DEFAULT_POSE = PROJECT_ROOT / "WIT_vision/graspnet/config/graspnet.yaml"
 GRASPNET_RECORDS = PROJECT_ROOT / "WIT_vision/graspnet/records"
 GRASP_PREVIEW = (
@@ -59,10 +63,23 @@ def load_joint_command(path: Path) -> tuple[list[float], str]:
     return values, "jr " + " ".join(f"{value:.12f}" for value in values)
 
 
-def safe_stop_console(console) -> None:
+def safe_stop_console(console: pexpect.spawn) -> None:
     """Request the console's configured safe-home/disable shutdown."""
 
-    console.close(safe_home=True)
+    if not console.isalive():
+        return
+    console.sendline("q")
+    try:
+        console.expect(pexpect.EOF, timeout=45)
+        return
+    except (pexpect.EOF, pexpect.TIMEOUT):
+        pass
+    if console.isalive():
+        console.sendcontrol("c")
+        try:
+            console.expect(pexpect.EOF, timeout=30)
+        except (pexpect.EOF, pexpect.TIMEOUT):
+            pass
 
 
 def arguments() -> argparse.Namespace:
@@ -111,8 +128,13 @@ def arguments() -> argparse.Namespace:
 
 def main() -> int:
     args = arguments()
+    require_standalone_grasp()
     pose_path = args.pose.expanduser().resolve()
     joints, command = load_joint_command(pose_path)
+    camera_config, _, _ = selected_camera_paths()
+    camera_root = camera_config.parent.parent
+    vision_env = {**os.environ, "WIT_CAMERA_ROOT": str(camera_root)}
+    print(f"Camera: {camera_config}")
     print(f"Observation pose: {pose_path}")
     print("Joints [rad]: [" + ", ".join(f"{value:+.6f}" for value in joints) + "]")
     print(f"Command: {command}")
@@ -125,19 +147,28 @@ def main() -> int:
         raise RuntimeError("a desktop DISPLAY or WAYLAND_DISPLAY is required")
 
     commissioning_python = (
-        PROJECT_ROOT / "miniforge3/envs/wit-pinocchio/bin/python"
+        PROJECT_ROOT / "miniforge3/envs/wit-rebot/bin/python"
     )
+    console_script = PROJECT_ROOT / "WIT_commissioning/demos/02_Wit_rebot_kinematics.py"
     viewer = YOLO_ROOT / "tools/Wit_Rebot_live_viewer.py"
     run_script = YOLO_ROOT / "Wit_Rebot_run.sh"
-    console = KinematicsSession(
-        PROJECT_ROOT, args.control_mode, safety_confirmed=True,
+    console = pexpect.spawn(
+        str(commissioning_python),
+        [str(console_script), "--mode", args.control_mode],
+        cwd=str(PROJECT_ROOT),
+        encoding="utf-8",
+        timeout=45,
     )
     try:
-        startup = console.startup_output
+        startup_match = console.expect(
+            [r"按回车启动（输入 q 取消）> ", r"WIT> "]
+        )
+        startup = console.before
+        if startup_match == 0:
+            console.sendline("")
+            console.expect("WIT> ")
+            startup += console.before
         print(startup, end="" if startup.endswith("\n") else "\n", flush=True)
-        # Menu entry 4 starts MIT and entry 3 starts POS_VEL.  Reaching WIT>
-        # proves that the selected runtime completed startup; current quiet
-        # builds no longer print the former ``mode=MIT/POS_VEL`` banner.
         print(f"{args.control_mode.upper()} runtime ready", flush=True)
 
         confirmation = "y" if args.auto_confirm else input(
@@ -147,9 +178,28 @@ def main() -> int:
             print("已取消观察位运动。")
             return 2
 
-        motion_output = console.move_joints(
-            joints, label="observation pose", phase="observation"
+        console.sendline(command)
+        match = console.expect(
+            [
+                r"Execute this target\? \[y/N\] ",
+                r"Target rejected:",
+                r"WIT> ",
+                pexpect.EOF,
+            ]
         )
+        preview = console.before
+        print(preview, end="" if preview.endswith("\n") else "\n", flush=True)
+        if match == 0:
+            # Older consoles previewed the target and requested a second
+            # confirmation.  The current console executes a validated joint
+            # command immediately and returns directly to WIT>.
+            console.sendline("y")
+            console.expect("WIT> ", timeout=60)
+            motion_output = console.before
+        elif match == 2:
+            motion_output = preview
+        else:
+            raise RuntimeError("observation target was rejected or the console exited")
         print(
             motion_output,
             end="" if motion_output.endswith("\n") else "\n",
@@ -195,7 +245,7 @@ def main() -> int:
             result = subprocess.run(
                 inference_args,
                 cwd=str(PROJECT_ROOT / "WIT_vision/graspnet"),
-                env=os.environ.copy(),
+                env=vision_env,
                 check=False,
             )
         else:
@@ -212,7 +262,7 @@ def main() -> int:
                     args.target_class,
                 ],
                 cwd=str(YOLO_ROOT),
-                env=os.environ.copy(),
+                env=vision_env,
                 check=False,
             )
         if result.returncode != 0:
@@ -237,6 +287,8 @@ def main() -> int:
                 str(GRASP_PREVIEW),
                 "--input",
                 str(newest),
+                "--hand-eye",
+                str(camera_root / "calibration/hand_eye.yaml"),
                 "--support-clearance-margin",
                 str(args.support_clearance_margin),
             ]
@@ -247,7 +299,7 @@ def main() -> int:
             preview = subprocess.run(
                 preview_command,
                 cwd=str(PROJECT_ROOT),
-                env=os.environ.copy(),
+                env=vision_env,
                 check=False,
             )
             if preview.returncode == 2:

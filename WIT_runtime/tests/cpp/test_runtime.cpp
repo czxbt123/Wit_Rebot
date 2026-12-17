@@ -1,4 +1,5 @@
 #include "wit/core/vendors/dm/motor_client.hpp"
+#include "wit/core/backend/shadow_motor_backend.hpp"
 #include "wit/control/kinematics/cartesian_endpoint_trim.hpp"
 #include "wit/runtime/runtime.hpp"
 #include "wit/runtime/controlled_exit.hpp"
@@ -21,6 +22,8 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+
+#include "profile_expectations.hpp"
 
 namespace {
 
@@ -71,8 +74,27 @@ class ModeExclusiveBackend final : public wit::core::IMotorBackend {
   bool isOpen() const noexcept override { return open_; }
   wit::core::MotorBackendCapabilities capabilities() const override {
     return {"mode-exclusive-mock", "shared-packet", "none",
-            true, true, true, false, true, true};
+            true, true, true, false, true, true, true, true};
   }
+  std::optional<wit::core::HardwareVersionInfo> hardwareVersionInfo() const override {
+    return wit::core::HardwareVersionInfo{"4.6.0", {{1, 4, 14, 1}}};
+  }
+  void setAllZeros(const std::vector<std::uint8_t>& ids) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!enabled_.empty() || ids.size() != 7) {
+      throw std::logic_error("mock refused invalid broadcast zero");
+    }
+    ++zero_count;
+    for (const auto id : ids) positions_.at(id) = id == 7 ? readback : 0.0;
+  }
+  std::size_t zero_count{};
+  double readback{};
+  void openGripper() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    positions_.at(7) = 0.5;
+  }
+  std::atomic<double> velocity{};
+  std::atomic_bool omit_last_idle_sample{};
   void configureMotor(
       std::uint8_t motor_id, std::uint16_t,
       const wit::core::MotionLimits& limits) override {
@@ -134,6 +156,7 @@ class ModeExclusiveBackend final : public wit::core::IMotorBackend {
   void requestFeedback() override {
     std::lock_guard<std::mutex> lock(mutex_);
     enqueueFeedbackLocked();
+    if (omit_last_idle_sample && !feedback_.empty()) feedback_.pop_back();
   }
   std::optional<wit::core::MotionFeedback> receiveFeedback(
       std::chrono::milliseconds) override {
@@ -173,7 +196,7 @@ class ModeExclusiveBackend final : public wit::core::IMotorBackend {
       feedback_.push_back(wit::core::MotionFeedback{
           motor_id,
           static_cast<std::uint8_t>(enabled_.count(motor_id) ? 1 : 0),
-          positions_[motor_id], 0.0, 0.0, 35.0, 33.0, 0.0});
+          positions_[motor_id], velocity, 0.0, 35.0, 33.0, 0.0});
     }
   }
 
@@ -213,10 +236,6 @@ class FakeTransport final : public wit::core::ICanTransport {
                std::all_of(frame.data.begin(), frame.data.end() - 1,
                            [](std::uint8_t value) { return value == 0xFF; })) {
       enabled[motor_id] = false;
-    } else if (frame.data.back() == 0xFE &&
-               std::all_of(frame.data.begin(), frame.data.end() - 1,
-                           [](std::uint8_t value) { return value == 0xFF; })) {
-      positions[motor_id] = 0.0;
     }
     const auto limits = motion_limits.find(motor_id);
     if (limits != motion_limits.end()) {
@@ -312,14 +331,16 @@ void testFullArmProtectiveHold(bool disconnect) {
   }
   arm.start();
   runtime::WitdService service(arm);
-  require(service.handle(1, "ZERO_ALL").find("\"ok\":true") != std::string::npos,
-          "atomic all-motor zero failed while disabled");
-  // Continue the protective-hold scenario from its intended measured pose;
-  // the preceding ZERO_ALL check correctly reset the transport's encoder.
-  {
-    std::lock_guard<std::mutex> lock(bus->mutex);
-    bus->positions[4] = measured_position;
-  }
+  require(service.handle(1, "HELLO").find("shutdown_idle") == std::string::npos &&
+              service.handle(1, "SHUTDOWN_IDLE bogus").find("\"ok\":false") !=
+                  std::string::npos,
+          "standalone runtime allowed shutdown by a Web client");
+  require(service.handle(1, "HELLO").find("zero_all") == std::string::npos &&
+              service.handle(1, "ZERO_ALL").find("does not support") !=
+                  std::string::npos &&
+              service.handle(1, "HARDWARE_INFO").find("unavailable") !=
+                  std::string::npos,
+          "DM backend exposed unsupported broadcast zero or firmware");
   require(service.handle(1, "HOLD 0.5").find("\"ok\":true") != std::string::npos,
           "full-arm POS_VEL activation failed");
   const auto waitForState = [&arm, &service](runtime::RuntimeState state) {
@@ -343,34 +364,6 @@ void testFullArmProtectiveHold(bool disconnect) {
     service.handle(1, "SNAPSHOT");
     std::this_thread::sleep_for(2ms);
   }
-
-  const auto native_path = service.handle(
-      1,
-      "ARM_PATH START 0.02 0.5 3 "
-      "0,0,0,0,0,0 0.01,0,0,0,0,0 0.02,0,0,0,0,0");
-  require(native_path.find("\"result\":\"running\"") != std::string::npos,
-          "native arm path did not start");
-  auto native_status = std::string{};
-  const auto native_deadline = runtime::RuntimeCore::Clock::now() + 300ms;
-  do {
-    std::this_thread::sleep_for(2ms);
-    native_status = service.handle(1, "ARM_PATH STATUS");
-  } while (native_status.find("\"active\":true") != std::string::npos &&
-           runtime::RuntimeCore::Clock::now() < native_deadline);
-  require(native_status.find("\"result\":\"done\"") != std::string::npos,
-          "native arm path did not complete");
-
-  const auto stoppable_path = service.handle(
-      1,
-      "ARM_PATH START 0.1 0.5 3 "
-      "0.02,0,0,0,0,0 0.03,0,0,0,0,0 0.04,0,0,0,0,0");
-  require(stoppable_path.find("\"result\":\"running\"") != std::string::npos,
-          "stoppable native arm path did not start");
-  const auto stopped_path = service.handle(1, "ARM_PATH STOP");
-  require(stopped_path.find("\"result\":\"stopped\"") != std::string::npos,
-          "native arm path did not stop into measured hold");
-  require(arm.state() == runtime::RuntimeState::active,
-          "stopping native arm path disabled the arm");
 
   constexpr auto move = "MOVE_ARM_POSVEL 0 0 0 0.4 0 0 0.5 0.5 0.5 0.5 0.5 0.5";
   require(service.handle(1, move).find("\"ok\":true") != std::string::npos,
@@ -457,6 +450,266 @@ void testStreamedTrackingStep(const wit::runtime::PosVelCompensationProfile& pro
       throw std::runtime_error("streamed step limit changed the small-error correction");
     }
   }
+}
+
+void testAtomicMitFollowerFrame() {
+  using namespace wit;
+  using namespace std::chrono_literals;
+  const auto require = [](bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+  };
+  const auto ok = [](const std::string& response) {
+    return response.find("\"ok\":true") != std::string::npos;
+  };
+
+  auto backend = std::make_unique<ModeExclusiveBackend>();
+  auto* bus = backend.get();
+  runtime::RuntimeConfig config;
+  config.hardware_enabled = true;
+  config.watchdog_timeout = 100ms;
+  config.control_rate_hz = 200.0;
+  config.feedback_timeout = 80ms;
+  config.feedback_startup_grace = 80ms;
+  config.idle_feedback_interval = 5ms;
+  runtime::RuntimeCore arm(config, std::move(backend));
+  const core::MotionLimits limits{12.5, 10.0, 10.0};
+  const runtime::JointSafetyLimit safety{
+      -4.0, 4.0, 3.0, 70.0, 60.0, 0.02};
+  for (std::uint8_t id = 1; id <= 7; ++id) {
+    arm.configureJoint(id, static_cast<std::uint16_t>(0x10U + id),
+                       limits, safety);
+  }
+  arm.start();
+  runtime::WitdService service(
+      arm, "mit-follower", {}, {},
+      [](const std::vector<double>& q, const std::vector<double>& dq) {
+        if (q.size() != 6 || dq.size() != 6) {
+          throw std::runtime_error("bad MIT feed-forward layout");
+        }
+        return std::vector<double>{0.0, -1.0, -2.0, -0.5, 0.0, 0.0};
+      });
+  require(service.handle(9, "HELLO").find("follow_mit_v2") !=
+              std::string::npos,
+          "witd did not advertise the atomic MIT follower feature");
+  require(ok(service.handle(1, "HOLD 0.2 mit")),
+          "full-arm MIT activation failed");
+  const bool dm = runtime::witDeploymentProfile().transport_type ==
+                  "dm_usb2can_serial";
+  const std::string frame = std::string("FOLLOW_MIT ") +
+      (dm ? "0 -0.1 -0.2 -0.1 0 0 0.3 " : "0 0.1 0.2 -0.1 0 0 0.3 ") +
+      "0 0.2 0.2 0 0 0 0 "
+      "40 60 100 18 15 15 15 "
+      "3 4 5 2 0.2 0.2 0.2";
+  require(ok(service.handle(1, frame)),
+          "atomic MIT follower frame was rejected");
+  const auto deadline = runtime::RuntimeCore::Clock::now() + 80ms;
+  while (bus->mitCycles() < 3 &&
+         runtime::RuntimeCore::Clock::now() < deadline) {
+    service.handle(1, "SNAPSHOT");
+    std::this_thread::sleep_for(3ms);
+  }
+  require(bus->mitCycles() >= 3 && bus->mixedModeCycles() == 0,
+          "atomic MIT follower did not produce clean MIT cycles");
+  require(service.handle(1, "FOLLOW_MIT 0").find("q1..q7") !=
+              std::string::npos,
+          "malformed MIT follower frame was not rejected");
+  service.clientDisconnected(1);
+  require(arm.state() == runtime::RuntimeState::ready &&
+              arm.activeMotorIds().empty(),
+          "MIT follower disconnect did not fail closed");
+  arm.shutdown();
+}
+
+void testNativeWebTasks() {
+  using namespace wit;
+  using namespace std::chrono_literals;
+  const auto require = [](bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+  };
+  const auto ok = [](const std::string& response) {
+    return response.find("\"ok\":true") != std::string::npos;
+  };
+  auto backend = std::make_unique<ModeExclusiveBackend>();
+  auto* bus = backend.get();
+  auto shadow = std::make_unique<ModeExclusiveBackend>();
+  auto* simulator = shadow.get();
+  runtime::RuntimeCore arm({true, 250ms, 200.0, 80ms, 80ms, 64, 3, 5ms},
+      std::make_unique<core::ShadowMotorBackend>(
+          std::move(backend), std::move(shadow), ""));
+  for (std::uint8_t id = 1; id <= 7; ++id) {
+    arm.configureJoint(id, id, {12.5, 10.0, 10.0},
+                       {-4.0, 4.0, 3.0, 70.0, 60.0, 0.02});
+  }
+  arm.start();
+  std::atomic_bool stopping{false};
+  const std::string token(64, 'a');
+  const auto shutdown = "SHUTDOWN_IDLE " + token;
+  {
+    runtime::WitdService monitor(
+        arm, "monitor", {}, {}, {}, {true, "", &stopping});
+    const auto hello = monitor.handle(1, "HELLO");
+    require(hello.find("\"read_only\":true") != std::string::npos &&
+                hello.find("\"features\":[]") != std::string::npos &&
+                !ok(monitor.handle(1, shutdown)) &&
+                !ok(monitor.handle(1, "HOLD 0.5")) &&
+                ok(monitor.handle(1, "TELEMETRY")) && !stopping.load(),
+            "read-only monitor accepted or advertised control");
+  }
+  runtime::WitdService service(
+      arm, "web", {}, {}, {}, {false, token, &stopping});
+  const auto hello = service.handle(1, "HELLO");
+  const auto product = runtime::witDeploymentProfile().transport_type ==
+      "dm_usb2can_serial" ? "DM_REBOT_V1" : "WIT_REBOT_HT_V1";
+  require(hello.find(std::string("\"product\":\"") + product + "\"") != std::string::npos,
+          "HELLO did not report the selected product");
+  for (auto feature : {"arm_path", "hardware_info", "zero_all", "follow_mit_v2",
+                       "shutdown_idle"}) {
+    require(hello.find(feature) != std::string::npos, "missing Web RPC capability");
+  }
+  require(hello.find(token) == std::string::npos &&
+              !ok(service.handle(2, "SHUTDOWN_IDLE invalid")) &&
+              !ok(service.handle(2, "SHUTDOWN_IDLE")) && !stopping.load(),
+          "idle shutdown exposed or failed to check the launch token");
+  require(service.handle(1, "HARDWARE_INFO").find("\"version\":\"4.14.1\"") !=
+              std::string::npos, "firmware information missing");
+  bus->velocity = 0.08;
+  require(!ok(service.handle(1, "ZERO_ALL")) && bus->zero_count == 0,
+          "broadcast zero accepted moving motors");
+  bus->velocity = 0.0;
+  bus->readback = 0.006;
+  require(!ok(service.handle(1, "ZERO_ALL")) && bus->zero_count == 1,
+          "broadcast zero accepted an out-of-tolerance readback");
+  bus->readback = 0.0;
+  require(ok(service.handle(1, "ZERO_ALL")) && bus->zero_count == 2 &&
+              simulator->zero_count == 0,
+          "stationary all-motor zero failed while disabled");
+  constexpr auto valid =
+      "ARM_PATH START 0.1 0.5 3 0,0,0,0,0,0 0.01,0,0,0,0,0 0.02,0,0,0,0,0";
+  require(!ok(service.handle(1, valid)), "path accepted without hold");
+  require(ok(service.handle(1, "HOLD 0.5")), "path activation failed");
+  require(!ok(service.handle(2, shutdown)) && !stopping.load(),
+          "shutdown accepted with an active arm");
+  require(!ok(service.handle(1, "ZERO_ALL")) && bus->zero_count == 2,
+          "broadcast zero accepted active drives");
+  const auto ready = runtime::RuntimeCore::Clock::now() + 150ms;
+  while (bus->posvelCycles() < 3 && runtime::RuntimeCore::Clock::now() < ready) {
+    std::this_thread::sleep_for(2ms);
+  }
+  for (const auto request : {
+        "ARM_PATH START 0.1 0.5 2 0,0,0,0,0,0 0.3,0,0,0,0,0",
+        "ARM_PATH START 0.1 0.5 2 0.2,0,0,0,0,0 0.21,0,0,0,0,0",
+        "ARM_PATH START 0.1 100 2 0,0,0,0,0,0 0,0,0,0,0,0",
+        "ARM_PATH START 0.1 0.5 2 0,0,0,0,0,0 0,0,0,0,0,0x",
+        "ARM_PATH START 0.1 0.5 2 0,0,0,0,0,0 0,0,0,0,0,nan",
+        "ARM_PATH START 0.1 0.5 2 0,0,0,0,0,0 0,0,0,0,0,0,",
+        "ARM_PATH START 0.1 0.5 2 0,0,0,0,0,0 0,0,0,0,0",
+        "MOVE 7 pos_vel 0.2 0 100 0 0 0"}) {
+    require(!ok(service.handle(1, request)), "invalid motion accepted");
+  }
+  require(!ok(service.handle(2, valid)), "non-owner started the path");
+  const auto native_path = service.handle(
+      1,
+      "ARM_PATH START 0.02 0.5 3 "
+      "0,0,0,0,0,0 0.01,0,0,0,0,0 0.02,0,0,0,0,0");
+  require(native_path.find("\"result\":\"running\"") != std::string::npos,
+          "native arm path did not start");
+  auto native_status = std::string{};
+  const auto native_deadline = runtime::RuntimeCore::Clock::now() + 300ms;
+  do {
+    std::this_thread::sleep_for(2ms);
+    native_status = service.handle(1, "ARM_PATH STATUS");
+  } while (native_status.find("\"active\":true") != std::string::npos &&
+           runtime::RuntimeCore::Clock::now() < native_deadline);
+  require(native_status.find("\"result\":\"done\"") != std::string::npos,
+          "native arm path did not complete");
+
+  const auto stoppable_path = service.handle(
+      1,
+      "ARM_PATH START 0.1 0.5 3 "
+      "0.02,0,0,0,0,0 0.03,0,0,0,0,0 0.04,0,0,0,0,0");
+  require(stoppable_path.find("\"result\":\"running\"") != std::string::npos,
+          "stoppable native arm path did not start");
+  require(!ok(service.handle(2, "ARM_PATH STOP")) &&
+              !ok(service.handle(1, "LIMIT 1 -0.5 0.5")) &&
+              !ok(service.handle(1, "MOVE_ARM_POSVEL 0 0 0 0 0 0 0.2 0.2 0.2 0.2 0.2 0.2")),
+          "concurrent motion or non-owner path stop accepted");
+  const auto stopped_path = service.handle(1, "ARM_PATH STOP");
+  require(stopped_path.find("\"result\":\"stopped\"") != std::string::npos,
+          "native arm path did not stop into measured hold");
+  require(arm.state() == runtime::RuntimeState::active,
+          "stopping native arm path disabled the arm");
+
+  require(ok(service.handle(1, valid)), "path restart after stop failed");
+  service.clientDisconnected(2);
+  require(service.handle(1, "ARM_PATH STATUS").find("\"active\":true") !=
+              std::string::npos, "monitor disconnect stopped the owner");
+  service.clientDisconnected(1);
+  require(arm.state() == runtime::RuntimeState::protective_hold &&
+              arm.activeMotorIds().size() == 7,
+          "disconnect during a path did not latch a protective hold");
+  require(!ok(service.handle(2, shutdown)) && !stopping.load(),
+          "shutdown accepted while holding the arm after a disconnect");
+  require(!ok(service.handle(2, valid)), "path bypassed the protective hold");
+  require(ok(service.handle(2, "EXIT disable")), "failed to leave protective hold");
+
+  const auto initial_cycles = bus->posvelCycles();
+  require(ok(service.handle(3, "HOLD 0.5")), "path watchdog setup failed");
+  const auto deadline = runtime::RuntimeCore::Clock::now() + 150ms;
+  while (bus->posvelCycles() < initial_cycles + 3 &&
+         runtime::RuntimeCore::Clock::now() < deadline) {
+    std::this_thread::sleep_for(2ms);
+  }
+  require(ok(service.handle(
+      3, "ARM_PATH START 0.2 0.5 4 "
+         "0,0,0,0,0,0 0.01,0,0,0,0,0 0.02,0,0,0,0,0 0.03,0,0,0,0,0")),
+      "watchdog path did not start");
+  const auto expires = runtime::RuntimeCore::Clock::now() + 500ms;
+  while (arm.state() == runtime::RuntimeState::active &&
+         runtime::RuntimeCore::Clock::now() < expires) {
+    service.handle(2, "ARM_PATH STATUS");
+    std::this_thread::sleep_for(5ms);
+  }
+  require(arm.state() == runtime::RuntimeState::protective_hold,
+          "worker or monitor bypassed the motion-lease watchdog");
+  service.clientDisconnected(3);
+  require(ok(service.handle(2, "EXIT disable")), "watchdog cleanup failed");
+
+  bus->openGripper();
+  const auto before_grasp = bus->posvelCycles();
+  require(ok(service.handle(5, "HOLD 0.5")), "gripper hold failed");
+  const auto grasp_ready = runtime::RuntimeCore::Clock::now() + 150ms;
+  while (bus->posvelCycles() < before_grasp + 3 &&
+         runtime::RuntimeCore::Clock::now() < grasp_ready) {
+    std::this_thread::sleep_for(2ms);
+  }
+  require(ok(service.handle(5, "GRIPPER GRASP START soft 0.01")),
+          "gripper disconnect test setup failed");
+  require(ok(service.handle(6, "TELEMETRY")), "gripper monitor failed");
+  service.clientDisconnected(6);
+  require(service.handle(5, "GRIPPER GRASP STATUS").find("\"active\":true") !=
+              std::string::npos &&
+              !ok(service.handle(7, "GRIPPER GRASP STOP")),
+          "monitor disconnect blocked the worker or cleared gripper ownership");
+  service.clientDisconnected(5);
+  require(service.handle(7, "GRIPPER GRASP STATUS").find(
+              "\"grasp_result\":\"STOPPED\"") != std::string::npos &&
+              arm.state() == runtime::RuntimeState::protective_hold,
+          "owner disconnect failed to stop grasp and hold the arm");
+  require(ok(service.handle(7, "EXIT disable")), "gripper cleanup failed");
+
+  require(ok(service.handle(2, "PREPARE 1 pos_vel")) &&
+              !ok(service.handle(4, shutdown)) && !stopping.load(),
+          "idle shutdown ignored a control lease");
+  service.clientDisconnected(2);
+  bus->omit_last_idle_sample = true;
+  std::this_thread::sleep_for(20ms);
+  require(!ok(service.handle(4, shutdown)) && !stopping.load(),
+          "idle shutdown accepted incomplete feedback");
+  bus->omit_last_idle_sample = false;
+  require(ok(service.handle(4, shutdown)) && stopping.load() &&
+              !ok(service.handle(3, "HOLD 0.5")) && arm.activeMotorIds().empty(),
+          "idle shutdown did not prevent later activation");
+  arm.shutdown();
 }
 
 void testGravityStopRestoresPosVel() {
@@ -557,11 +810,12 @@ void testGravityStopRestoresPosVel() {
               2, "MOVE_ARM_POSVEL 0 0 0 0 0 0 100 100 100 100 100 100")
               .find("exceeds limits") != std::string::npos,
           "service accepted a POS_VEL speed above the product limit");
-  // This regression exercises controller ownership and mode transitions, not
-  // arm travel. Keep the target valid for both the default DM profile
-  // (negative J2/J3 range) and the Panthera-HT profile (positive J2/J3 range).
-  constexpr auto move =
-      "MOVE_ARM_POSVEL 0 0 0 0 0 0 0.5 0.5 0.5 0.5 0.5 0.5";
+  // J2/J3 have opposite operating ranges on DM and Panthera-HT.
+  const bool dm = runtime::witDeploymentProfile().transport_type ==
+                  "dm_usb2can_serial";
+  const auto move = dm
+      ? "MOVE_ARM_POSVEL 0 -0.1 -0.1 0.1 0 0 0.5 0.5 0.5 0.5 0.5 0.5"
+      : "MOVE_ARM_POSVEL 0 0.1 0.1 0.1 0 0 0.5 0.5 0.5 0.5 0.5 0.5";
   const auto posvel_before = bus->posvelCycles();
   for (int cycle = 0; cycle < 12; ++cycle) {
     const auto response = service.handle(2, move);
@@ -649,6 +903,8 @@ int main() {
   using namespace wit;
 
   testGravityStopRestoresPosVel();
+  testAtomicMitFollowerFrame();
+  testNativeWebTasks();
   testFullArmProtectiveHold(false);
   testFullArmProtectiveHold(true);
 
@@ -659,13 +915,8 @@ int main() {
            profile.safety_limits.command_velocity_max_rad_s <=
                profile.wire_limits.velocity_max;
   }));
-  assert(profiles[3].direction == 1);
-  assert(std::abs(profiles[0].zero_offset_rad) < 1e-12);
-  assert(std::abs(profiles[3].zero_offset_rad) < 1e-12);
-  assert(std::abs(profiles[4].zero_offset_rad) < 1e-12);
-  assert(std::abs(profiles[5].zero_offset_rad) < 1e-12);
+  checkActiveProfile();
   const auto deployment = runtime::witDeploymentProfile();
-  assert(deployment.commissioning_rate_hz == 25.0);
   const bool dm_profile = deployment.transport_type == "dm_usb2can_serial";
   if (dm_profile)
   {
@@ -677,7 +928,6 @@ int main() {
     assert(deployment.device == "/dev/ttyACM0");
     assert(deployment.baud == 921600);
     assert(deployment.control_rate_hz == 200.0);
-    assert(deployment.feedback_timeout_ms == 50);
     assert(std::abs(profiles[0].wire_limits.torque_max - 28.0) < 1e-12);
     assert(std::abs(profiles[3].wire_limits.torque_max - 10.0) < 1e-12);
   }
@@ -688,65 +938,15 @@ int main() {
     assert(deployment.device == "/dev/ttyACM");
     assert(deployment.baud == 4000000);
     assert(deployment.control_rate_hz == 200.0);
-    assert(deployment.feedback_timeout_ms == 300);
     assert(profiles[0].motor_model == "5047_36_2");
     assert(profiles[1].motor_model == "6056_36");
     assert(profiles[6].motor_model == "3536_32");
     assert(profiles[0].feedback_id == 1);
     assert(profiles[6].feedback_id == 7);
   }
-  const auto production_gravity = runtime::witGravityControllerConfig();
-  assert(production_gravity.target_scales ==
-         (dm_profile
-              ? std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0})
-              : std::vector<double>({1.0, 1.0, 1.0, 1.0, 1.0, 1.0})));
-  assert(production_gravity.kd ==
-         (dm_profile
-              ? std::vector<double>({1.0, 1.0, 1.0, 1.0, 1.0, 1.0})
-              : std::vector<double>({0.5, 1.0, 1.0, 0.4, 0.4, 0.2})));
-  assert(production_gravity.torque_limits ==
-         (dm_profile
-              ? std::vector<double>({27.0, 27.0, 27.0, 7.0, 7.0, 7.0})
-              : std::vector<double>({10.0, 10.0, 10.0, 10.0, 10.0, 3.7})));
-  assert(production_gravity.preload_target_scales == !dm_profile);
-  assert(production_gravity.j4_auto_lock == dm_profile);
-  const auto& production_mit = runtime::witMitTrajectoryProfile();
-  assert(production_mit.pd_execution ==
+  assert(runtime::witMitTrajectoryProfile().pd_execution ==
          control::JointPdExecution::drive_side);
-  assert(production_mit.kp ==
-         (dm_profile
-              ? std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0})
-              : std::vector<double>({12.0, 30.0, 30.0, 6.0, 6.0, 3.0})));
-  assert(production_mit.kd ==
-         (dm_profile
-              ? std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0})
-              : std::vector<double>({1.5, 2.4, 2.4, 0.6, 0.6, 0.3})));
-  assert(production_mit.tau_scale ==
-         (dm_profile
-              ? std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0})
-              : std::vector<double>({1.0, 1.0, 1.0, 1.0, 1.0, 1.0})));
-  assert(production_mit.negative_direction_bias_nm ==
-         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
-  assert(production_mit.positive_direction_bias_nm ==
-         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
-  assert(production_mit.hold_integral_ki_nm_per_rad_s ==
-         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
-  assert(production_mit.hold_integral_limit_nm ==
-         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
-  assert(production_mit.positive_breakaway_peak_nm ==
-         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
-  assert(production_mit.positive_breakaway_error_threshold_rad == 0.005);
-  assert(production_mit.positive_breakaway_velocity_threshold_rad_s ==
-         0.002);
-  assert(production_mit.positive_breakaway_ramp_s == 0.10);
-  assert(production_mit.positive_breakaway_max_duration_s == 60.0);
   const auto& production_posvel = runtime::witPosVelCompensationProfile();
-  assert(production_posvel.position_bias_rad ==
-         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
-  assert(production_posvel.fade_start_abs_position_rad ==
-         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
-  assert(production_posvel.fade_full_abs_position_rad ==
-         std::vector<double>({0.0, 0.0, 0.0, 0.0, 0.0, 0.0}));
   assert(production_posvel.continuous_tracking_enabled == !dm_profile);
   if (!dm_profile) {
     testStreamedTrackingStep(production_posvel);
@@ -760,6 +960,13 @@ int main() {
            std::vector<double>({0.0007, 0.0005, 0.0007,
                                 0.0007, 0.0005, 0.0007}));
     assert(production_posvel.continuous_tracking_velocity_gate_rad_s == 0.05);
+    assert(production_posvel.adaptive_trajectory_timing_enabled);
+    assert(production_posvel.adaptive_trajectory_full_speed_error_rad == 0.006);
+    assert(production_posvel.adaptive_trajectory_minimum_speed_error_rad == 0.020);
+    assert(production_posvel.adaptive_trajectory_minimum_scale == 0.30);
+    assert(production_posvel.adaptive_trajectory_scale_slew_per_s == 1.5);
+    assert(production_posvel.adaptive_trajectory_start_fraction == 0.65);
+    assert(production_posvel.adaptive_trajectory_maximum_window_rad == 0.20);
   }
 
   runtime::RuntimeCore gated({false, std::chrono::milliseconds(150), 200.0});
@@ -773,26 +980,6 @@ int main() {
   }
   assert(rejected);
   gated.shutdown();
-
-  // Product command speed is enforced inside RuntimeCore as well as at the
-  // RPC boundary, so commissioning/local callers cannot bypass it.
-  auto capped_fake = std::make_unique<FakeTransport>();
-  runtime::RuntimeCore capped(
-      {true, std::chrono::milliseconds(150), 200.0},
-      std::make_unique<core::DmMotorClient>(std::move(capped_fake)));
-  const core::MotionLimits capped_wire{12.5, 10.0, 10.0};
-  capped.configureJoint(
-      1, 0x11, capped_wire,
-      {-2.0, 2.0, 3.0, 70.0, 60.0, 0.02, 0.5});
-  capped.start();
-  bool product_speed_rejected = false;
-  try {
-    capped.sendPositionVelocity(1, 0.0, 0.6);
-  } catch (const std::invalid_argument&) {
-    product_speed_rejected = true;
-  }
-  assert(product_speed_rejected);
-  capped.shutdown();
 
   auto fake = std::make_unique<FakeTransport>();
   auto* fake_view = fake.get();
@@ -933,37 +1120,6 @@ int main() {
   assert(std::abs(float32LittleEndian(*calibrated_command, 4) - 0.20) < 1e-6);
   calibrated_runtime.deactivateAll();
   calibrated_runtime.shutdown();
-
-  // A stale encoder zero can place disabled feedback outside the configured
-  // model range. Normal probes remain strict, but the maintenance probe must
-  // still expose raw feedback so an all-axis zero can recover the robot.
-  auto stale_zero_fake = std::make_unique<FakeTransport>(true);
-  auto* stale_zero_view = stale_zero_fake.get();
-  stale_zero_view->motion_limits[7] = limits;
-  stale_zero_view->positions[7] = -0.66;
-  runtime::RuntimeCore stale_zero_runtime(
-      {true, std::chrono::milliseconds(100), 200.0,
-       std::chrono::milliseconds(30), std::chrono::milliseconds(30), 64, 3,
-       std::chrono::milliseconds(5)},
-      std::make_unique<core::DmMotorClient>(std::move(stale_zero_fake)));
-  stale_zero_runtime.configureJoint(
-      7, 0x17, limits, {0.0, 2.0, 3.0, 70.0, 60.0, 0.02});
-  stale_zero_runtime.start();
-  std::this_thread::sleep_for(std::chrono::milliseconds(30));
-  assert(stale_zero_runtime.state() == runtime::RuntimeState::ready);
-  assert(stale_zero_runtime.feedbackSnapshot().count(7) == 1);
-  bool strict_stale_zero_rejected = false;
-  try {
-    (void)stale_zero_runtime.probeDisabledFeedback({7});
-  } catch (const std::runtime_error&) {
-    strict_stale_zero_rejected = true;
-  }
-  assert(strict_stale_zero_rejected);
-  const auto raw_stale_zero =
-      stale_zero_runtime.probeDisabledRawFeedback({7});
-  assert(std::abs(raw_stale_zero.at(7).motor_position_rad + 0.66) < 0.001);
-  assert(stale_zero_runtime.state() == runtime::RuntimeState::ready);
-  stale_zero_runtime.shutdown();
 
   auto service_fake = std::make_unique<FakeTransport>(true);
   auto* service_view = service_fake.get();

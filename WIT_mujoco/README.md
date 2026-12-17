@@ -1,5 +1,7 @@
 # WIT MuJoCo
 
+从仓库根目录运行 `./Wit_Rebot_setup.sh mujoco`，可加 `--check` 仅检查环境。参见[修改记录](CHANGELOG.md)。
+
 本目录是仓库统一的 MuJoCo 仿真后端，只保存 MuJoCo 运行必需的代码、产品配置、MJCF 和专用资产。
 
 当前明确区分两个电机配置版本，MuJoCo动作接口保持一致：

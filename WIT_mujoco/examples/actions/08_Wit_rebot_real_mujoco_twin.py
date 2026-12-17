@@ -17,7 +17,10 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_WITD = ROOT / "build/wit-rebot-ht-check/WIT_runtime/witd"
+sys.path.insert(0, str(ROOT))
+from WIT_commissioning.common.witd_launcher import deployment_executable
+
+DEFAULT_WITD = deployment_executable("WIT_REBOT_HT_V1")
 
 
 def _arguments() -> argparse.Namespace:
@@ -88,7 +91,7 @@ def main() -> int:
     if not witd.is_file():
         raise FileNotFoundError(
             f"找不到witd：{witd}\n"
-            "请先执行 cmake --build build/wit-rebot-ht-check --parallel 2"
+            "请先执行 ./Wit_Rebot_setup.sh runtime"
         )
     log = args.log or (
         ROOT

@@ -8,6 +8,7 @@ import math
 import socket
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 
@@ -18,16 +19,32 @@ MOTOR_IDS = list(range(1, 8))
 MAX_RESPONSE_BYTES = 1024 * 1024
 
 
+def matches_runtime(hello: dict, expected: str) -> bool:
+    # A reconnect must not feed MoveIt a pose from a different product or simulator.
+    if (hello.get("ok") is not True or hello.get("service") != "witd"
+            or hello.get("protocol") != "WIT_RPC/1" or hello.get("product") != "WIT_REBOT_HT_V1"
+            or hello.get("read_only") is not False):
+        return False
+    backend = hello.get("backend")
+    protocol = hello.get("motion_protocol")
+    if expected == "hardware":
+        return backend in ("high_torque", "panthera_ht") and protocol == "panthera_ht_sdk_serial"
+    return (expected in ("mujoco", "isaac", "gazebo") and backend == expected
+            and protocol == "wit_simulator_motor_bridge")
+
+
 class WitdJointStatePublisher(Node):
     def __init__(self) -> None:
         super().__init__("witd_joint_state_publisher")
         self.declare_parameter("host", "127.0.0.1")
         self.declare_parameter("port", 8765)
+        self.declare_parameter("runtime_backend", "hardware")
         self.declare_parameter("publish_rate_hz", 50.0)
         self.declare_parameter("gripper_scale", 0.02)
 
         self.host = str(self.get_parameter("host").value)
         self.port = int(self.get_parameter("port").value)
+        self.runtime_backend = str(self.get_parameter("runtime_backend").value)
         rate = float(self.get_parameter("publish_rate_hz").value)
         self.gripper_scale = float(self.get_parameter("gripper_scale").value)
         if self.host not in ("127.0.0.1", "localhost"):
@@ -75,8 +92,8 @@ class WitdJointStatePublisher(Node):
         try:
             if self.connection is None:
                 hello = self.request("HELLO")
-                if hello.get("protocol") != "WIT_RPC/1":
-                    raise RuntimeError("unexpected witd protocol")
+                if not matches_runtime(hello, self.runtime_backend):
+                    raise RuntimeError(f"expected HT {self.runtime_backend} witd, check HELLO")
             snapshot = self.request("SNAPSHOT")
             if snapshot.get("state") == "fault" or snapshot.get("fault"):
                 raise RuntimeError(snapshot.get("fault") or "witd is not ready")
@@ -119,9 +136,11 @@ def main() -> None:
     node = WitdJointStatePublisher()
     try:
         rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

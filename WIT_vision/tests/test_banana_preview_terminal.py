@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 
 import os
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from WIT_vision.yolo.tools.Wit_Rebot_banana_preview import poll_terminal_action
+from WIT_vision.yolo.tools.Wit_Rebot_banana_preview import (
+    poll_terminal_action,
+    selected_camera_paths,
+)
 
 
 class BananaPreviewTerminalTest(unittest.TestCase):
@@ -28,6 +34,17 @@ class BananaPreviewTerminalTest(unittest.TestCase):
 
     def test_unrelated_text_is_ignored(self):
         self.assertIsNone(self._action(b"hello\n"))
+
+    def test_live_camera_paths_follow_selected_camera_wrapper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            with patch.dict(os.environ, {"WIT_CAMERA_ROOT": str(root)}):
+                config, factory, intrinsics = selected_camera_paths(
+                    {"camera": {}}
+                )
+            self.assertEqual(config, root / "config/camera.yaml")
+            self.assertEqual(factory, root / "calibration/factory_rgbd.yaml")
+            self.assertEqual(intrinsics, root / "calibration/intrinsics.yaml")
 
 
 if __name__ == "__main__":

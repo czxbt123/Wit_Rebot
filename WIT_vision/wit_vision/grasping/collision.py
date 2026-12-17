@@ -56,8 +56,13 @@ class CollisionSweep:
                     self.geometry.addCollisionPair(pin.CollisionPair(i, j))
         if not self.geometry.collisionPairs:
             raise ValueError("active URDF has no usable robot self-collision pairs")
+        self.reset_candidate(plan, execution, opening_m)
+
+    def reset_candidate(self, plan: dict, execution: dict, opening_m: float):
+        """Sequential reuse within a single robot/payload snapshot, never across threads."""
         self.geometry_data = pin.GeometryData(self.geometry)
         self.opening_m = opening_m
+        self.minimum_support_clearance_m = float("inf")
         self.obstacles = []
         for box in execution.get("scene_boxes", []):
             dimensions, transform = self._box(box)
@@ -78,8 +83,10 @@ class CollisionSweep:
             grasp = next(item for item in plan["waypoints"] if item["name"] == "grasp")
             center = np.asarray(grasp["base_from_tcp"], dtype=np.float64)[:3, 3]
             clearance = float(execution.get("fingertip_clearance_m", -0.003))
-            if not math.isfinite(clearance) or not -0.004 <= clearance <= 0.0:
-                raise ValueError("fingertip clearance must be within [-0.004, 0] m")
+            if not math.isfinite(clearance) or not -0.004 <= clearance <= 0.005:
+                raise ValueError(
+                    "fingertip clearance must be within [-0.004, 0.005] m"
+                )
             self.plane = (normal / scale, offset / scale, center, radius, clearance)
 
     @staticmethod
@@ -122,10 +129,13 @@ class CollisionSweep:
             steps = max(1, math.ceil(float(np.max(np.abs(stop - start))) / 0.01))
             for sample_index, alpha in enumerate(np.linspace(0.0, 1.0, steps + 1)):
                 q = start + alpha * (stop - start)
+                # The closed pose checks every link. Only finger geometry moves
+                # for the two subsequent openings at exactly the same q.
                 for opening in (0.0, self.opening_m / 2, self.opening_m):
                     self._check_pose(
                         q,
                         opening,
+                        fingers_only=opening != 0.0,
                         penetration_tolerance_m=(
                             tolerance
                             if segment_index == 0 and sample_index == 0
@@ -140,6 +150,7 @@ class CollisionSweep:
         q: np.ndarray,
         opening: float,
         *,
+        fingers_only: bool = False,
         penetration_tolerance_m: float = 0.0,
     ) -> None:
         # The runtime uses fixed closed fingers. Model both travel directions
@@ -163,7 +174,11 @@ class CollisionSweep:
                     first = self.geometry.geometryObjects[pair.first].name
                     second = self.geometry.geometryObjects[pair.second].name
                     raise RuntimeError(f"sampled robot self-collision: {first} with {second}")
-        for index, obj in enumerate(self.geometry.geometryObjects):
+        if self.plane is None and not self.obstacles:
+            return
+        indices = self.fingers if fingers_only else range(self.geometry.ngeoms)
+        for index in indices:
+            obj = self.geometry.geometryObjects[index]
             pose = self.geometry_data.oMg[index]
             if self.plane is not None:
                 self._check_support(index, obj.name, pose)
@@ -186,12 +201,16 @@ class CollisionSweep:
         planar = relative - (relative @ normal)[:, None] * normal
         nearest = np.minimum(np.maximum(0.0, planar.min(0)), planar.max(0))
         clearance = fingertip_clearance if index in self.fingers else 0.0
-        if (nearest @ nearest > radius**2 or
-                np.min(corners @ normal + offset) >= clearance):
+        if nearest @ nearest > radius**2:
             return
         signed_height = vertices @ (pose.rotation.T @ normal) + (pose.translation @ normal + offset)
-        if np.min(signed_height) < clearance:
+        minimum_height = float(np.min(signed_height))
+        if index in self.fingers:
+            self.minimum_support_clearance_m = min(
+                self.minimum_support_clearance_m, minimum_height
+            )
+        if minimum_height < clearance:
             raise RuntimeError(
                 f"sampled support collision: {name} has clearance "
-                f"{1000.0 * np.min(signed_height):.1f} mm"
+                f"{1000.0 * minimum_height:.1f} mm"
             )

@@ -39,25 +39,7 @@ class FakeController:
         self.connected = True
         self.current_task = {"kind": "idle", "active": False}
         self.commands = []
-        self.gripper_supported = True
-        self.gripper_start_response = {
-            "active": False,
-            "grasp_result": "HELD",
-            "error": "",
-            "grasp_measured_position_rad": 0.58,
-            "grasp_torque_nm": 0.23,
-            "grasp_unmet_criteria": [],
-        }
-        self.gripper_response = {
-            "active": False,
-            "grasp_result": "idle",
-            "error": "",
-        }
-        self.releases = 0
-
-    def release_arm(self):
-        self.releases += 1
-        return self.motors()
+        self.enabled = False
 
     def rpc(self, command):
         self.commands.append(command)
@@ -74,26 +56,11 @@ class FakeController:
                 "kind": "idle", "active": False, "result": "stopped",
             }
             return {"ok": True, "task": dict(self.current_task)}
-        if command == "GRIPPER GRASP STATUS":
-            if not self.gripper_supported:
-                raise RuntimeError("unknown witd RPC method")
-            return {"ok": True, "gripper": dict(self.gripper_response)}
-        if command.startswith("GRIPPER GRASP START "):
-            if not self.gripper_supported:
-                raise RuntimeError("unknown witd RPC method")
-            self.gripper_response = dict(self.gripper_start_response)
-            return {"ok": True, "gripper": dict(self.gripper_response)}
-        if command == "GRIPPER GRASP STOP":
-            self.gripper_response = {
-                **self.gripper_response,
-                "active": False,
-                "grasp_result": "STOPPED",
-            }
-            return {"ok": True, "gripper": dict(self.gripper_response)}
         raise AssertionError(command)
 
     def motors(self):
-        return [{"motor_id": 1, "position": 0.12, "enabled_hint": False}]
+        return [{"motor_id": axis, "position": 0.12, "enabled_hint": self.enabled}
+                for axis in range(1, 8)]
 
 
 class FakeRos:
@@ -143,37 +110,6 @@ class FakeRos:
         self.control_ready = False
         self.allowed = False
         return self.status()
-
-
-class FakeCamera:
-    def __init__(self, repository):
-        self.repository = repository
-        self.previewing = True
-        self.device = "orbbec-sdk://test"
-        self.stops = 0
-        self.starts = []
-
-    def status(self):
-        return {
-            "previewing": self.previewing,
-            "selected_device": self.device,
-        }
-
-    async def stop(self):
-        self.previewing = False
-        self.stops += 1
-        return self.status()
-
-    async def start(self, device):
-        self.previewing = True
-        self.starts.append(device)
-        return self.status()
-
-
-class FailingResumeCamera(FakeCamera):
-    async def start(self, device):
-        self.starts.append(device)
-        raise RuntimeError("uvc device busy")
 
 
 def test_mock_gravity_start_stop_keeps_ros_and_leaves_motion_disabled():
@@ -277,190 +213,14 @@ def test_mock_active_gravity_blocks_motion_follow_teaching_and_reauthorization(m
     asyncio.run(exercise())
 
 
-def test_banana_demo_reuses_ros_lease_blocks_ui_and_restores_camera(tmp_path):
-    async def exercise():
-        records = tmp_path / "WIT_vision/graspnet/records"
-        work = records / "banana_test"
-        work.mkdir(parents=True)
-        controller, ros = FakeController(), FakeRos()
-        ros.executing = False
-        ros.follow = False
-        calls = []
-
-        async def reserve(session_id):
-            assert session_id == ros.session_id
-            calls.append("reserve")
-            ros.allowed = False
-            return ros.status()
-
-        async def demo_move(session_id, positions, speed, gripper=None):
-            calls.append(("move", session_id, positions, speed, gripper))
-            return ros.status()
-
-        async def finish(session_id, *, safe_home):
-            calls.append(("finish", session_id, safe_home))
-            ros.allowed = False
-            ros.enabled = False
-            return ros.status()
-
-        ros.reserve_demo = reserve
-        ros.demo_move = demo_move
-        ros.finish_demo = finish
-        camera = FakeCamera(tmp_path)
-        service = DemoTaskService(controller, ros, camera)
-
-        started = await service.start_banana(ros.session_id, str(work), True)
-        assert started["task"]["kind"] == "banana"
-        assert service.motion_conflict and camera.stops == 1
-        assert calls == ["reserve"]
-
-        await service.banana_stage(ros.session_id, "pregrasp")
-        await service.banana_move(ros.session_id, [0.1] * 6, 0.2)
-        grasped = await service.banana_grasp(ros.session_id, "soft", 0.3)
-        assert grasped["grasp_result"] == "HELD"
-        assert controller.commands[-2:] == [
-            "GRIPPER GRASP STATUS",
-            "GRIPPER GRASP START soft 0.3",
-        ]
-        stopped = await service.finish_banana(ros.session_id, safe_home=True)
-        assert stopped["task"]["kind"] == "idle"
-        assert not service.motion_conflict and not ros.allowed and not ros.enabled
-        assert camera.starts == [camera.device]
-        assert calls[-1] == ("finish", ros.session_id, True)
-
-    asyncio.run(exercise())
-
-
-def test_banana_demo_requires_live_feedback_authorization_and_safety(tmp_path):
-    async def exercise():
-        work = tmp_path / "WIT_vision/graspnet/records/banana_test"
-        work.mkdir(parents=True)
-        controller, ros = FakeController(), FakeRos()
-        ros.executing = False
-        ros.follow = False
-        service = DemoTaskService(controller, ros, FakeCamera(tmp_path))
-        with pytest.raises(DemoSafetyError, match="工作区"):
-            await service.start_banana(ros.session_id, str(work), False)
-        ros.allowed = False
-        with pytest.raises(DemoSafetyError, match="授权"):
-            await service.start_banana(ros.session_id, str(work), True)
-        ros.allowed = True
-        ros.feedback_valid = False
-        with pytest.raises(DemoSafetyError, match="反馈"):
-            await service.start_banana(ros.session_id, str(work), True)
-
-    asyncio.run(exercise())
-
-
-def test_banana_failure_keeps_primary_error_separate_from_camera_resume(tmp_path):
-    async def exercise():
-        records = tmp_path / "WIT_vision/graspnet/records"
-        work = records / "banana_failure"
-        work.mkdir(parents=True)
-        controller, ros = FakeController(), FakeRos()
-        ros.executing = False
-        ros.follow = False
-
-        async def reserve(_session_id):
-            ros.allowed = False
-            return ros.status()
-
-        async def finish(_session_id, *, safe_home):
-            assert not safe_home
-            return ros.status()
-
-        ros.reserve_demo = reserve
-        ros.finish_demo = finish
-        controller.gripper_start_response = {
-            "active": False,
-            "grasp_result": "TIMEOUT",
-            "error": "",
-            "grasp_target_position_rad": 0.42,
-            "grasp_measured_position_rad": 0.47,
-            "grasp_velocity_rad_s": 0.01,
-            "grasp_torque_nm": 0.08,
-            "grasp_closure_travel_rad": 0.75,
-            "grasp_unmet_criteria": ["torque_rise"],
-        }
-        camera = FailingResumeCamera(tmp_path)
-        service = DemoTaskService(controller, ros, camera)
-
-        await service.start_banana(ros.session_id, str(work), True)
-        with pytest.raises(RosUnavailableError, match="torque_rise"):
-            await service.banana_grasp(ros.session_id, "soft", 0.3)
-        result = await service.finish_banana(ros.session_id, safe_home=False)
-        task = result["task"]
-        assert task["primary_error"].startswith("J7 未确认夹持")
-        assert task["error"] == task["primary_error"]
-        assert task["camera_resume_error"] == (
-            "普通相机预览恢复失败: uvc device busy"
-        )
-
-    asyncio.run(exercise())
-
-
-def test_banana_grasp_rejects_old_witd_instead_of_using_ros_stream(tmp_path):
-    async def exercise():
-        work = tmp_path / "WIT_vision/graspnet/records/banana_old_witd"
-        work.mkdir(parents=True)
-        controller, ros = FakeController(), FakeRos()
-        controller.gripper_supported = False
-        ros.executing = False
-        ros.follow = False
-
-        async def reserve(_session_id):
-            ros.allowed = False
-            return ros.status()
-
-        ros.reserve_demo = reserve
-        service = DemoTaskService(controller, ros, FakeCamera(tmp_path))
-        with pytest.raises(DemoSafetyError, match="包含 GRIPPER GRASP RPC"):
-            await service.start_banana(ros.session_id, str(work), True)
-        assert not service._native_gripper_active
-
-    asyncio.run(exercise())
-
-
-def test_banana_finish_stops_active_native_gripper(tmp_path):
-    async def exercise():
-        work = tmp_path / "WIT_vision/graspnet/records/banana_cancel"
-        work.mkdir(parents=True)
-        controller, ros = FakeController(), FakeRos()
-        controller.gripper_start_response = {
-            "active": True,
-            "grasp_result": "running",
-            "error": "",
-            "grasp_measured_position_rad": 1.0,
-            "grasp_torque_nm": 0.02,
-            "grasp_unmet_criteria": ["minimum_travel"],
-        }
-        ros.executing = False
-        ros.follow = False
-
-        async def reserve(_session_id):
-            ros.allowed = False
-            return ros.status()
-
-        async def finish(_session_id, *, safe_home):
-            assert not safe_home
-            return ros.status()
-
-        ros.reserve_demo = reserve
-        ros.finish_demo = finish
-        service = DemoTaskService(controller, ros, FakeCamera(tmp_path))
-        await service.start_banana(ros.session_id, str(work), True)
-        grasp = asyncio.create_task(
-            service.banana_grasp(ros.session_id, "soft", 0.3)
-        )
-        for _ in range(100):
-            if any(command.startswith("GRIPPER GRASP START")
-                   for command in controller.commands):
-                break
-            await asyncio.sleep(0.001)
-        await service.finish_banana(ros.session_id, safe_home=False)
-        with pytest.raises(RosUnavailableError, match="会话已结束"):
-            await grasp
-        assert "GRIPPER GRASP STOP" in controller.commands
-        assert not service._native_gripper_active
-
-    asyncio.run(exercise())
+def test_direct_gravity_never_releases_a_holding_arm(monkeypatch):
+    controller = FakeController()
+    controller.enabled = True
+    monkeypatch.setattr(app, "controller", controller)
+    monkeypatch.setattr(app, "motion_request_lock", asyncio.Lock())
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(app.sdk_gravity_start(app.DirectGravityDemoBody(
+            mode="damped", motor_ids=list(range(1, 7)), csv_enabled=False, safety_confirmed=True,
+        )))
+    assert error.value.status_code == 409
+    assert controller.commands == ["DEMO STATUS"]

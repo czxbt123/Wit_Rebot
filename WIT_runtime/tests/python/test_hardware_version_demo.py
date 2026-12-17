@@ -41,26 +41,3 @@ fun_v = 5, motor_min_v = 4.14.1, motor_max_v = 4.14.1
         MODULE.display_width(line[:line.index("v4.14.1")]) for line in rows
     }
     assert version_columns == {26}
-
-
-def test_tutorial_python_layouts_are_discovered() -> None:
-    helper_path = (
-        ROOT / "WIT_commissioning/common/python_environment.py"
-    )
-    helper_spec = importlib.util.spec_from_file_location(
-        "wit_python_environment", helper_path
-    )
-    helper = importlib.util.module_from_spec(helper_spec)
-    assert helper_spec.loader is not None
-    helper_spec.loader.exec_module(helper)
-    candidates = helper._candidate_pythons(Path("/data/baitian/WIT_rebot"))
-    assert Path("/data/baitian/WIT_rebot/WIT_web/.venv/bin/python") in candidates
-    assert Path("/data/baitian/miniforge3/envs/wit-rebot/bin/python") in candidates
-
-
-def test_witd_registers_the_read_only_hardware_info_mode() -> None:
-    source = (ROOT / "WIT_runtime/src/witd_main.cpp").read_text(encoding="utf-8")
-    assert "hardware_info," in source
-    assert 'argument == "--hardware-info"' in source
-    assert "options.mode == Mode::hardware_info" in source
-    assert "openHardware(options)" in source

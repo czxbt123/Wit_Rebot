@@ -3,7 +3,6 @@
 #include "wit/runtime/controlled_exit.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -47,12 +46,18 @@ std::uint8_t motorId(const std::string& text) {
 }
 
 double number(const std::string& text) {
-  const auto value = std::stod(text);
-  if (!std::isfinite(value)) throw std::invalid_argument("number must be finite");
+  std::size_t consumed{};
+  const auto value = std::stod(text, &consumed);
+  if (consumed != text.size() || !std::isfinite(value)) {
+    throw std::invalid_argument("expected one finite number");
+  }
   return value;
 }
 
 std::vector<double> commaNumbers(const std::string& text) {
+  if (text.empty() || text.back() == ',') {
+    throw std::invalid_argument("empty joint coordinate");
+  }
   std::vector<double> values;
   std::istringstream input(text);
   std::string token;
@@ -66,11 +71,15 @@ WitdService::WitdService(
     RuntimeCore& runtime,
     std::string instance_id,
     ArmPosVelFilter arm_posvel_filter,
-    DemoHooks demo_hooks)
+    DemoHooks demo_hooks,
+    ArmMitFeedforward arm_mit_feedforward,
+    RpcLifecycle lifecycle)
     : runtime_(runtime),
       instance_id_(std::move(instance_id)),
       arm_posvel_filter_(std::move(arm_posvel_filter)),
-      demo_hooks_(std::move(demo_hooks)) {
+      demo_hooks_(std::move(demo_hooks)),
+      arm_mit_feedforward_(std::move(arm_mit_feedforward)),
+      lifecycle_(std::move(lifecycle)) {
   for (const auto& joint : witAllJointProfiles()) {
     sessions_[joint.motor_id] = MotorSession{
         "", joint.safety_limits.position_min,
@@ -79,7 +88,7 @@ WitdService::WitdService(
 }
 
 WitdService::~WitdService() {
-  stopArmPath("service_shutdown");
+  stopArmPath();
   stopGripperGrasp("service_shutdown");
 }
 
@@ -149,8 +158,8 @@ std::string WitdService::armPathTaskJson() const {
 }
 
 void WitdService::reapArmPath() {
-  if (arm_path_running_.load() || !arm_path_thread_.joinable()) return;
-  arm_path_thread_.join();
+  if (task_kind_ != "arm_path" || arm_path_running_.load()) return;
+  if (arm_path_thread_.joinable()) arm_path_thread_.join();
   std::lock_guard<std::mutex> lock(arm_path_mutex_);
   if (arm_path_final_command_.size() == 6) {
     for (std::size_t index = 0; index < 6; ++index) {
@@ -158,27 +167,21 @@ void WitdService::reapArmPath() {
           arm_path_final_command_[index];
     }
   }
-  if (task_kind_ == "arm_path") task_kind_ = "idle";
+  task_kind_ = "idle";
+  task_mode_.clear();
+  task_motor_ids_.clear();
+  task_result_ = arm_path_result_;
+  task_error_ = arm_path_error_;
   arm_path_owner_.reset();
 }
 
-void WitdService::stopArmPath(const std::string& result) {
+void WitdService::stopArmPath() {
+  if (!arm_path_thread_.joinable()) return;
   arm_path_stop_.store(true);
-  if (arm_path_thread_.joinable() &&
-      arm_path_thread_.get_id() != std::this_thread::get_id()) {
-    arm_path_thread_.join();
-  }
-  arm_path_running_.store(false);
-  std::lock_guard<std::mutex> lock(arm_path_mutex_);
-  if (arm_path_result_ == "running") arm_path_result_ = result;
-  if (arm_path_final_command_.size() == 6) {
-    for (std::size_t index = 0; index < 6; ++index) {
-      sessions_.at(static_cast<std::uint8_t>(index + 1)).target_position =
-          arm_path_final_command_[index];
-    }
-  }
-  if (task_kind_ == "arm_path") task_kind_ = "idle";
-  arm_path_owner_.reset();
+  // The worker holds no service lock. Joining is bounded by one update cycle
+  // plus the time needed to latch a measured hold.
+  arm_path_thread_.join();
+  reapArmPath();
 }
 
 void WitdService::startArmPath(
@@ -188,6 +191,12 @@ void WitdService::startArmPath(
     double velocity_limit_rad_s) {
   reapArmPath();
   ensureNoDemoTask("arm path");
+  {
+    std::lock_guard<std::mutex> lock(gripper_mutex_);
+    if (gripper_result_ == "running") {
+      throw std::logic_error("arm path conflicts with active gripper grasp");
+    }
+  }
   if (runtime_.state() != RuntimeState::active) {
     throw std::logic_error("arm path requires an active POS_VEL hold");
   }
@@ -202,6 +211,7 @@ void WitdService::startArmPath(
     throw std::invalid_argument("native arm path duration exceeds 30 seconds");
   }
   const auto active = runtime_.activeMotorIds();
+  const auto feedback = runtime_.feedbackSnapshot();
   for (std::size_t point_index = 0; point_index < points.size(); ++point_index) {
     auto& point = points[point_index];
     if (point.size() != 6) {
@@ -220,9 +230,17 @@ void WitdService::startArmPath(
               profile(motor_id).safety_limits.command_velocity_max_rad_s) {
         throw std::invalid_argument("native arm path exceeds product limits");
       }
-      if (point_index != 0) {
+      if (point_index == 0) {
+        // The browser plans from a measured snapshot. Reject plans generated
+        // before another command or a manual movement changed the start.
+        const auto sample = feedback.find(motor_id);
+        if (sample == feedback.end() || sample->second.motion.status_code != 1 ||
+            std::abs(point[axis] - sample->second.motion.position) > 0.05) {
+          throw std::logic_error("native arm path start differs from active feedback");
+        }
+      } else {
         const auto maximum_step = std::max(
-            0.01, 1.25 * velocity_limit_rad_s * keyframe_period_s);
+            0.004, 1.05 * velocity_limit_rad_s * keyframe_period_s) + 1e-7;
         if (std::abs(point[axis] - points[point_index - 1][axis]) >
             maximum_step) {
           throw std::invalid_argument("native arm path contains a discontinuous IK step");
@@ -241,14 +259,25 @@ void WitdService::startArmPath(
     arm_path_duration_s_ = duration;
   }
   task_kind_ = "arm_path";
+  task_motor_ids_ = {1, 2, 3, 4, 5, 6};
+  task_csv_path_.clear();
   task_mode_ = "pos_vel";
   task_result_ = "running";
   task_error_.clear();
   arm_path_stop_.store(false);
+  runtime_.heartbeat();
   arm_path_running_.store(true);
-  arm_path_thread_ = std::thread(
-      &WitdService::runArmPath, this, std::move(points),
-      keyframe_period_s, velocity_limit_rad_s);
+  try {
+    arm_path_thread_ = std::thread(
+        &WitdService::runArmPath, this, std::move(points),
+        keyframe_period_s, velocity_limit_rad_s);
+  } catch (const std::exception& error) {
+    arm_path_running_.store(false);
+    arm_path_result_ = "fault";
+    arm_path_error_ = error.what();
+    reapArmPath();
+    throw;
+  }
 }
 
 void WitdService::runArmPath(
@@ -265,24 +294,25 @@ void WitdService::runArmPath(
     const auto update_tick =
         std::chrono::duration_cast<RuntimeCore::Clock::duration>(update_period);
     const double duration_s = (points.size() - 1) * keyframe_period_s;
+    const std::vector<double> velocity_limits(6, velocity_limit_rad_s);
+    std::vector<double> nominal(6), actual(6), actual_velocity(6);
     const auto started = RuntimeCore::Clock::now();
     auto next_cycle = started;
     while (true) {
       const auto now = RuntimeCore::Clock::now();
       if (arm_path_stop_.load()) {
         const auto feedback = runtime_.feedbackSnapshot();
-        final_command.assign(6, 0.0);
+        std::vector<double> measured(6);
         for (std::size_t axis = 0; axis < 6; ++axis) {
           const auto motor_id = static_cast<std::uint8_t>(axis + 1);
           const auto sample = feedback.find(motor_id);
           if (sample == feedback.end()) {
             throw std::runtime_error("arm path stop feedback is incomplete");
           }
-          final_command[axis] = sample->second.motion.position;
-          runtime_.sendPositionVelocity(
-              motor_id, final_command[axis], velocity_limit_rad_s);
+          measured[axis] = sample->second.motion.position;
         }
-        runtime_.heartbeat(now);
+        runtime_.sendArmPositionVelocity(measured, velocity_limits, true);
+        final_command = std::move(measured);
         result = "stopped";
         break;
       }
@@ -297,7 +327,6 @@ void WitdService::runArmPath(
       const auto source_time = source * keyframe_period_s;
       const auto alpha = std::clamp(
           (elapsed_s - source_time) / keyframe_period_s, 0.0, 1.0);
-      std::vector<double> nominal(6, 0.0);
       for (std::size_t axis = 0; axis < 6; ++axis) {
         nominal[axis] = points[source][axis] +
             alpha * (points[source + 1][axis] - points[source][axis]);
@@ -305,8 +334,6 @@ void WitdService::runArmPath(
       if (elapsed_s >= duration_s) nominal = points.back();
 
       const auto feedback = runtime_.feedbackSnapshot();
-      std::vector<double> actual(6, 0.0);
-      std::vector<double> actual_velocity(6, 0.0);
       for (std::size_t axis = 0; axis < 6; ++axis) {
         const auto sample = feedback.find(static_cast<std::uint8_t>(axis + 1));
         if (sample == feedback.end()) {
@@ -315,22 +342,21 @@ void WitdService::runArmPath(
         actual[axis] = sample->second.motion.position;
         actual_velocity[axis] = sample->second.motion.velocity;
       }
-      const std::vector<double> velocity_limits(6, velocity_limit_rad_s);
       auto command = arm_posvel_filter_
           ? arm_posvel_filter_(nominal, velocity_limits, actual, actual_velocity)
           : nominal;
-      if (command.size() != 6) {
-        throw std::runtime_error("native arm path filter axis mismatch");
+      if (command.size() != 6 ||
+          !std::all_of(command.begin(), command.end(),
+                       [](double value) { return std::isfinite(value); })) {
+        throw std::runtime_error("native arm path filter returned invalid output");
       }
       for (std::size_t axis = 0; axis < 6; ++axis) {
         const auto motor_id = static_cast<std::uint8_t>(axis + 1);
         const auto& session = sessions_.at(motor_id);
         command[axis] = std::clamp(
             command[axis], session.software_min, session.software_max);
-        runtime_.sendPositionVelocity(
-            motor_id, command[axis], velocity_limit_rad_s);
       }
-      runtime_.heartbeat(now);
+      runtime_.sendArmPositionVelocity(command, velocity_limits);
       final_command = std::move(command);
       if (elapsed_s >= duration_s) break;
       next_cycle += update_tick;
@@ -349,8 +375,8 @@ void WitdService::runArmPath(
     arm_path_result_ = result;
     arm_path_error_ = error;
     arm_path_final_command_ = std::move(final_command);
+    arm_path_running_.store(false);
   }
-  arm_path_running_.store(false);
 }
 
 void WitdService::startGripperGrasp(
@@ -701,14 +727,86 @@ std::string WitdService::dispatch(
   const auto args = tokens(request);
   if (args.empty()) throw std::invalid_argument("empty RPC request");
   const auto& method = args[0];
+  if (lifecycle_.stop_requested && lifecycle_.stop_requested->load()) {
+    throw std::logic_error("witd is stopping");
+  }
+  if (lifecycle_.read_only && request != "HELLO" && request != "TELEMETRY") {
+    throw std::logic_error("idle monitor only permits HELLO and TELEMETRY");
+  }
+  const bool can_shutdown = lifecycle_.stop_requested &&
+      !lifecycle_.owner_token.empty() && !lifecycle_.read_only;
+  reapArmPath();
+  if (method == "SHUTDOWN_IDLE") {
+    if (!can_shutdown || args.size() != 2 || args[1] != lifecycle_.owner_token) {
+      throw std::logic_error("idle shutdown requires the launching Web instance");
+    }
+    // handle() serializes this check with every command on every connection.
+    // Mark the server stopping before releasing that lock. Already queued
+    // requests must not be able to activate a motor after this response.
+    std::lock_guard<std::mutex> lock(gripper_mutex_);
+    if (task_kind_ != "idle" || gripper_result_ == "running" ||
+        control_owner_ || runtime_.state() != RuntimeState::ready ||
+        !runtime_.activeMotorIds().empty()) {
+      throw std::logic_error("witd is busy or not confirmed disabled");
+    }
+    // READY only records the requested state. A failed hardware disable
+    // must not look like an idle service. Wait for the ordinary 100 ms
+    // HT status poll, without sending a motion packet or extending a lease.
+    const auto requested = RuntimeCore::Clock::now();
+    const auto deadline = requested + std::chrono::milliseconds(300);
+    while (true) {
+      const auto feedback = runtime_.feedbackSnapshot();
+      const bool disabled = std::all_of(
+          sessions_.begin(), sessions_.end(), [&](const auto& entry) {
+            const auto sample = feedback.find(entry.first);
+            return sample != feedback.end() &&
+                   sample->second.received_at >= requested &&
+                   sample->second.motion.status_code == 0;
+          });
+      if (runtime_.state() != RuntimeState::ready) {
+        throw std::logic_error("witd left the ready state during idle shutdown");
+      }
+      if (disabled) break;
+      if (RuntimeCore::Clock::now() >= deadline) {
+        throw std::logic_error("missing fresh disabled feedback for idle shutdown");
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    lifecycle_.stop_requested->store(true);
+    return R"({"ok":true,"state":"stopping"})";
+  }
+  if (task_kind_ == "arm_path" && method != "ARM_PATH" &&
+      method != "HELLO" && method != "SNAPSHOT" && method != "TELEMETRY" &&
+      method != "HARDWARE_INFO" &&
+      !(method == "DEMO" && args.size() == 2 && args[1] == "STATUS")) {
+    // No writer may modify the sessions or controller during interpolation.
+    if (method == "RELEASE" || method == "EXIT" ||
+        (method == "COMMAND" && args.size() >= 3 && args[2] == "disable")) {
+      if (control_owner_ != client_id && method == "EXIT" &&
+          args.size() >= 2 && args[1] == "home") {
+        throw std::logic_error("another client owns the native arm path");
+      }
+      stopArmPath();
+    } else {
+      throw std::logic_error("command conflicts with active arm_path");
+    }
+  }
   if (method == "HELLO") {
     const auto capabilities = runtime_.backendCapabilities();
     std::ostringstream out;
     out << "{\"ok\":true,\"service\":\"witd\",\"protocol\":\"WIT_RPC/1\""
         << ",\"instance_id\":\"" << escapeJson(instance_id_)
+        << "\",\"product\":\"" << escapeJson(witDeploymentProfile().robot_model)
         << "\",\"backend\":\"" << escapeJson(capabilities.backend_name)
         << "\",\"motion_protocol\":\""
-        << escapeJson(capabilities.motion_protocol) << "\"}";
+        << escapeJson(capabilities.motion_protocol)
+        << "\",\"read_only\":" << (lifecycle_.read_only ? "true" : "false");
+    if (lifecycle_.read_only) return out.str() + ",\"features\":[]}";
+    out << ",\"features\":[\"follow_mit_v2\",\"arm_path\"";
+    if (capabilities.broadcast_zero) out << ",\"zero_all\"";
+    if (capabilities.hardware_info) out << ",\"hardware_info\"";
+    if (can_shutdown) out << ",\"shutdown_idle\"";
+    out << "]}";
     return out.str();
   }
   if (method == "SNAPSHOT") return snapshotJson(control_owner_ == client_id);
@@ -734,74 +832,63 @@ std::string WitdService::dispatch(
     return out.str();
   }
   if (method == "ZERO_ALL") {
-    ensureNoDemoTask("all-motor zero");
-    claimControl(client_id);
     if (args.size() != 1) throw std::invalid_argument("ZERO_ALL");
-    if (!runtime_.activeMotorIds().empty()) {
+    ensureNoDemoTask("all-motor zero");
+    if (!runtime_.backendCapabilities().broadcast_zero) {
+      throw std::logic_error("backend does not support broadcast zero");
+    }
+    if (control_owner_ && control_owner_ != client_id) {
+      throw std::logic_error("another client owns the motion-control lease");
+    }
+    if (runtime_.state() != RuntimeState::ready ||
+        !runtime_.activeMotorIds().empty()) {
       throw std::logic_error("all motors must be disabled before setting zero");
     }
-    std::vector<std::uint8_t> ids;
-    for (const auto& joint : witAllJointProfiles()) ids.push_back(joint.motor_id);
-    const auto before = runtime_.probeDisabledRawFeedback(
-        ids, std::chrono::milliseconds(1200));
-    // The old encoder zero may be arbitrarily far from the configured model
-    // range; that is exactly what this maintenance command repairs. Physical
-    // reference confirmation is performed by the Web/API caller, while this
-    // raw probe verifies that all seven drives are disabled and stationary.
-    std::string reset_timeout;
+    // Apply the same speed, drift and readback checks as the HT zero Demo.
+    // The service mutex prevents any interposed enable or move command.
+    const std::vector<std::uint8_t> ids{1, 2, 3, 4, 5, 6, 7};
+    const auto stationary = [&]() {
+      const auto samples = runtime_.probeDisabledFeedback(
+          ids, std::chrono::milliseconds(1200));
+      for (const auto id : ids) {
+        const auto& sample = samples.at(id);
+        if (!std::isfinite(sample.motor_position_rad) ||
+            !std::isfinite(sample.safety_speed_rad_s) ||
+            sample.safety_speed_rad_s > 0.05) {
+          throw std::runtime_error("J" + std::to_string(id) +
+                                   " invalid feedback or still moving");
+        }
+      }
+      return samples;
+    };
+    const auto before = stationary();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto confirmed = stationary();
+    for (const auto id : ids) {
+      if (std::abs(before.at(id).motor_position_rad -
+                   confirmed.at(id).motor_position_rad) > 0.01) {
+        throw std::runtime_error("J" + std::to_string(id) +
+                                 " moved before broadcast zero");
+      }
+    }
+    observed_.clear();
     try {
       runtime_.setAllMotorZeros(ids);
+      auto verified = stationary();
+      for (const auto id : ids) {
+        if (std::abs(verified.at(id).motor_position_rad) > 0.005) {
+          throw std::runtime_error("J" + std::to_string(id) +
+                                   " zero readback outside tolerance");
+        }
+      }
+      observed_ = std::move(verified);
     } catch (const std::exception& error) {
-      std::string message = error.what();
-      std::transform(message.begin(), message.end(), message.begin(),
-          [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-      if (message.find("timeout") == std::string::npos &&
-          message.find("timed out") == std::string::npos) {
-        throw;
-      }
-      // The vendor's broadcast zero routine can report a CAN timeout while
-      // its final reset/recovery packet is in flight, after the drives have
-      // already accepted the zero.  Treat it as indeterminate until the same
-      // disabled-state readback used by the maintenance Demo verifies it.
-      reset_timeout = error.what();
+      throw std::runtime_error(
+          std::string("ZERO_ALL not verified, keep motors disabled and check feedback. ") +
+          error.what());
     }
-
-    std::map<std::uint8_t, RuntimeFeedback> verified;
-    std::string verification_error;
-    for (int attempt = 0; attempt < 4; ++attempt) {
-      if (attempt != 0) std::this_thread::sleep_for(std::chrono::milliseconds(150));
-      try {
-        verified = runtime_.probeDisabledFeedback(
-            ids, std::chrono::milliseconds(1200));
-        verification_error.clear();
-        break;
-      } catch (const std::exception& error) {
-        verification_error = error.what();
-      }
-    }
-    if (verified.size() != ids.size()) {
-      std::ostringstream message;
-      message << "设零后未能恢复七轴反馈";
-      if (!reset_timeout.empty()) message << "；写零阶段: " << reset_timeout;
-      if (!verification_error.empty()) message << "；回读阶段: " << verification_error;
-      throw std::runtime_error(message.str());
-    }
-    constexpr double kZeroReadbackToleranceRad = 0.01;
-    for (const auto motor_id : ids) {
-      const auto found = verified.find(motor_id);
-      if (found == verified.end() ||
-          !std::isfinite(found->second.motor_position_rad) ||
-          std::abs(found->second.motor_position_rad) > kZeroReadbackToleranceRad) {
-        std::ostringstream message;
-        message << 'J' << static_cast<int>(motor_id)
-                << " 设零回读超差，请保持整机失能后重试";
-        throw std::runtime_error(message.str());
-      }
-    }
-    observed_ = std::move(verified);
     for (auto& [id, session] : sessions_) {
-      (void)id;
-      session.target_position = 0.0;
+      session.target_position = observed_.at(id).motion.position;
     }
     control_owner_.reset();
     return snapshotJson(false);
@@ -843,6 +930,7 @@ std::string WitdService::dispatch(
     }
     if (args[1] == "STATUS") {
       if (args.size() != 2) throw std::invalid_argument("ARM_PATH STATUS");
+      if (arm_path_owner_ == client_id) runtime_.heartbeat();
       reapArmPath();
       return "{\"ok\":true,\"path\":" + armPathTaskJson() + "}";
     }
@@ -854,7 +942,8 @@ std::string WitdService::dispatch(
           throw std::logic_error("another client owns the native arm path");
         }
       }
-      stopArmPath("stopped");
+      if (arm_path_owner_ == client_id) runtime_.heartbeat();
+      stopArmPath();
       return "{\"ok\":true,\"path\":" + armPathTaskJson() + "}";
     }
     if (args[1] != "START" || args.size() < 7) {
@@ -863,7 +952,8 @@ std::string WitdService::dispatch(
     const auto period_s = number(args[2]);
     const auto velocity_limit = number(args[3]);
     const auto count = static_cast<std::size_t>(std::stoul(args[4]));
-    if (count < 2 || count > 800 || args.size() != count + 5) {
+    if (count < 2 || count > 800 || args[4] != std::to_string(count) ||
+        args.size() != count + 5) {
       throw std::invalid_argument("ARM_PATH point count does not match payload");
     }
     std::vector<std::vector<double>> points;
@@ -1080,52 +1170,109 @@ std::string WitdService::dispatch(
       auto& session = sessions_.at(motor_id);
       command[index] = std::clamp(
           command[index], session.software_min, session.software_max);
-      runtime_.sendPositionVelocity(
-          motor_id, command[index], velocity_limits[index]);
-      session.target_position = command[index];
+    }
+    runtime_.sendArmPositionVelocity(command, velocity_limits);
+    runtime_.heartbeat();
+    for (std::size_t index = 0; index < 6; ++index) {
+      sessions_.at(static_cast<std::uint8_t>(index + 1)).target_position =
+          command[index];
     }
     return "{\"ok\":true}";
   }
   if (method == "MOVE_ARM_MIT") {
     ensureNoDemoTask("arm motion");
     claimControl(client_id);
-    // Keep all six MIT set-points in one RPC request.  Apart from avoiding
-    // six Web/HTTP round trips, this preserves the currently latched command
-    // until the complete next arm target has been validated.
     if (args.size() != 19) {
       throw std::invalid_argument(
-          "MOVE_ARM_MIT q1 q2 q3 q4 q5 q6 kp1 kp2 kp3 kp4 kp5 kp6 kd1 kd2 kd3 kd4 kd5 kd6");
+          "MOVE_ARM_MIT q1..q6 kp1..kp6 kd1..kd6");
     }
     const auto active = runtime_.activeMotorIds();
-    std::vector<wit::core::JointCommand> commands(6);
+    std::vector<wit::core::JointCommand> commands;
+    std::vector<wit::core::MotionLimits> limits;
+    commands.reserve(6);
+    limits.reserve(6);
     for (std::size_t index = 0; index < 6; ++index) {
       const auto motor_id = static_cast<std::uint8_t>(index + 1);
-      auto& session = sessions_.at(motor_id);
-      if (session.mode != "mit") {
-        throw std::logic_error("arm motor is not prepared for MIT");
+      const auto& session = sessions_.at(motor_id);
+      if (session.mode != "mit" ||
+          std::find(active.begin(), active.end(), motor_id) == active.end()) {
+        throw std::logic_error("arm motor is not active in MIT mode");
       }
-      if (std::find(active.begin(), active.end(), motor_id) == active.end()) {
-        throw std::logic_error("arm motor is not active");
-      }
-      auto& command = commands[index];
+      wit::core::JointCommand command;
       command.motor_id = motor_id;
       command.mode = wit::core::ControlMode::mit;
       command.position = number(args[index + 1]);
-      command.velocity = 0.0;
       command.kp = number(args[index + 7]);
       command.kd = number(args[index + 13]);
-      command.torque_ff = 0.0;
       if (command.position < session.software_min ||
           command.position > session.software_max) {
-        throw std::invalid_argument("MIT arm command exceeds software limits");
+        throw std::invalid_argument("MIT arm target exceeds software limits");
+      }
+      commands.push_back(command);
+      limits.push_back(profile(motor_id).wire_limits);
+    }
+    runtime_.sendMitGroup(commands, limits);
+    for (const auto& command : commands) {
+      sessions_.at(command.motor_id).target_position = command.position;
+    }
+    return "{\"ok\":true}";
+  }
+  if (method == "FOLLOW_MIT") {
+    ensureNoDemoTask("MIT follower motion");
+    claimControl(client_id);
+    // One complete seven-axis frame: q[7], dq[7], kp[7], kd[7]. Gravity
+    // feed-forward for J1..J6 is calculated inside witd from the active model.
+    if (args.size() != 29) {
+      throw std::invalid_argument("FOLLOW_MIT q1..q7 dq1..dq7 kp1..kp7 kd1..kd7");
+    }
+    const auto active = runtime_.activeMotorIds();
+    std::vector<double> arm_position(6, 0.0);
+    std::vector<double> arm_velocity(6, 0.0);
+    std::vector<wit::core::JointCommand> commands;
+    std::vector<wit::core::MotionLimits> limits;
+    commands.reserve(7);
+    limits.reserve(7);
+    for (std::size_t index = 0; index < 7; ++index) {
+      const auto motor_id = static_cast<std::uint8_t>(index + 1);
+      const auto& session = sessions_.at(motor_id);
+      if (session.mode != "mit" ||
+          std::find(active.begin(), active.end(), motor_id) == active.end()) {
+        throw std::logic_error("follower motor is not active in MIT mode");
+      }
+      wit::core::JointCommand command;
+      command.motor_id = motor_id;
+      command.mode = wit::core::ControlMode::mit;
+      command.position = number(args[index + 1]);
+      command.velocity = number(args[index + 8]);
+      command.kp = number(args[index + 15]);
+      command.kd = number(args[index + 22]);
+      if (command.position < session.software_min ||
+          command.position > session.software_max) {
+        throw std::invalid_argument("MIT follower target exceeds software limits");
+      }
+      if (index < 6) {
+        arm_position[index] = command.position;
+        arm_velocity[index] = command.velocity;
+      }
+      commands.push_back(command);
+      limits.push_back(profile(motor_id).wire_limits);
+    }
+    if (arm_mit_feedforward_) {
+      const auto torque = arm_mit_feedforward_(arm_position, arm_velocity);
+      if (torque.size() != 6 ||
+          !std::all_of(torque.begin(), torque.end(), [](double value) {
+            return std::isfinite(value);
+          })) {
+        throw std::logic_error("MIT feed-forward returned invalid output");
+      }
+      for (std::size_t index = 0; index < 6; ++index) {
+        commands[index].torque_ff = torque[index];
       }
     }
-    for (std::size_t index = 0; index < commands.size(); ++index) {
-      const auto motor_id = static_cast<std::uint8_t>(index + 1);
-      runtime_.sendMit(motor_id, commands[index], profile(motor_id).wire_limits);
-      sessions_.at(motor_id).target_position = commands[index].position;
+    runtime_.sendMitGroup(commands, limits);
+    for (const auto& command : commands) {
+      sessions_.at(command.motor_id).target_position = command.position;
     }
-    runtime_.heartbeat();
     return "{\"ok\":true}";
   }
   if (method == "SCAN") {
@@ -1250,6 +1397,9 @@ std::string WitdService::dispatch(
     }
     if (runtime_.state() != RuntimeState::ready) throw std::logic_error("arm hold requires all motors disabled");
     const auto velocity_limit = number(args[1]);
+    if (velocity_limit <= 0.0) {
+      throw std::invalid_argument("HOLD velocity limit must be positive");
+    }
     const auto mode = args.size() == 3 ? args[2] : "pos_vel";
     if (mode != "pos_vel" && mode != "mit") {
       throw std::invalid_argument("HOLD mode must be pos_vel or mit");
@@ -1257,8 +1407,7 @@ std::string WitdService::dispatch(
     const std::vector<std::uint8_t> ids{1, 2, 3, 4, 5, 6, 7};
     if (mode == "pos_vel") {
       for (const auto id : ids) {
-        if (velocity_limit <= 0.0 ||
-            velocity_limit >
+        if (velocity_limit >
                 profile(id).safety_limits.command_velocity_max_rad_s) {
           throw std::invalid_argument(
               "HOLD velocity limit exceeds the product command limit");
@@ -1279,17 +1428,13 @@ std::string WitdService::dispatch(
         command.motor_id = id;
         command.mode = wit::core::ControlMode::mit;
         command.position = position;
-        command.velocity = 0.0;
         command.kp = 2.0;
         command.kd = 1.0;
-        command.torque_ff = 0.0;
         runtime_.sendMit(id, command, profile(id).wire_limits);
       }
     }
     auto order = witArmEnableOrder();
     order.push_back(7);
-    // Only POS_VEL can safely replace a lost command with a measured-position
-    // hold. MIT retains the fail-closed disable-on-loss policy.
     runtime_.activate(
         order, mode == "pos_vel" ? CommandLossPolicy::hold_position
                                  : CommandLossPolicy::disable);
@@ -1321,6 +1466,10 @@ std::string WitdService::dispatch(
       if (session.mode.empty()) throw std::logic_error("prepare a control mode before enable");
       const auto position = observed_.at(id).motion.position;
       const auto velocity_limit = args.size() > 3 ? number(args[3]) : 0.2;
+      if (session.mode == "pos_vel" &&
+          velocity_limit > profile(id).safety_limits.command_velocity_max_rad_s) {
+        throw std::invalid_argument("enable velocity exceeds the product command limit");
+      }
       if (session.mode == "pos_vel") runtime_.sendPositionVelocity(id, position, velocity_limit);
       else if (session.mode == "velocity") runtime_.sendVelocity(id, 0.0);
       else {
@@ -1405,24 +1554,22 @@ std::string WitdService::handle(
 
 void WitdService::clientDisconnected(std::uint64_t client_id) noexcept {
   std::lock_guard<std::mutex> lock(mutex_);
+  bool owns_gripper;
   {
     std::lock_guard<std::mutex> gripper_lock(gripper_mutex_);
-    if (gripper_owner_.has_value() && *gripper_owner_ == client_id) {
-      gripper_stop_.store(true);
-    }
+    owns_gripper = gripper_owner_ == client_id;
   }
-  if (gripper_thread_.joinable()) {
+  // A monitor disconnect must not block the RPC mutex waiting for another
+  // client's grasp. Only its owner may stop and reap the worker here.
+  if (owns_gripper) {
     try {
-      gripper_thread_.join();
-      std::lock_guard<std::mutex> gripper_lock(gripper_mutex_);
-      gripper_owner_.reset();
+      stopGripperGrasp("STOPPED");
     } catch (...) {}
   }
   if (!control_owner_.has_value() || *control_owner_ != client_id) return;
   try {
-    if (task_kind_ == "arm_path") {
-      stopArmPath("client_disconnected");
-    } else if (task_kind_ != "idle") {
+    stopArmPath();
+    if (task_kind_ != "idle") {
       stopDemoTask("client_disconnected");
     } else if (!runtime_.tryProtectiveHold()) {
       runtime_.deactivateAll();

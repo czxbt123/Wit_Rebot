@@ -1,5 +1,7 @@
 # WIT control
 
+从仓库根目录运行 `./Wit_Rebot_setup.sh runtime`，可加 `--check` 仅检查环境。参见[修改记录](CHANGELOG.md)。
+
 此模块保存与具体硬件无关的控制律：重力补偿、关节阻抗、摩擦补偿、末端到点微调和
 关节轨迹过渡。禁止导入串口、厂家 SDK、FastAPI 或 ROS2。
 

@@ -1,6 +1,4 @@
-if(NOT TARGET ruckig::ruckig)
-  find_package(ruckig 0.9 CONFIG REQUIRED)
-endif()
+find_package(ruckig 0.9 CONFIG REQUIRED)
 
 add_library(wit_control
   src/adaptation/payload_estimator.cpp
@@ -23,7 +21,10 @@ target_include_directories(wit_control
     $<INSTALL_INTERFACE:include>
 )
 target_compile_features(wit_control PUBLIC cxx_std_17)
-target_compile_options(wit_control PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(wit_control PRIVATE
+  $<$<CXX_COMPILER_ID:MSVC>:/W4>
+  $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>
+)
 # Ruckig is an implementation detail of jerk_limited.cpp. Keeping the target
 # private prevents /opt/ros headers from leaking into Pinocchio/URDF consumers,
 # which use the cmeel toolchain and must not mix URDF ABI variants.
@@ -64,4 +65,11 @@ if(WIT_BUILD_TESTS)
   )
   target_link_libraries(wit_payload_estimator_test PRIVATE WIT::control)
   add_test(NAME wit_payload_estimator_test COMMAND wit_payload_estimator_test)
+  # Release builds also run the checks and calls inside assert expressions.
+  foreach(target IN ITEMS wit_control_test wit_cartesian_endpoint_trim_test
+          wit_jerk_limited_test wit_cartesian_linear_test wit_payload_estimator_test)
+    target_compile_options(${target} PRIVATE
+      $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
+      $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+  endforeach()
 endif()

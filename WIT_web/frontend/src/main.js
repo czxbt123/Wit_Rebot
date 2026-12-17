@@ -301,7 +301,7 @@ class DigitalTwinApp {
             this.sdkUI?.updateConnection();
 
             // Enable connected mode in joint controls
-            this.jointControlsUI.setConnectedMode(true);
+            this.jointControlsUI.setConnectedMode(true, this.robotConnection.supports('zero_all'));
             this.jointControlsUI.setControlMode(config.control_mode || this.robotConnection.getMode());
 
             // If model loaded, sync joint configuration

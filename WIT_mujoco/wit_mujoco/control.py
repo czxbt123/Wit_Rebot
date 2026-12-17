@@ -184,14 +184,16 @@ class MotorCommandController:
                 and mode == "position_velocity"
                 and motor_id == self.motor_count
                 and self.has_gripper
-                and (previous is None or previous.get("mode") != mode)
+                and (previous is None or not previous["enabled"] or previous["mode"] != mode)
             ):
                 # MJCF stores finger closure; Panthera J7 stores opening with
                 # 2 rad == 40 mm.  Start the simulated drive's internal
                 # position reference at measured feedback, just like J1-J6.
                 assert self._gripper_qpos_id is not None
                 opening_m = 0.04 - float(data.qpos[self._gripper_qpos_id])
-                self._position_reference[-1] = opening_m / 0.02
+                # A soft joint stop can settle just outside the nominal limits.
+                # Bound only the drive reference, leaving raw qpos and feedback intact.
+                self._position_reference[-1] = np.clip(opening_m / 0.02, 0.0, 2.0)
 
     def apply(self, data: mujoco.MjData, *, set_gripper_position) -> None:
         if self.model.nu:

@@ -68,8 +68,9 @@ struct HighTorqueMotorClient::Impl
   explicit Impl(std::string config_path)
       : robot(openRobot(config_path))
   {
-    for (auto* item : robot->Motors)
+    for (std::size_t index = 0; index < robot->Motors.size(); ++index)
     {
+      auto* item = robot->Motors[index];
       if (item == nullptr)
       {
         continue;
@@ -85,26 +86,12 @@ struct HighTorqueMotorClient::Impl
         throw std::runtime_error(
             "HighTorque SDK config contains a duplicate motor id");
       }
+      motor_indices.emplace(motor_id, static_cast<int>(index));
     }
     if (motors.empty())
     {
       throw std::runtime_error(
           "HighTorque SDK config did not create any motors");
-    }
-
-    // The official SDK stores an all-zero version until the asynchronous
-    // reply has arrived.  A busy USB serial link can miss the constructor's
-    // first query, which previously leaked the placeholder as "v0.0.0" to
-    // WITD and the Web UI.  Retry once while the adapter is still disabled.
-    const auto version_missing = std::any_of(
-        motors.begin(), motors.end(), [](const auto& entry) {
-          const auto* version = entry.second == nullptr
-              ? nullptr : entry.second->get_version();
-          return version == nullptr || version->major == 0;
-        });
-    if (version_missing)
-    {
-      robot->check_motor_connection_version();
     }
   }
 
@@ -118,6 +105,18 @@ struct HighTorqueMotorClient::Impl
           std::to_string(static_cast<int>(motor_id)));
     }
     return *found->second;
+  }
+
+  int requireMotorIndex(std::uint8_t motor_id) const
+  {
+    const auto found = motor_indices.find(motor_id);
+    if (found == motor_indices.end())
+    {
+      throw std::out_of_range(
+          "HighTorque SDK config has no motor index for J" +
+          std::to_string(static_cast<int>(motor_id)));
+    }
+    return found->second;
   }
 
   canport& requireCanPort(motor& item) const
@@ -216,6 +215,7 @@ struct HighTorqueMotorClient::Impl
 
   std::unique_ptr<hightorque_robot::robot> robot;
   std::map<std::uint8_t, motor*> motors;
+  std::map<std::uint8_t, int> motor_indices;
   std::map<std::uint8_t, MotionLimits> limits;
   std::map<std::uint8_t, PendingCommand> latest_commands;
   std::map<std::uint8_t, std::pair<int, double>> last_feedback_token;
@@ -253,6 +253,8 @@ MotorBackendCapabilities HighTorqueMotorClient::capabilities() const
       true,
       true,
       false,
+      true,
+      true,
       true};
 }
 
@@ -264,9 +266,10 @@ HighTorqueMotorClient::hardwareVersionInfo() const
     return std::nullopt;
   }
   HardwareVersionInfo info;
-  // This adapter is built against the pinned Panthera-HT SDK 4.6.0. Motor
-  // firmware values are the live versions cached by that SDK at startup.
-  info.sdk_version = "4.6.0";
+#ifdef WIT_HT_SDK_VERSION
+  info.sdk_version = WIT_HT_SDK_VERSION;
+#endif
+  // Motor versions are cached by the SDK at startup.
   for (const auto& [motor_id, item] : impl_->motors)
   {
     if (item == nullptr)
@@ -335,7 +338,8 @@ void HighTorqueMotorClient::setZero(std::uint8_t motor_id)
   impl_->robot->set_reset();
   if (port.set_reset_zero(item.get_motor_id()) != 0)
   {
-    throw std::runtime_error("HighTorque motor zero command was not acknowledged");
+    throw std::runtime_error(
+        "HighTorque motor zero was not acknowledged");
   }
   impl_->last_feedback_token.erase(motor_id);
 }
@@ -356,8 +360,8 @@ void HighTorqueMotorClient::setAllZeros(
         "HighTorque all-motor zero requires every configured motor exactly once");
   }
 
-  // The official SDK performs the broadcast reset, zero, persist and recovery
-  // sequence.  Restrict this operation to the complete configured motor set.
+  // Use the SDK's broadcast workflow: reset the CAN-port state, zero every
+  // motor, persist the settings, reset once more, and wait for recovery.
   impl_->robot->set_reset_zero();
   for (const auto motor_id : motor_ids)
   {

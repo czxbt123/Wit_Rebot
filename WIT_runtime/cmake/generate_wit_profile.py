@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from pathlib import Path
 from typing import Any
@@ -84,6 +85,8 @@ def generate(
         raise ValueError("gripper_mapping endpoints must be distinct and inside J7 limits")
 
     calibration_joints = calibration.get("joints")
+    if not isinstance(robot.get("robot_model"), str) or not robot["robot_model"].strip():
+        raise ValueError("robot_model must be a non-empty string")
     if calibration.get("profile") != robot.get("robot_model"):
         raise ValueError("calibration profile does not match robot_model")
     if not isinstance(calibration_joints, dict) or set(calibration_joints) != set(by_name):
@@ -149,7 +152,7 @@ def generate(
             raise ValueError(f"calibration direction for {name} must be -1 or 1")
         zero_offset = float(joint_calibration["zero_offset_rad"])
         command_velocity_max = float(joint["velocity_max"])
-        if command_velocity_max <= 0.0:
+        if not math.isfinite(command_velocity_max) or command_velocity_max <= 0.0:
             raise ValueError(f"{name}.velocity_max must be positive")
         if command_velocity_max > float(limits["velocity_abs_max"]):
             raise ValueError(
@@ -359,6 +362,46 @@ def generate(
         ))
     ):
         raise ValueError("POS_VEL streamed velocity feedforward is invalid")
+    adaptive_timing = posvel.get("adaptive_trajectory_timing", {})
+    if not isinstance(adaptive_timing, dict):
+        raise ValueError("POS_VEL adaptive_trajectory_timing must be a mapping")
+    adaptive_timing_enabled = bool(adaptive_timing.get("enabled", False))
+    adaptive_full_speed_error = float(
+        adaptive_timing.get("full_speed_error_rad", 0.006)
+    )
+    adaptive_minimum_speed_error = float(
+        adaptive_timing.get("minimum_speed_error_rad", 0.020)
+    )
+    adaptive_minimum_scale = float(
+        adaptive_timing.get("minimum_scale", 0.30)
+    )
+    adaptive_scale_slew = float(
+        adaptive_timing.get("scale_slew_per_s", 1.5)
+    )
+    adaptive_start_fraction = float(
+        adaptive_timing.get("start_fraction", 0.65)
+    )
+    adaptive_maximum_window = float(
+        adaptive_timing.get("maximum_window_rad", 0.20)
+    )
+    if (
+        not math.isfinite(adaptive_full_speed_error)
+        or not math.isfinite(adaptive_minimum_speed_error)
+        or not math.isfinite(adaptive_minimum_scale)
+        or not math.isfinite(adaptive_scale_slew)
+        or adaptive_full_speed_error < 0.0
+        or adaptive_minimum_speed_error <= adaptive_full_speed_error
+        or adaptive_minimum_speed_error > 0.10
+        or adaptive_minimum_scale <= 0.0
+        or adaptive_minimum_scale > 1.0
+        or adaptive_scale_slew <= 0.0
+        or adaptive_scale_slew > 10.0
+        or adaptive_start_fraction < 0.0
+        or adaptive_start_fraction >= 1.0
+        or adaptive_maximum_window <= 0.0
+        or adaptive_maximum_window > 1.0
+    ):
+        raise ValueError("POS_VEL adaptive trajectory timing is invalid")
     quantized_endpoint = posvel.get("quantized_endpoint_selection", {})
     if not isinstance(quantized_endpoint, dict):
         raise ValueError("POS_VEL quantized_endpoint_selection must be a mapping")
@@ -549,6 +592,13 @@ const PosVelCompensationProfile& witPosVelCompensationProfile() {{
       {cpp_vector(streamed_negative_lead)},
       {cpp_vector(streamed_velocity_offset)},
       {number(streamed_velocity_filter)},
+      {str(adaptive_timing_enabled).lower()},
+      {number(adaptive_full_speed_error)},
+      {number(adaptive_minimum_speed_error)},
+      {number(adaptive_minimum_scale)},
+      {number(adaptive_scale_slew)},
+      {number(adaptive_start_fraction)},
+      {number(adaptive_maximum_window)},
       {str(quantized_endpoint_enabled).lower()},
       {cpp_vector(posvel_feedback_quantum)},
       {quantized_search_radius},
@@ -566,7 +616,8 @@ const PosVelCompensationProfile& witPosVelCompensationProfile() {{
 
 WitDeploymentProfile witDeploymentProfile() {{
   return {{"{transport_type}", "{vendor_config}", "{device}", {baud}, {number(control_rate)},
-           {number(commissioning_rate)}, {feedback_timeout_ms}, "{log_root}"}};
+           {number(commissioning_rate)}, {feedback_timeout_ms}, "{log_root}",
+           {json.dumps(robot["robot_model"])}}};
 }}
 
 }}  // namespace wit::runtime

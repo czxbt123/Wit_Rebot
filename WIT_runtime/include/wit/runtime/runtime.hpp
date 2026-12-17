@@ -44,8 +44,8 @@ struct JointSafetyLimit {
   double driver_temperature_limit_c{70.0};
   double motor_temperature_limit_c{60.0};
   double position_tolerance_rad{0.02};
-  // Maximum commanded joint speed for normal operation.  This is separate
-  // from hard_speed_rad_s, which is an emergency feedback fault threshold.
+  // Product speed ceiling for RPC commands. This is separate from
+  // hard_speed_rad_s, which is an emergency feedback fault threshold.
   double command_velocity_max_rad_s{
       std::numeric_limits<double>::infinity()};
 };
@@ -107,12 +107,6 @@ class RuntimeCore final {
   std::map<std::uint8_t, RuntimeFeedback> probeDisabledFeedback(
       const std::vector<std::uint8_t>& motor_ids,
       std::chrono::milliseconds timeout = std::chrono::milliseconds(250));
-  // Maintenance-only probe used before writing a new hardware zero. It keeps
-  // the drives disabled and returns raw encoder coordinates even when the old
-  // zero cannot map into the configured joint range.
-  std::map<std::uint8_t, RuntimeFeedback> probeDisabledRawFeedback(
-      const std::vector<std::uint8_t>& motor_ids,
-      std::chrono::milliseconds timeout = std::chrono::milliseconds(250));
   std::map<std::uint8_t, RuntimeFeedback> prepareGravityControl(
       std::chrono::milliseconds timeout = std::chrono::milliseconds(250),
       const std::vector<std::uint8_t>& auxiliary_motor_ids = {});
@@ -131,11 +125,23 @@ class RuntimeCore final {
   void sendMit(std::uint8_t motor_id,
                const wit::core::JointCommand& command,
                const wit::core::MotionLimits& limits);
+  // Validate and latch a complete MIT group under one Runtime lock. No
+  // control cycle can observe a mixture of the previous and next frame.
+  void sendMitGroup(
+      const std::vector<wit::core::JointCommand>& commands,
+      const std::vector<wit::core::MotionLimits>& limits);
   void sendPositionVelocity(std::uint8_t motor_id,
                             double position,
                             double velocity_limit);
   void sendPositionVelocity(std::uint8_t motor_id, double position,
                             double velocity_limit, std::optional<double> torque_limit_nm);
+  // J1..J6 must all be active. Latch one complete Web/ROS POS_VEL sample
+  // under the same lock as the control loop, with J7 unchanged. The RPC
+  // owner supplies a separate heartbeat, never the interpolation worker.
+  void sendArmPositionVelocity(
+      const std::vector<double>& positions,
+      const std::vector<double>& velocity_limits,
+      bool measured_hold = false);
   void sendVelocity(std::uint8_t motor_id, double velocity);
   void clearMotorError(std::uint8_t motor_id);
   void setMotorZero(std::uint8_t motor_id);
@@ -164,13 +170,14 @@ class RuntimeCore final {
   };
 
   void runControlCycle(Clock::time_point now) noexcept;
-  void drainFeedbackLocked(Clock::time_point now,
-                           bool allow_unmapped_position = false);
+  void drainFeedbackLocked(Clock::time_point now);
   void consumeFeedbackLocked(
-      const wit::core::MotionFeedback& feedback, Clock::time_point now,
-      bool allow_unmapped_position = false);
+      const wit::core::MotionFeedback& feedback, Clock::time_point now);
   void validateFeedbackLocked(Clock::time_point now);
   void updateGravityControlLocked(Clock::time_point now);
+  LatchedCommand preparePositionVelocityLocked(
+      std::uint8_t motor_id, double position, double velocity_limit,
+      std::optional<double> torque_limit_nm, bool measured_hold) const;
   void validateCommandLocked(
       const wit::core::JointCommand& command,
       const wit::core::MotionLimits& limits) const;
@@ -179,8 +186,7 @@ class RuntimeCore final {
   void dispatchLatchedLocked(std::uint8_t motor_id);
   std::map<std::uint8_t, RuntimeFeedback> probeDisabledFeedbackLocked(
       const std::vector<std::uint8_t>& motor_ids,
-      std::chrono::milliseconds timeout,
-      bool allow_unmapped_position = false);
+      std::chrono::milliseconds timeout);
   double unwrapPositionLocked(std::uint8_t motor_id, double raw_position) const;
   void tickLocked(Clock::time_point now) noexcept;
   bool tryHoldPositionLocked(Clock::time_point now) noexcept;

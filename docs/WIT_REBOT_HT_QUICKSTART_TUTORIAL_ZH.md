@@ -1,6 +1,6 @@
 # Wit_Rebot_HT 快速入门与教程编写基线
 
-> 适用版本：教程准备编写版本（2026-12-07）
+> 适用版本：含根目录统一安装脚本的完整发行包
 > 推荐系统：Ubuntu 22.04、ROS 2 Humble
 > 默认产品：`WIT_REBOT_HT_V1`
 
@@ -29,36 +29,32 @@ MoveIt / Demo / Web / Vision
 
 ## 2. 获取代码和环境检查
 
-```bash
-git clone --recurse-submodules https://github.com/czxbt123/Wit_Rebot.git
-cd WIT_rebot
-
-python WIT_ros2/run.py doctor
-```
-
-`doctor` 会检查活动配置、项目 Python、ROS 2、已构建工作区、`witd`、三个仿真
-后端和常用端口。只检查某个后端可使用：
+按[获取完整源码](WIT_REBOT_HT_GETTING_STARTED_ZH.md#4-获取代码)进入项目根目录。
+只用上位机时按该文档安装 Web，无需安装 ROS 2。要用 ROS 2 和 MoveIt 时执行以下命令。
 
 ```bash
-python WIT_ros2/run.py doctor --target gazebo
-python WIT_ros2/run.py doctor --target isaac
+./Wit_Rebot_setup.sh ros2
+./Wit_Rebot_setup.sh --check ros2
+python3 WIT_ros2/run.py doctor --target ros2
 ```
 
-Ubuntu 22.04 已安装 ROS 2 Humble 时，可安装 ROS 2/Gazebo 依赖：
+如果还要联调仿真，可用下表任意一行替换第一条安装命令。系统会合并重复依赖。
+Isaac Sim 需要额外的驱动和许可，详见 [Isaac Sim 说明](../WIT_isaac_sim/docs/RUN_ZH.md)。
 
-```bash
-bash tools/install_ros2_gazebo_ubuntu22.sh
-```
+| 联调对象 | 安装命令 | 对应检查 |
+|---|---|---|
+| MuJoCo | `./Wit_Rebot_setup.sh ros2 mujoco` | `python3 WIT_ros2/run.py doctor --target mujoco` |
+| Gazebo | `./Wit_Rebot_setup.sh gazebo` | `python3 WIT_ros2/run.py doctor --target gazebo` |
+| Isaac Sim | `./Wit_Rebot_setup.sh ros2 isaac` | `python3 WIT_ros2/run.py doctor --target isaac` |
 
-Isaac Sim 体积较大、许可和驱动要求独立，按照
-`WIT_isaac_sim/docs/RUN_ZH.md` 安装，不由上述脚本自动下载。
+默认的 `doctor` 会核对所有后端。按需安装时使用 `--target`，便于区分缺失的可选模块。
 
 ## 3. 构建和校验
 
 ```bash
-python WIT_ros2/run.py validate
-python WIT_ros2/run.py build
-python WIT_ros2/run.py test
+python3 WIT_ros2/run.py validate
+python3 WIT_ros2/run.py build
+python3 WIT_ros2/run.py test
 ```
 
 底层 C++ 的构建方法见 `docs/BUILD_CPP_ZH.md`。ROS 2 命令会在子进程中自动加载
@@ -69,14 +65,15 @@ Humble、公共工作区、仿真工作区和 HT 产品工作区。
 三个后端向上层提供相同的 ROS 2 控制接口：
 
 ```bash
-python WIT_ros2/run.py mujoco
-python WIT_ros2/run.py gazebo
-python WIT_ros2/run.py isaac
+python3 WIT_ros2/run.py mujoco
+python3 WIT_ros2/run.py gazebo
+python3 WIT_ros2/run.py isaac
 ```
 
 服务器测试可添加 `--headless`。启动后可在另一终端检查：
 
 ```bash
+source /opt/ros/humble/setup.bash
 ros2 topic echo /joint_states --once
 ros2 topic echo /diagnostics --once
 ros2 action list
@@ -109,14 +106,14 @@ ros2 action list
 ## 6. MoveIt 和 Demo
 
 ```bash
-python WIT_ros2/run.py moveit
+python3 WIT_ros2/run.py moveit
 ```
 
 在另一个终端查看和运行已登记 Demo：
 
 ```bash
-python WIT_ros2/run.py demo --list
-python WIT_ros2/run.py demo 10_Wit_rebot_cartesian_sine
+python3 WIT_ros2/run.py demo --list
+python3 WIT_ros2/run.py demo 10_Wit_rebot_cartesian_sine
 ```
 
 HT 抓取、标定和绘图示例位于
@@ -133,16 +130,16 @@ MoveIt 当前没有启用 3D OctoMap 传感器插件，规划碰撞检查基于�
 先做只读状态检查：
 
 ```bash
-python WIT_ros2/run.py monitor
+python3 WIT_ros2/run.py monitor
 ```
 
 常用实机入口：
 
 ```bash
-python WIT_ros2/run.py gravity damped
-python WIT_ros2/run.py posvel
-python WIT_ros2/run.py mit
-python WIT_ros2/run.py runtime
+python3 WIT_ros2/run.py gravity damped
+python3 WIT_ros2/run.py posvel
+python3 WIT_ros2/run.py mit
+python3 WIT_ros2/run.py runtime
 ```
 
 同一产品一次只允许一个前台控制任务。出现“已有启动实例”或端口占用时，应正常
@@ -166,7 +163,7 @@ python WIT_ros2/run.py runtime
 
 | 现象 | 处理 |
 |---|---|
-| `ModuleNotFoundError: mujoco` | 使用 `python WIT_ros2/run.py mujoco`；不要从 base Python 直接运行模块 |
+| `ModuleNotFoundError: mujoco` | 先安装 `./Wit_Rebot_setup.sh ros2 mujoco`，再运行 `python3 WIT_ros2/run.py mujoco` |
 | 缺少 ROS 包 | 运行安装脚本，再执行 `doctor` 和 `build` |
 | Orbbec SDK 子模块缺失 | 运行 `git submodule update --init --recursive` |
 | 8765/9765/9766/9767 被占用 | 正常关闭旧进程，重新运行 `doctor` |
@@ -179,9 +176,9 @@ python WIT_ros2/run.py runtime
 发布教程或打标签前至少执行：
 
 ```bash
-python WIT_ros2/run.py doctor
-python WIT_ros2/run.py validate
-python WIT_ros2/run.py test
+python3 WIT_ros2/run.py doctor
+python3 WIT_ros2/run.py validate
+python3 WIT_ros2/run.py test
 git diff --check
 ```
 

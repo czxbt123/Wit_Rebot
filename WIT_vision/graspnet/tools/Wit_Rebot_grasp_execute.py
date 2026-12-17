@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack, contextmanager
-from datetime import datetime
 import hashlib
+import io
 import json
 import math
 import os
@@ -20,11 +20,9 @@ from pathlib import Path
 import re
 import sys
 import time
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
-from urllib.request import Request, urlopen
 
 import numpy as np
+import pexpect
 import pinocchio as pin
 import yaml
 
@@ -32,10 +30,10 @@ import yaml
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT / "WIT_vision"))
-sys.path.insert(0, str(PROJECT_ROOT / "WIT_core"))
+sys.path.insert(0, str(PROJECT_ROOT / "WIT_pinocchio"))
 from WIT_commissioning.common.witd_launcher import active_controller, active_payload  # noqa: E402
-from WIT_commissioning.common.kinematics_session import KinematicsSession  # noqa: E402
 from wit_vision.grasping.collision import CollisionSweep  # noqa: E402
+from wit_vision.runtime import require_standalone_grasp  # noqa: E402
 
 CONFIG = PROJECT_ROOT / "WIT_vision/graspnet/config/graspnet.yaml"
 CONSOLE = PROJECT_ROOT / "WIT_commissioning/demos/02_Wit_rebot_kinematics.py"
@@ -189,12 +187,48 @@ def _linear_command(transform: np.ndarray) -> str:
     return "movel " + " ".join(f"{value:.12f}" for value in values)
 
 
-def _set_phase(console, label: str) -> None:
-    console.set_phase(label)
+def _set_phase(console: pexpect.spawn, label: str) -> None:
+    console.sendline(f"phase {label}")
+    console.expect("WIT> ", timeout=10)
+    if f"Phase set: {label}" not in console.before:
+        raise RuntimeError(f"witd did not accept phase {label}; rebuild the active deployment")
 
 
-def _send_reviewed(console, command: str, label: str, *, phase: str | None = None) -> str:
-    return console.execute_command(command, label, phase or label.replace(" ", "_"))
+def _send_reviewed(console: pexpect.spawn, command: str, label: str, *, phase: str | None = None) -> str:
+    _set_phase(console, phase or label.replace(" ", "_"))
+    console.sendline(command)
+    match = console.expect(
+        [
+            r"Execute this target\? \[y/N\] ",
+            r"Execute this gripper target\? \[y/N\] ",
+            r"Target rejected:",
+            r"Gripper target rejected:",
+            r"WIT> ",
+            pexpect.EOF,
+        ],
+        timeout=150,
+    )
+    preview = console.before
+    print(preview, end="" if preview.endswith("\n") else "\n", flush=True)
+    if match == 4:
+        # Current kinematics consoles execute an already validated arm target
+        # directly and return to the prompt.  Older builds used a second
+        # y/N confirmation; retain both protocols because J7 still uses that
+        # explicit confirmation today.
+        lowered = preview.lower()
+        if "fault:" in lowered or "target rejected:" in lowered:
+            raise RuntimeError(f"{label}: real motion failed")
+        return preview
+    if match not in (0, 1):
+        raise RuntimeError(f"{label}: console rejected the preview")
+    console.sendline("y")
+    console.expect("WIT> ", timeout=120)
+    output = console.before
+    print(output, end="" if output.endswith("\n") else "\n", flush=True)
+    lowered = output.lower()
+    if "fault:" in lowered or "target rejected:" in lowered:
+        raise RuntimeError(f"{label}: real motion failed")
+    return output
 
 
 def _minimum_contact_travel(
@@ -220,9 +254,37 @@ def _minimum_contact_travel(
     return max(0.0, travel - lead), source
 
 
-def _close_until_contact(console, grip: str, minimum_travel_rad: float) -> str:
+def _close_until_contact(
+    console: pexpect.spawn, grip: str, minimum_travel_rad: float
+) -> str:
     """Close J7 toward its configured limit and require confirmed contact."""
-    return console.close_until_contact(grip, minimum_travel_rad)
+    _set_phase(console, "gripper")
+    console.sendline(f"grasp {grip} {minimum_travel_rad:.12f}")
+    match = console.expect(
+        [
+            r"Execute this gripper grasp\? \[y/N\] ",
+            r"Gripper grasp rejected:",
+            r"WIT> ",
+            pexpect.EOF,
+        ],
+        timeout=45,
+    )
+    preview = console.before
+    print(preview, end="" if preview.endswith("\n") else "\n", flush=True)
+    if match != 0:
+        raise RuntimeError("gripper contact-close preview was rejected")
+    console.sendline("y")
+    console.expect("WIT> ", timeout=30)
+    output = console.before
+    print(output, end="" if output.endswith("\n") else "\n", flush=True)
+    result = re.search(r"J7 grasp result: ([A-Z_]+)", output)
+    if result is None:
+        raise RuntimeError("gripper contact-close returned no result")
+    if result.group(1) != "HELD":
+        if result.group(1) == "EMPTY":
+            raise RuntimeError("J7 已闭合到空夹位置，未夹住物体，已取消抬升")
+        raise RuntimeError(f"夹爪未确认接触，J7 状态为 {result.group(1)}")
+    return output
 
 
 def _arm_acceptance(
@@ -272,10 +334,33 @@ def _arm_acceptance(
         )
 
 
-def _read_console_joints(console) -> np.ndarray:
+def _read_console_joints(console: pexpect.spawn) -> np.ndarray:
     """Read the six measured joints without changing the active hold."""
 
-    return np.asarray(console.read_joints(), dtype=np.float64)
+    console.sendline("state")
+    console.expect("WIT> ", timeout=15)
+    output = console.before
+    matches = re.findall(
+        r"J([1-6]):\s*([-+0-9.eE]+)\s*->",
+        output,
+    )
+    by_index = {int(index): float(value) for index, value in matches}
+    if set(by_index) == set(range(1, 7)):
+        return np.asarray(
+            [by_index[index] for index in range(1, 7)], dtype=np.float64
+        )
+
+    # Current compact consoles print one measured row in degrees instead of
+    # the older per-joint ``J1: q -> target`` rows.
+    degree_rows = re.findall(
+        r"当前 J1.*?\[°\]:\s*([^\r\n]+)",
+        output,
+    )
+    if degree_rows:
+        values = [float(value) for value in degree_rows[-1].split()]
+        if len(values) == 6 and np.all(np.isfinite(values)):
+            return np.deg2rad(np.asarray(values, dtype=np.float64))
+    raise RuntimeError("console state did not contain six measured joints")
 
 
 def _fk_transform(
@@ -314,7 +399,7 @@ def _measured_accuracy(
 
 
 def _send_arm(
-    console,
+    console: pexpect.spawn,
     joints: np.ndarray,
     label: str,
     *,
@@ -356,11 +441,7 @@ def _send_arm(
             if cartesian_linear and attempt == 0
             else _joint_command(command_joints, motion_limits)
         )
-        output = (
-            console.move_arm(command_joints, motion_limits, phase, label)
-            if hasattr(console, "move_arm")
-            else _send_reviewed(console, command, label, phase=phase)
-        )
+        output = _send_reviewed(console, command, label, phase=phase)
         actual_joints = _read_console_joints(console)
         start_joints = actual_joints.copy()
         joint_error, position_mm, orientation, position_error_vector_mm = _measured_accuracy(
@@ -460,11 +541,22 @@ def _last_reported_xyz(output: str, label: str) -> np.ndarray:
     return np.asarray(matches[-1], dtype=np.float64)
 
 
-def _safe_stop(console) -> None:
-    console.abort()
+def _safe_stop(console: pexpect.spawn) -> None:
+    if not console.isalive():
+        return
+    console.sendline("q")
+    try:
+        console.expect(pexpect.EOF, timeout=60)
+    except (pexpect.EOF, pexpect.TIMEOUT):
+        if console.isalive():
+            console.sendcontrol("c")
+            try:
+                console.expect(pexpect.EOF, timeout=30)
+            except (pexpect.EOF, pexpect.TIMEOUT):
+                pass
 
 
-def _hold_ready_then_safe_home(console) -> None:
+def _hold_ready_then_safe_home(console: pexpect.spawn) -> None:
     """Keep torque at the airborne ready pose until safe-home is requested."""
 
     print(
@@ -474,189 +566,7 @@ def _hold_ready_then_safe_home(console) -> None:
         flush=True,
     )
     input()
-    # Motion Studio owns the POS_VEL controller lifecycle. Its context exits
-    # through /api/demos/banana/finish after this function returns; aborting it
-    # here would incorrectly turn a successful cycle into a controlled hold.
-    if isinstance(console, MotionStudioGraspConsole):
-        return
     _safe_stop(console)
-
-
-class MotionStudioGraspConsole:
-    """Console-shaped adapter backed by the current Motion Studio ROS lease."""
-
-    def __init__(self, session_id: str, endpoint: str, directory: Path):
-        parsed = urlsplit(endpoint if "://" in endpoint else f"http://{endpoint}")
-        if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost"}:
-            raise RuntimeError("Motion Studio Demo 端点只允许本机 HTTP loopback")
-        self.endpoint = f"http://{parsed.hostname}:{parsed.port or 8088}"
-        self.session_id = session_id
-        self.directory = directory.resolve()
-        self.active = False
-        self.completed = False
-
-    def _log_control(self, event: str, **fields) -> None:
-        self.directory.mkdir(parents=True, exist_ok=True)
-        record = {
-            "time": datetime.now().astimezone().isoformat(timespec="milliseconds"),
-            "event": event,
-            **fields,
-        }
-        with (self.directory / "control.log").open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
-
-    def _request(self, path: str, payload: dict | None = None, method: str = "POST") -> dict:
-        self._log_control("request", method=method, path=path, payload=payload)
-        body = None if payload is None else json.dumps(payload).encode("utf-8")
-        request = Request(
-            self.endpoint + path,
-            data=body,
-            method=method,
-            headers={"Content-Type": "application/json"},
-        )
-        try:
-            with urlopen(request, timeout=160.0) as response:
-                result = json.load(response)
-        except HTTPError as exc:
-            raw = exc.read().decode("utf-8", errors="replace")
-            try:
-                detail = json.loads(raw).get("detail")
-            except Exception:  # noqa: BLE001
-                detail = None
-            self._log_control(
-                "response_error", method=method, path=path,
-                status=exc.code, detail=detail or raw,
-            )
-            if isinstance(detail, dict):
-                message = str(detail.get("error") or f"Motion Studio 返回 HTTP {exc.code}")
-            else:
-                message = str(detail or f"Motion Studio 返回 HTTP {exc.code}")
-            raise RuntimeError(message) from exc
-        except (URLError, TimeoutError) as exc:
-            self._log_control("transport_error", method=method, path=path, error=str(exc))
-            raise RuntimeError(f"Motion Studio Demo 请求失败: {exc}") from exc
-        if not isinstance(result, dict):
-            self._log_control("invalid_response", method=method, path=path)
-            raise RuntimeError("Motion Studio 返回了无效响应")
-        self._log_control("response", method=method, path=path, result=result)
-        return result
-
-    def start(self) -> None:
-        result = self._request("/api/demos/banana/start", {
-            "session_id": self.session_id,
-            "directory": str(self.directory),
-            "safety_confirmed": True,
-        })
-        task = result.get("task", {})
-        if task.get("kind") != "banana" or not task.get("active"):
-            raise RuntimeError(task.get("error") or "Motion Studio 未授予 14 号 Demo 控制租约")
-        self.active = True
-
-    def set_phase(self, label: str) -> None:
-        if not self.active:
-            raise RuntimeError("14 号 Demo ROS 控制租约已失效")
-        self._request("/api/demos/banana/stage", {
-            "session_id": self.session_id, "stage": label,
-        })
-
-    def read_joints(self) -> list[float]:
-        result = self._request(
-            f"/api/demos/status?session_id={quote(self.session_id, safe='')}",
-            method="GET",
-        )
-        values = result.get("measured_positions")
-        if not isinstance(values, list) or len(values) != 6:
-            raise RuntimeError("Motion Studio 没有完整的 joint1～joint6 实测反馈")
-        return [float(value) for value in values]
-
-    @staticmethod
-    def _velocity_scaling(motion_limits) -> float:
-        if not motion_limits:
-            return 0.2
-        # runtime_ros2_control's active xacro clamps the real arm to 0.5 rad/s.
-        return max(0.01, min(1.0, float(motion_limits[0]) / 0.5))
-
-    def move_arm(self, joints, motion_limits, phase: str, label: str) -> str:
-        self.set_phase(phase)
-        self._request("/api/demos/banana/move", {
-            "session_id": self.session_id,
-            "positions": [float(value) for value in joints],
-            "velocity_scaling": self._velocity_scaling(motion_limits),
-            "gripper_position": None,
-        })
-        return f"Motion Studio ROS POS_VEL completed: {label}\n"
-
-    def execute_command(self, command: str, label: str, phase: str) -> str:
-        self.set_phase(phase)
-        parts = command.split()
-        if len(parts) == 2 and parts[0] == "g":
-            motor_position = float(parts[1])
-            if not 0.0 <= motor_position <= 2.0:
-                raise ValueError("J7 目标超出 [0, 2] rad")
-            self._request("/api/demos/banana/move", {
-                "session_id": self.session_id,
-                "positions": None,
-                "gripper_position": motor_position * 0.02,
-                # J7 is physically capped at 1 rad/s = 0.02 m/s.  Use the
-                # reviewed 0.6 rad/s pre-open rate.
-                "velocity_scaling": 0.60,
-            })
-            return f"Motion Studio ROS gripper completed: {label}\n"
-        raise RuntimeError(f"Motion Studio Demo 不支持控制台命令: {command}")
-
-    def close_until_contact(self, grip: str, minimum_travel_rad: float) -> str:
-        self.set_phase("gripper")
-        result = self._request("/api/demos/banana/grasp", {
-            "session_id": self.session_id,
-            "grip": grip,
-            "minimum_travel_rad": float(minimum_travel_rad),
-        })
-        state = result.get("grasp_result", "UNKNOWN")
-        if state != "HELD":
-            raise RuntimeError(f"J7 未确认接触，状态为 {state}")
-        return (
-            f"J7 grasp result: {state} position="
-            f"{result.get('gripper_motor_position_rad')} rad torque="
-            f"{result.get('gripper_torque_nm')} Nm\n"
-        )
-
-    def mark_completed(self) -> None:
-        self.completed = True
-
-    def finish(self, safe_home: bool) -> None:
-        if not self.active:
-            return
-        try:
-            self._request("/api/demos/banana/finish", {
-                "session_id": self.session_id,
-                "safe_home": bool(safe_home),
-            })
-        finally:
-            self.active = False
-
-    def abort(self) -> None:
-        self.finish(False)
-
-    def isalive(self) -> bool:
-        return self.active
-
-
-@contextmanager
-def motion_studio_grasp_session(session_id: str, endpoint: str, directory: Path):
-    console = MotionStudioGraspConsole(session_id, endpoint, directory)
-    console.start()
-    try:
-        yield console
-    except BaseException as original:
-        try:
-            console.finish(False)
-        except Exception as cleanup_error:  # noqa: BLE001
-            console._log_control("cleanup_error", error=str(cleanup_error))
-            if hasattr(original, "add_note"):
-                original.add_note(f"Demo 清理同时失败: {cleanup_error}")
-        raise
-    else:
-        console.finish(console.completed)
 
 
 def arguments() -> argparse.Namespace:
@@ -730,63 +640,68 @@ def grasp_payload(override, *, dry_run):
 
 @contextmanager
 def grasp_console(control_mode, payload_path, *, timing=None, simulator=None):
-    """Keep one SDK-owned hardware session for the reviewed grasp sequence."""
-    with KinematicsSession(
-        PROJECT_ROOT, control_mode, payload=payload_path, timing=timing,
-        simulator=simulator, safety_confirmed=True,
-    ) as console:
-        if console.startup_output:
-            print(console.startup_output, end="" if console.startup_output.endswith("\n") else "\n")
+    """Keep one hardware owner for the complete reviewed grasp sequence."""
+    require_standalone_grasp()
+    console_arguments = [str(CONSOLE), "--mode", control_mode]
+    if payload_path is not None:
+        console_arguments.extend(["--payload", str(payload_path)])
+    environment = os.environ.copy()
+    if timing is not None:
+        environment["WIT_KINEMATICS_MOVE_DURATION_S"] = str(timing["minimum_move_s"])
+        environment["WIT_KINEMATICS_SETTLE_S"] = str(timing.get("settle_s", 1.0))
+        environment["WIT_KINEMATICS_SETTLE_TIMEOUT_S"] = str(timing["settle_timeout_s"])
+    if simulator is not None:
+        environment["WIT_SIMULATOR_ENDPOINT"] = str(simulator)
+    console = pexpect.spawn(
+        sys.executable,
+        console_arguments,
+        cwd=str(PROJECT_ROOT),
+        env=environment,
+        encoding="utf-8",
+        timeout=60,
+    )
+    startup_transcript = io.StringIO()
+    console.logfile_read = startup_transcript
+    try:
+        try:
+            startup_match = console.expect(
+                [
+                    r"确认已托住机械臂.*按回车启动.*> ",
+                    r"WIT> ",
+                ],
+                timeout=60,
+            )
+            if startup_match == 0:
+                # Reaching this branch is possible only after this explicitly
+                # armed real-execution tool has passed its offline gates.  Submit
+                # the commissioning console's additional Panthera startup guard,
+                # then wait for the actual hardware command prompt.
+                console.sendline("")
+                console.expect("WIT> ", timeout=60)
+        except (pexpect.EOF, pexpect.TIMEOUT) as error:
+            startup = startup_transcript.getvalue()
+            if ("Motor connection disconnected" in startup or
+                    "motion feedback probe timed out" in startup):
+                reason = (
+                    "Panthera-HT 电机总线未就绪：CAN板已连接，但 J1-J7 "
+                    "没有反馈。请检查电机母线电源、急停和 CAN 接线后重试。"
+                )
+            else:
+                reason = "运动学控制台未能进入 WIT 命令状态。"
+            diagnostic = "\n".join(startup.splitlines()[-25:])
+            raise RuntimeError(
+                reason + (f"\n底层启动日志末尾：\n{diagnostic}" if diagnostic else "")
+            ) from error
+        startup = startup_transcript.getvalue()
+        console.logfile_read = None
+        print(startup, end="" if startup.endswith("\n") else "\n", flush=True)
+        # ``--mode`` selects the controller before witd starts.  Reaching the
+        # command prompt proves startup completed; quiet builds intentionally
+        # omit the old mode banner.
         print(f"{control_mode.upper()} runtime ready", flush=True)
         yield console
-
-
-@contextmanager
-def grasp_control_session(
-    control_mode,
-    payload_path,
-    *,
-    directory: Path,
-    timing=None,
-    simulator=None,
-):
-    """Select the browser-owned ROS path or the standalone hardware console.
-
-    A Motion Studio terminal receives ``WTZN_ROS_SESSION_ID`` from the Web
-    backend. Once that marker exists, failures must be reported instead of
-    silently falling back to a second witd/direct serial owner.
-    """
-
-    session_id = os.environ.get("WTZN_ROS_SESSION_ID", "").strip()
-    if session_id:
-        if simulator is not None:
-            raise RuntimeError("Motion Studio ROS 会话不能同时使用独立模拟器")
-        if control_mode != "posvel":
-            raise RuntimeError(
-                "Motion Studio 网页终端当前只支持复用 ROS POS_VEL；"
-                "请使用 --control-mode posvel"
-            )
-        endpoint = os.environ.get(
-            "WTZN_WEB_ENDPOINT", "http://127.0.0.1:8088"
-        ).strip()
-        if not endpoint:
-            raise RuntimeError("网页终端缺少 WTZN_WEB_ENDPOINT")
-        print(
-            "Motion Studio ROS session detected; reusing the existing "
-            "POS_VEL controller and resident witd.",
-            flush=True,
-        )
-        with motion_studio_grasp_session(session_id, endpoint, directory) as console:
-            yield console
-        return
-
-    with grasp_console(
-        control_mode,
-        payload_path,
-        timing=timing,
-        simulator=simulator,
-    ) as console:
-        yield console
+    finally:
+        _safe_stop(console)
 
 
 def _moveit_routes(paths, waypoint, collision, tcp_frame):
@@ -879,8 +794,26 @@ def _moveit_routes(paths, waypoint, collision, tcp_frame):
     return routes
 
 
+def _initial_clearance(collision, start, waypoint, simulator):
+    """Review the simulator's folded-home departure before opening the gripper."""
+    if simulator is None:
+        collision.check([start, waypoint["pregrasp"]])
+        return 0.0
+    # Standalone simulation goes via the observation pose. Apply the camera
+    # demo's first-sample escape only at folded home, never to later samples.
+    tolerance = 0.0005 if np.max(np.abs(start)) < 0.01 else 0.0
+    collision.check([start, waypoint["observation"]], initial_penetration_tolerance_m=tolerance)
+    return tolerance
+
+
 def run_plan(args: argparse.Namespace, console=None, *, moveit_paths=None, progress=None) -> int:
-    if not args.dry_run and not args.confirm_unchanged_scene:
+    require_standalone_grasp()
+    simulator = getattr(args, "simulator", None)
+    if simulator is not None:
+        from WIT_tasks.backends import PORTS
+        if console is not None or simulator not in {f"{n}@127.0.0.1:{p}" for n, p in PORTS.items()}:
+            raise ValueError("simulator requires its own local transport")
+    elif not args.dry_run and not args.confirm_unchanged_scene:
         raise ValueError("real execution requires --confirm-unchanged-scene")
     plan_path = args.plan.expanduser().resolve()
     document, waypoint = _load_plan(plan_path)
@@ -1046,7 +979,7 @@ def run_plan(args: argparse.Namespace, console=None, *, moveit_paths=None, progr
             _, timing_profile = active_controller(control_mode)
             timing = timing_profile["grasp_motion"]["timing"]
             console = stack.enter_context(
-                grasp_console(control_mode, payload_path, timing=timing)
+                grasp_console(control_mode, payload_path, timing=timing, simulator=simulator)
             )
         start_joints = _read_console_joints(console)
         if using_camera_hold and np.max(np.abs(start_joints - waypoint["observation"])) > 0.002:
@@ -1055,7 +988,7 @@ def run_plan(args: argparse.Namespace, console=None, *, moveit_paths=None, progr
                 "将从当前实测姿态检查并前往预抓点。",
                 flush=True,
             )
-        collision.check([start_joints, waypoint["pregrasp"]])
+        sim_escape = _initial_clearance(collision, start_joints, waypoint, simulator)
         _send_reviewed(console, f"g {preopen_motor:.12f}", "preopen gripper")
         # Observation and pregrasp are clearance waypoints, not contact
         # waypoints.  Keep the strict joint/orientation gates, but allow a
@@ -1084,6 +1017,9 @@ def run_plan(args: argparse.Namespace, console=None, *, moveit_paths=None, progr
                 start_joints=observation_feedback,
                 model=kinematic_model,
                 tcp_frame=tcp_frame,
+                initial_penetration_tolerance_m=(
+                    sim_escape if np.max(np.abs(observation_feedback)) < 0.01 else 0.0
+                ),
                 motion_limits=motion_limits["free"],
                 position_limit_mm=5.0,
                 joint_limit_rad=0.012,
@@ -1133,6 +1069,12 @@ def run_plan(args: argparse.Namespace, console=None, *, moveit_paths=None, progr
             tcp_frame=tcp_frame,
             motion_limits=motion_limits["contact"],
             cartesian_linear=linear_contact_path,
+            # Directional contact gates below are authoritative at the support
+            # surface.  Allow the combined norm to reach 5 mm so a safe
+            # 4 mm upward residual plus a small lateral residual is not
+            # rejected twice; downward and lateral errors remain bounded by
+            # their independent limits.
+            position_limit_mm=5.0,
             # The contact pose is governed primarily by the measured TCP,
             # support-normal and lateral gates below.  Panthera's loaded J2/J4
             # feedback can retain about 0.013 rad error while the TCP is still
@@ -1194,20 +1136,33 @@ def run_plan(args: argparse.Namespace, console=None, *, moveit_paths=None, progr
             flush=True,
         )
         if place_in_destination:
-            follow(
-                console,
-                waypoint["place_transport"],
-                "place transport",
-                collision=collision,
-                start_joints=_read_console_joints(console),
-                model=kinematic_model,
-                tcp_frame=tcp_frame,
-                motion_limits=motion_limits["free"],
-                position_limit_mm=15.0,
-                joint_limit_rad=0.025,
-                orientation_limit_rad=0.030,
-                trim_position_threshold_mm=4.0,
-            )
+            # The placement planner may retain ``place_transport`` as an
+            # explicit semantic waypoint even when it is exactly the reviewed
+            # lift pose.  Sending that no-op as another point-to-point command
+            # starts a fresh settle/trim cycle and can make loaded J2/J3 move a
+            # few millimetres while the arm appears stationary.
+            if np.max(
+                np.abs(waypoint["place_transport"] - waypoint["lift"])
+            ) > 1.0e-6:
+                follow(
+                    console,
+                    waypoint["place_transport"],
+                    "place transport",
+                    collision=collision,
+                    start_joints=_read_console_joints(console),
+                    model=kinematic_model,
+                    tcp_frame=tcp_frame,
+                    motion_limits=motion_limits["free"],
+                    position_limit_mm=15.0,
+                    joint_limit_rad=0.025,
+                    orientation_limit_rad=0.030,
+                    trim_position_threshold_mm=4.0,
+                )
+            else:
+                print(
+                    "place transport 与 lift 为同一姿态，已跳过重复停稳命令。",
+                    flush=True,
+                )
             follow(
                 console,
                 waypoint["place_approach"],
@@ -1280,8 +1235,6 @@ def run_plan(args: argparse.Namespace, console=None, *, moveit_paths=None, progr
                     flush=True,
                 )
                 _hold_ready_then_safe_home(console)
-            if isinstance(console, MotionStudioGraspConsole):
-                console.mark_completed()
             completed = True
             print(
                 "REAL PLACE TEST COMPLETED; banana released in destination "
@@ -1484,8 +1437,6 @@ def run_plan(args: argparse.Namespace, console=None, *, moveit_paths=None, progr
                 flush=True,
             )
             _hold_ready_then_safe_home(console)
-        if isinstance(console, MotionStudioGraspConsole):
-            console.mark_completed()
         completed = True
         if finish_at_observation:
             print("REAL GRASP TEST COMPLETED; safe-home and disable completed.")
@@ -1511,8 +1462,8 @@ def run_plan(args: argparse.Namespace, console=None, *, moveit_paths=None, progr
                 )
         stack.close()
         if not completed:
-            if isinstance(console, MotionStudioGraspConsole):
-                print("Real grasp sequence stopped; controlled hold requested.")
+            if simulator is not None:
+                print(f"Simulation stopped ({simulator}).")
             else:
                 print("Real grasp sequence stopped; safe-home/disable requested.")
 
@@ -1529,6 +1480,7 @@ if __name__ == "__main__":
         RuntimeError,
         ValueError,
         json.JSONDecodeError,
+        pexpect.ExceptionPexpect,
     ) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         raise SystemExit(1)

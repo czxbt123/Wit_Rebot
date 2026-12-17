@@ -40,7 +40,7 @@ class _RpcHandler(socketserver.StreamRequestHandler):
             command = line.decode().strip()
             self.server.commands.append(command)
             if command == "HELLO":
-                response = {"ok": True, "service": "witd", "protocol": "WIT_RPC/1"}
+                response = {"ok": True, "service": "witd", "protocol": "WIT_RPC/1", "product": "WIT_REBOT_HT_V1", **self.server.capabilities}
             elif command == "SNAPSHOT" and self.server.transient_snapshot_failures > 0:
                 self.server.transient_snapshot_failures -= 1
                 response = {"ok": False, "error": "can timed out from timeout object"}
@@ -48,6 +48,8 @@ class _RpcHandler(socketserver.StreamRequestHandler):
                 self.server.delayed_snapshot_failures -= 1
                 time.sleep(self.server.snapshot_delay_s)
                 response = {"ok": True, "state": "ready", "fault": "", "motors": [_motor()]}
+            elif command.startswith("EXIT home"):
+                response = {"ok": True, "state": "ready", "completed": True, "accepted": True, "motors": [_motor()]}
             elif command == "ZERO_ALL":
                 time.sleep(self.server.zero_delay_s)
                 response = {"ok": True, "state": "ready", "fault": "", "motors": [_motor()]}
@@ -89,6 +91,7 @@ class _RpcHandler(socketserver.StreamRequestHandler):
 def _server():
     server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _RpcHandler)
     server.commands = []
+    server.capabilities = {"backend": "high_torque", "features": ["arm_path", "hardware_info", "zero_all"]}
     server.connection_count = 0
     server.transient_snapshot_failures = 0
     server.delayed_snapshot_failures = 0
@@ -302,3 +305,56 @@ def test_client_validates_exit_policy_before_rpc():
         assert "home" in str(exc)
     else:
         raise AssertionError("unknown exit policy must be rejected")
+
+
+def test_legacy_runtime_is_not_sent_unsupported_commands():
+    import pytest
+    server, thread = _server()
+    controller = WitdClientController()
+    try:
+        endpoint = "127.0.0.1:%d" % server.server_address[1]
+        for hello in (
+            {"backend": "dm"}, {"backend": "high_torque", "read_only": True},
+            {"backend": "mujoco", "motion_protocol": "wit_simulator_motor_bridge", "product": "DM_REBOT_V1"},
+            {"backend": "high_torque", "product": None},
+        ):
+            server.capabilities = hello
+            with pytest.raises(RuntimeError):
+                controller.connect(channel=endpoint)
+            assert not controller.connected
+        server.capabilities = {"backend": "high_torque"}
+        controller.connect(channel=endpoint)
+        for method in ("ZERO_ALL", "ARM_PATH", "HARDWARE_INFO"):
+            with pytest.raises(RuntimeError, match=method):
+                controller.rpc(method)
+            assert method not in server.commands
+    finally:
+        controller.disconnect()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=1)
+
+
+def test_home_checks_completion_before_reporting_success(monkeypatch):
+    import pytest
+    client = WitdClientController()
+    response = {"ok": True, "completed": True, "accepted": True, "state": "ready", "motors": []}
+
+    def request(command, timeout):
+        assert command == "EXIT home 0.2" and timeout > 10
+        return response
+
+    monkeypatch.setattr(client, "_rpc_with_timeout", request)
+    for key, value in (("completed", False), ("accepted", False), ("state", "protective_hold")):
+        original = response[key]
+        response[key] = value
+        with pytest.raises(RuntimeError, match="回零未通过"):
+            client.safe_exit("home", 0.2)
+        response[key] = original
+
+
+def test_invalid_endpoint_never_defaults_to_real_arm():
+    import pytest
+    for invalid in ("", "can0", "127.0.0.1", "127.0.0.1:0", "localhost:65536"):
+        with pytest.raises(ValueError):
+            WitdClientController._endpoint(invalid)

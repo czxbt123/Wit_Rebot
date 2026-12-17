@@ -12,27 +12,7 @@ import sys
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-def ensure_project_python() -> None:
-    """Reuse the environment created by the Ubuntu setup on fresh machines."""
-    try:
-        import yaml  # noqa: F401
-        return
-    except ModuleNotFoundError:
-        pass
-    candidate = PROJECT_ROOT / "WIT_web/.venv/bin/python"
-    if candidate.is_file() and Path(sys.executable).resolve() != candidate.resolve():
-        os.execv(candidate, [str(candidate), str(Path(__file__).resolve()), *sys.argv[1:]])
-    raise RuntimeError(
-        "当前 Python 缺少 PyYAML；请先运行 WIT_web/Wit_Rebot_setup_ubuntu.sh"
-    )
-
-
 def main() -> int:
-    try:
-        ensure_project_python()
-    except RuntimeError as error:
-        print(f"设零 Demo 启动失败：{error}", file=sys.stderr)
-        return 1
     parser = argparse.ArgumentParser(description="设置 Wit_Rebot_HT 单轴或七轴电机零位")
     parser.add_argument(
         "--joint",
@@ -99,6 +79,10 @@ def main() -> int:
             print("请在整机失能并固定到机械零位参考姿态后操作。", flush=True)
         os.chdir(PROJECT_ROOT)
         os.execve(executable, command, witd_environment(executable))
+    except ModuleNotFoundError as error:
+        if error.name != "yaml":
+            raise
+        print("请先运行 conda activate wit-rebot。", file=sys.stderr)
     except (OSError, RuntimeError, KeyError, TypeError, ValueError) as error:
         print(f"设零 Demo 启动失败：{error}", file=sys.stderr)
     return 1

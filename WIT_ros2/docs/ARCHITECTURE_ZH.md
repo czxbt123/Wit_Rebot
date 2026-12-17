@@ -13,7 +13,7 @@ WIT_ros2/
 ├── wit_ros2/
 │   ├── registry.py          # 发现 package.xml 并校验登记关系
 │   └── cli.py               # list/validate/build/test/run
-├── workspaces/common/       # 公共描述、Pinocchio-MoveIt和真机runtime薄适配
+├── workspaces/common/       # 公共描述、Humble 兼容和真机 runtime 适配
 ├── workspaces/Wit_Rebot_HT/
 ├── workspaces/Wit_Rebot_DM/
 └── tests/                   # 目录边界、CLI、注册和硬件边界测试
@@ -29,7 +29,6 @@ Gazebo 的 ROS 包源码位于顶层 `WIT_gazebo/ros2_ws`，由本管理器登�
 |---|---|---|
 | `common` | `wit_description_ros` | 安装顶层 `WIT_description` 的规范 URDF/Mesh |
 | `common` | `wit_moveit_humble_compat` | 只隔离 Humble `move_group` 的已知退出析构缺陷 |
-| `common` | `wit_pinocchio_moveit_plugin` | 把 MoveIt 接口适配到唯一的 `WIT_pinocchio` FK/IK实现 |
 | `common` | `wit_runtime_ros2_control` | 通过本机 `WIT_RPC/1` 连接唯一硬件所有者 `witd` |
 | Wit_Rebot_HT | `wit_rebot_ht_interfaces` | 消息和服务定义 |
 | Wit_Rebot_HT | `wit_rebot_ht_moveit_config` | URDF/SRDF、控制器、MoveIt、RViz 和 launch |
@@ -41,9 +40,11 @@ Gazebo 的 ROS 包源码位于顶层 `WIT_gazebo/ros2_ws`，由本管理器登�
 `wit_rebot_ht_moveit_commander` 安装 HT 的笛卡尔正弦、画爱心和画文字程序。
 通用调试入口读取活动产品配置，DM 和 HT 共用。完整清单见 [ROS2 应用 Demo](EXAMPLES_ZH.md)。
 
-ROS2 Demo 完成验收后，可以把面向用户的选择、启动和报告入口统一放入
-`WIT_commissioning`；但 MoveIt 节点、ROS 消息、插件和 launch 仍保留在 `WIT_ros2`，
-commissioning 只调用这些入口，不能复制第二套规划或控制实现。
+HT 绘图由 `WIT_tasks/drawing` 生成二维笔画、画布方向和轨迹时间倍率，并统计轮廓误差。
+`WIT_commissioning` 解析绘图配置和模式，HT commander 构建 MoveIt 客户端，负责规划、预演、执行和订阅关节反馈。
+默认预演只发布标记和规划轨迹。执行前绑定控制组件，确认后再次核对。
+`--sim` 接受 Mock 或 `WitRebotHTSimulationSystem`，`--real` 使用 `WitRebotHTRuntimeSystem`。
+影子模式沿用实机身份。HT 公共桥接在连接或重连时通过 `HELLO` 核对运行端，禁止把纯仿真请求交给实机。
 
 ## 4. 四个入口
 
@@ -81,29 +82,34 @@ RViz/示例 → MoveIt → 轨迹控制器
 
 ROS2 插件只导出位置命令以及位置/速度/可选力矩状态；它不会绕过 `witd` 直接控制硬件。
 插件只把 J1～J6 轨迹作为原子整臂命令交给 runtime；POS_VEL 重力前馈、连续误差修正和
-目标切换过渡继续由 `WIT_control/WIT_runtime` 的产品配置执行。插件断开或停用时发送
-`EXIT home`，由 runtime 完成受控回零后再失能；ROS2 不自行生成另一套回零控制器。
+目标切换过渡继续由 `WIT_control/WIT_runtime` 的产品配置执行。
+
+HT 的运动控制权由 `RuntimeSystem` 通过同一条 RPC 连接获取并持有。Demo 12、13 把 `home`
+作为 MoveIt 计划的最后一段，确认回零反馈后依次停用 `arm_controller` 和硬件组件。
+插件的 `on_deactivate` 发送 `EXIT disable`，会直接失能。关闭连接、终止进程均不请求回零。
+控制连接意外断开时，`witd` 尝试进入保护持位，条件不满足时可能失能。
+绘图中断时保留原会话，新 Demo 会拒绝接管已激活的组件。详见[中断处理](EXAMPLES_ZH.md#ht-drawing-recovery)。
 
 MoveIt 2 是通用运动规划层，属于 `WIT_ros2`，不能放入相机驱动目录。`WIT_vision` 可以把
 感知结果转换为目标位姿并调用 MoveIt 2，但相机、YOLO、GraspNet 都不能持有 MoveIt 配置、
 控制参数或真实电机设备。
 
-MoveIt的FK/IK不保存第二份数学实现。`wit_pinocchio_moveit_plugin`只转换MoveIt消息、种子和
-有效性回调，最终调用顶层`WIT_pinocchio`；所以ROS2和commissioning共用同一URDF、TCP、
-奇异位形阻尼与关节限位处理。
+HT 与 DM 的 MoveIt 配置包都依赖 `moveit_kinematics`。各自的 `config/kinematics.yaml`
+为 `arm` 组指定官方 `kdl_kinematics_plugin/KDLKinematicsPlugin`，求解完整位姿。
+原有 `wit_pinocchio_moveit_plugin` 源码保留，`COLCON_IGNORE` 将其排除在默认构建之外。
 
 ### 4.3 Commissioning 与 MoveIt 的当前边界
 
-二者不是两套运动学。模型层已经统一，保留下来的差异属于调用方式和上层规划职责：
+两条路径共用产品模型和 TCP 定义，求解器、初值和约束可能不同。对比时应同时核对末端位姿和关节路径。
 
 | 对比项 | `02_Wit_rebot_kinematics.py` | ROS2 / MoveIt |
 |---|---|---|
 | 定位 | 调试、标定、人工控制 | 应用规划和机器人系统集成 |
-| FK/IK | 顶层 `WIT_pinocchio` | 同一 `WIT_pinocchio`，经薄 MoveIt 插件调用 |
+| FK/IK | 顶层 `WIT_pinocchio` | MoveIt 机器人模型与官方 KDL 插件 |
 | 模型末端 | `tcp_link` | `tcp_link` |
 | 目标输入 | 终端交互输入任意关节或TCP目标 | RViz可设任意目标；当前应用Demo保留预设任务 |
 | MoveJ | runtime 的 Ruckig及产品控制参数 | MoveIt关节规划后交给同一runtime |
-| MoveL | 连续Pinocchio IK的TCP直线路径 | `computeCartesianPath`或Pilz LIN，IK仍为同一插件 |
+| MoveL | 连续 Pinocchio IK 的 TCP 直线路径 | `computeCartesianPath` 等接口调用 KDL 求逆解 |
 | Jog | commissioning内交互执行 | 暂不复制；需要时由上层接MoveIt Servo |
 | POS_VEL | 直接启动现有`witd`任务 | `ros2_control -> WIT_RPC -> witd`，使用同一profile |
 | MIT | 直接启动现有`witd`任务 | ROS launch复用同一commissioning任务，不在MoveIt重写MIT |
@@ -124,7 +130,7 @@ MoveIt / ROS2 Demo -> wit_runtime_ros2_control -> WIT_RPC -> witd
 ```
 
 Gazebo 内部的 controller manager、机器人描述和关节状态都放在
-`/gazebo_backend` 命名空间；公共 `/joint_states` 只由连接 `witd` 的 RuntimeSystem 发布。
+`/gazebo_backend` 命名空间。HT runtime 的 `/joint_states` 由只读节点 `witd_joint_state_publisher` 发布。
 因此切换真实硬件、MuJoCo、Gazebo 或 Isaac 时，上层 MoveIt 和 Demo 不需要改变控制接口。
 
 三种物理后端都由只读 `simulator_state_publisher` 建立第二条遥测连接，统一发布
@@ -142,8 +148,7 @@ Gazebo 内部的 controller manager、机器人描述和关节状态都放在
 - 重力、摩擦和阻抗控制任务必须由 `WIT_control/WIT_runtime` 提供，不能作为 MoveIt Demo
   在 ROS2 中重复实现。ROS2 后续只负责选择 runtime 控制任务和显示状态。
 - Humble 2.5.x 的 `move_group` 在 `rclcpp` 关闭后析构 CallbackGroup 时可能段错误；
-  `wit_moveit_humble_compat` 只让规划进程跳过这个已知的退出坏路径。控制器、MockSystem 和
-  真机 runtime 仍按各自正常的 deactivate/shutdown 或安全回零流程退出。
+  `wit_moveit_humble_compat` 只处理规划进程的退出问题，不改变控制器或实机的退出行为。
 
 ## 6. 资产边界
 
