@@ -1,5 +1,23 @@
 # WIT reBot 修改记录
 
+## 2026-12-18 · Miniforge 下载中断后续传
+
+新机运行 `./Wit_Rebot_setup.sh web` 时，连接在 91% 中断并返回 curl 56。
+原来 curl 默认重试未覆盖这个错误，进程退出时临时目录随即删除。现在将安装包按版本保存到
+`~/.cache/wit_rebot/`，下载失败时最多自动重试 3 次，每次从当前文件长度续传。
+重新执行同一命令也能续传。服务器不支持续传或拼接后校验失败时重新下载，SHA256 不匹配
+绝不运行。下载与安装加锁，安装成功后移除安装包。
+
+在仓库根目录执行 `miniforge3/envs/wit-rebot/bin/python -m pytest -q WIT_runtime/tests/python/test_active_setup.py`。
+本地 HTTP 测试在 116727739 字节处模拟连接重置，curl 56 后收到 206，补齐文件并通过校验。
+另测重试耗尽后启动新进程，从 GitHub 续传同一位置并安装成功，得到 Conda 26.9.4。
+
+在 Ubuntu 22.04 的干净工作树和隔离 HOME 下从零安装 runtime 和 Web，未复用原项目环境或构建。
+本机无法使用 sudo，测试时仅替换 apt 步骤，核对已有系统包并将下载的 libserialport 包解到
+临时目录，使用本机已有的 Ruckig。安装、Pinocchio 和可视化共 47 项 Python 测试及 11 项
+C++ 测试通过。`./Wit_Rebot_setup.sh --check web` 通过，启动后首页和 `/api/status`
+均返回 HTTP 200。未验证全新系统的 apt 安装，未连接实机。
+
 ## 2026-12-18 · 新机安装 Miniforge 时校验文件返回 404
 
 在尚无项目内 Conda 的 Ubuntu 22.04 x86_64 机器上运行 `./Wit_Rebot_setup.sh web`，

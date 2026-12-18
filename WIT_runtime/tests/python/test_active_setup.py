@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_miniforge_bootstrap_checks_before_install(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup, "CACHE", tmp_path / "cache")
     monkeypatch.setattr(setup, "FORGE", tmp_path / "miniforge3")
     monkeypatch.setattr(setup, "CONDA", setup.FORGE / "bin/conda")
     installer = b"mock installer"
@@ -35,6 +36,7 @@ def test_miniforge_bootstrap_checks_before_install(tmp_path, monkeypatch):
             args[-1].write_bytes(payload)
         else:
             assert command == "bash"
+            assert args[0].suffix == ".sh"
             assert args[1:] == ("-b", "-p", setup.FORGE)
             assert args[0].read_bytes() == installer
             setup.CONDA.parent.mkdir(parents=True)
@@ -48,6 +50,59 @@ def test_miniforge_bootstrap_checks_before_install(tmp_path, monkeypatch):
     runner.bootstrap()
     runner.bootstrap()
     assert calls == ["curl", "curl", "bash"]
+    assert not list(setup.CACHE.glob("*.sh"))
+
+
+def test_miniforge_resumes_after_retries_and_restart(tmp_path, monkeypatch):
+    target = tmp_path / "installer.sh"
+    original = b"123456789"
+    monkeypatch.setattr(setup, "MINIFORGE_BYTES", len(original))
+    monkeypatch.setattr(setup, "MINIFORGE_SHA256", hashlib.sha256(original).hexdigest())
+    monkeypatch.setattr(setup.time, "sleep", lambda seconds: None)
+    offsets = []
+
+    def transfer(*args):
+        assert args[args.index("-C") + 1] == "-"
+        assert args[-1] == target
+        offset = target.stat().st_size if target.exists() else 0
+        offsets.append(offset)
+        with target.open("ab") as stream:
+            if offset < 4:
+                stream.write(original[offset:offset + 1])
+                raise subprocess.CalledProcessError(56, args)
+            stream.write(original[offset:])
+
+    monkeypatch.setattr(setup.Setup, "run", transfer)
+    with pytest.raises(ValueError, match="curl 56.*续传"):
+        setup.Setup().download_miniforge("url", target)
+    assert offsets == [0, 1, 2, 3]
+    assert target.read_bytes() == original[:4]
+    setup.Setup().download_miniforge("url", target)
+    assert target.read_bytes() == original
+    setup.Setup().download_miniforge("url", target)
+    assert offsets == [0, 1, 2, 3, 4]
+
+
+@pytest.mark.parametrize("unsupported", [True, False])
+def test_miniforge_restarts_if_resume_is_unusable(tmp_path, monkeypatch, unsupported):
+    target = tmp_path / "installer.sh"
+    target.write_bytes(b"bad prefix")
+    monkeypatch.setattr(setup.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(setup, "MINIFORGE_SHA256", hashlib.sha256(b"good").hexdigest())
+    runner = setup.Setup()
+    attempts = []
+
+    def transfer(*args):
+        attempts.append(target.exists())
+        if target.exists() and unsupported:
+            raise subprocess.CalledProcessError(33, args)
+        with target.open("ab") as stream:
+            stream.write(b"good")
+
+    monkeypatch.setattr(runner, "run", transfer)
+    runner.download_miniforge("url", target)
+    assert attempts == [True, False]
+    assert target.read_bytes() == b"good"
 
 
 def test_setup_is_selective_and_deduplicated():

@@ -8,12 +8,13 @@ import re
 import shlex
 import subprocess
 import sys
-import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 # The unversioned installer alias has no matching .sha256 asset.
 # Update these together using the versioned Linux x86_64 release checksum.
 MINIFORGE_VERSION = "26.9.4-2"
+MINIFORGE_BYTES = 128272241
 MINIFORGE_SHA256 = "bbaf16b3897da24c4be50315934ba74848f617b4495982841d6a0a60e0edbbdf"
 FORGE = ROOT / "miniforge3"
 CONDA = FORGE / "bin/conda"
@@ -119,17 +120,57 @@ class Setup:
             if actual.strip() != revision:
                 raise ValueError(f"{path} 已存在且版本不匹配，需 {revision}，保留现有目录")
 
+    def download_miniforge(self, url, installer):
+        # Start a new curl process per attempt so -C - sees the latest file length.
+        for attempt in range(4):
+            offset = installer.stat().st_size if not self.dry and installer.is_file() else 0
+            if offset >= MINIFORGE_BYTES:
+                if sha256(installer) == MINIFORGE_SHA256:
+                    return
+                installer.unlink()
+                offset = 0
+            if offset:
+                print(f"续传 Miniforge，已下载 {offset / 2**20:.1f} MiB", flush=True)
+            try:
+                self.run("curl", "-fL", "--connect-timeout", "30", "--speed-limit", "1",
+                         "--speed-time", "60", "-C", "-", url, "-o", installer)
+            except subprocess.CalledProcessError as exc:
+                if offset and exc.returncode == 33:  # server ignored Range
+                    installer.unlink(missing_ok=True)
+                elif exc.returncode not in (5, 6, 7, 16, 18, 22, 28, 35, 52, 55, 56, 92):
+                    raise
+                if attempt == 3:
+                    raise ValueError(f"Miniforge 下载失败 (curl {exc.returncode})，"
+                                     "请检查网络后重新执行原安装命令，已有下载进度可续传") from exc
+                print(f"Miniforge 下载中断 (curl {exc.returncode})，将自动重试", flush=True)
+            else:
+                if self.dry or sha256(installer) == MINIFORGE_SHA256:
+                    return
+                installer.unlink()
+                if not offset or attempt == 3:
+                    raise ValueError(f"Miniforge {MINIFORGE_VERSION} SHA256 校验失败，未执行安装包")
+                print("Miniforge 续传文件校验失败，将重新下载", flush=True)
+            time.sleep(2 ** attempt)
+
     def bootstrap(self):
         if CONDA.is_file():
             return
-        url = (f"https://github.com/conda-forge/miniforge/releases/download/{MINIFORGE_VERSION}/"
-               f"Miniforge3-{MINIFORGE_VERSION}-Linux-x86_64.sh")
-        with tempfile.TemporaryDirectory() as temp:
-            installer = Path(temp) / "miniforge.sh"
-            self.run("curl", "-fL", "--retry", "3", url, "-o", installer)
-            if not self.dry and sha256(installer) != MINIFORGE_SHA256:
-                raise ValueError(f"Miniforge {MINIFORGE_VERSION} SHA256 校验失败，未执行安装包")
+        name = f"Miniforge3-{MINIFORGE_VERSION}-Linux-x86_64.sh"
+        url = f"https://github.com/conda-forge/miniforge/releases/download/{MINIFORGE_VERSION}/{name}"
+        # Miniforge's own entry point requires a .sh suffix.
+        installer = CACHE / name
+        if self.dry:
+            self.download_miniforge(url, installer)
             self.run("bash", installer, "-b", "-p", FORGE)
+            return
+        import fcntl
+        CACHE.mkdir(parents=True, exist_ok=True)
+        with (CACHE / "miniforge.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not CONDA.is_file():
+                self.download_miniforge(url, installer)
+                self.run("bash", installer, "-b", "-p", FORGE)
+                installer.unlink()
 
     def runtime(self):
         self.apt("linux-libc-dev", "build-essential", "cmake", "git", "curl", "libyaml-cpp-dev",
