@@ -1,3 +1,4 @@
+import hashlib
 import os
 import shutil
 import subprocess
@@ -8,10 +9,45 @@ import pytest
 import yaml
 
 from WIT_runtime.cmake.active_profile import resolve
+from tools import setup
 from tools.setup import DEPENDENCIES, check_web_assets, resolve as setup_order
 
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_miniforge_bootstrap_checks_before_install(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup, "FORGE", tmp_path / "miniforge3")
+    monkeypatch.setattr(setup, "CONDA", setup.FORGE / "bin/conda")
+    installer = b"mock installer"
+    monkeypatch.setattr(setup, "MINIFORGE_SHA256", hashlib.sha256(installer).hexdigest())
+    payload = b"corrupt download"
+    runner = setup.Setup()
+    calls = []
+
+    def run(command, *args):
+        calls.append(command)
+        if command == "curl":
+            version = setup.MINIFORGE_VERSION
+            url = (f"https://github.com/conda-forge/miniforge/releases/download/{version}/"
+                   f"Miniforge3-{version}-Linux-x86_64.sh")
+            assert url in args
+            args[-1].write_bytes(payload)
+        else:
+            assert command == "bash"
+            assert args[1:] == ("-b", "-p", setup.FORGE)
+            assert args[0].read_bytes() == installer
+            setup.CONDA.parent.mkdir(parents=True)
+            setup.CONDA.touch()
+
+    monkeypatch.setattr(runner, "run", run)
+    with pytest.raises(ValueError, match="SHA256"):
+        runner.bootstrap()
+    assert calls == ["curl"]
+    payload = installer
+    runner.bootstrap()
+    runner.bootstrap()
+    assert calls == ["curl", "curl", "bash"]
 
 
 def test_setup_is_selective_and_deduplicated():

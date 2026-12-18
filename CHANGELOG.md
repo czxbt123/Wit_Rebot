@@ -1,5 +1,17 @@
 # WIT reBot 修改记录
 
+## 2026-12-18 · 新机安装 Miniforge 时校验文件返回 404
+
+在尚无项目内 Conda 的 Ubuntu 22.04 x86_64 机器上运行 `./Wit_Rebot_setup.sh web`，
+旧脚本下载完安装包后会请求不存在的 `Miniforge3-Linux-x86_64.sh.sha256`，导致 runtime 中断。
+安装器现固定使用 [Miniforge 26.9.4-2](https://github.com/conda-forge/miniforge/releases/tag/26.9.4-2)
+及该版本官方 SHA256，校验通过才执行，已有项目内 Conda 继续复用。
+
+旧校验地址已复现 HTTP 404。在临时空目录实测下载、校验、安装和二次复用，得到 Conda 26.9.4。
+运行 `miniforge3/envs/wit-rebot/bin/python -m pytest -q WIT_runtime/tests/python/test_active_setup.py`
+通过 18 项测试，包含损坏安装包拒绝执行。已有环境 `./Wit_Rebot_setup.sh --check web` 通过。
+未在全新系统完成整套 Web 安装，未连接实机。
+
 ## 2026-12-17 · HT Demo 12、13 绘图和安装依赖
 
 绘图共用二维几何和运行端检查。新环境编译需要 Eigen、FreeType、libxml2 和 JsonCpp，

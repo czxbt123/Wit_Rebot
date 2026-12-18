@@ -11,6 +11,10 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+# The unversioned installer alias has no matching .sha256 asset.
+# Update these together using the versioned Linux x86_64 release checksum.
+MINIFORGE_VERSION = "26.9.4-2"
+MINIFORGE_SHA256 = "bbaf16b3897da24c4be50315934ba74848f617b4495982841d6a0a60e0edbbdf"
 FORGE = ROOT / "miniforge3"
 CONDA = FORGE / "bin/conda"
 PY = FORGE / "envs/wit-rebot/bin/python"
@@ -118,14 +122,13 @@ class Setup:
     def bootstrap(self):
         if CONDA.is_file():
             return
-        url = "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh"
+        url = (f"https://github.com/conda-forge/miniforge/releases/download/{MINIFORGE_VERSION}/"
+               f"Miniforge3-{MINIFORGE_VERSION}-Linux-x86_64.sh")
         with tempfile.TemporaryDirectory() as temp:
             installer = Path(temp) / "miniforge.sh"
-            checksum = installer.with_suffix(".sha256")
             self.run("curl", "-fL", "--retry", "3", url, "-o", installer)
-            self.run("curl", "-fL", "--retry", "3", url + ".sha256", "-o", checksum)
-            if not self.dry and sha256(installer) != checksum.read_text().split()[0]:
-                raise ValueError("Miniforge SHA256 校验失败")
+            if not self.dry and sha256(installer) != MINIFORGE_SHA256:
+                raise ValueError(f"Miniforge {MINIFORGE_VERSION} SHA256 校验失败，未执行安装包")
             self.run("bash", installer, "-b", "-p", FORGE)
 
     def runtime(self):
